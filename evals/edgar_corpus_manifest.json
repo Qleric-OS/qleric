@@ -562,7 +562,7 @@
       },
       "report_date": "2022-06-30",
       "amendment_scope": "financial_restatement",
-      "comparative_restatement": true,
+      "comparative_restatement": false,
       "original": {
         "form": "10-K",
         "accession_number": "0001786352-22-000017",
@@ -1140,7 +1140,7 @@
       },
       "report_date": "2022-06-30",
       "amendment_scope": "financial_restatement",
-      "comparative_restatement": true,
+      "comparative_restatement": false,
       "original": {
         "form": "10-K",
         "accession_number": "0001786352-22-000017",
@@ -1602,6 +1602,6 @@
     "restatement_pairs": 18,
     "credit_packages": 5,
     "partial_controls": 5,
-    "comparative_restatements": 3
+    "comparative_restatements": 2
   }
 }

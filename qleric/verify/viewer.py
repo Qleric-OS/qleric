@@ -684,7 +684,9 @@ def _firewall_verdicts_html(block: Mapping[str, Any]) -> str:
     for row in results[:_MAX_ITEMS]:
         verdict = str(row.get("verdict") or "")
         row_bucket = "green" if verdict in green_verdicts else "red"
-        ulp = _pick(row, "ulp_tolerance")
+        ulp = _pick(row, "ulp_tol")
+        if ulp in (None, ""):
+            ulp = _pick(row, "ulp_tolerance")
         explicit_match = _pick(row, "match_kind")
         if explicit_match:
             match_cell = str(explicit_match)

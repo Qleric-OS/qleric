@@ -120,20 +120,33 @@ class TestBlockUnits(unittest.TestCase):
         self.assertTrue(replay_table_reconciliation(blk, docs)["ok"])
 
     def test_table_additive_fields_do_not_break_replay(self):
-        # 40.1 fields (basis/unit_kind/filed_as_of) injected + rehashed must
-        # still replay (normalization), while superseded tamper must fail.
+        # Pre-40.1 blocks (additive keys absent in stored) still replay;
+        # flipping a PRESENT basis/unit_kind/filed_as_of + rehash must FAIL.
         docs = _filing_pair()
         blk = build_table_reconciliation_block(
             reconcile_tables(docs), roles=["base", "amend"])
-        blk["items"][0]["basis"] = "gaap"
-        blk["items"][0]["chain"][0]["unit_kind"] = "money"
-        blk["items"][0]["chain"][0]["filed_as_of"] = "2025-02-01"
-        blk["reconciliation_sha256"] = table_reconciliation_sha256(blk)
-        self.assertEqual(validate_table_reconciliation(blk), [])
         self.assertTrue(replay_table_reconciliation(blk, docs)["ok"])
-        blk["items"][0]["superseded"] = [1.0]
-        blk["reconciliation_sha256"] = table_reconciliation_sha256(blk)
-        self.assertFalse(replay_table_reconciliation(blk, docs)["ok"])
+        pre = copy.deepcopy(blk)
+        for it in pre["items"]:
+            for k in ("basis", "unit_kind", "filed_as_of"):
+                it.pop(k, None)
+            for sub in ("chain", "alternatives"):
+                for cl in it.get(sub) or []:
+                    for k in ("basis", "unit_kind", "filed_as_of"):
+                        cl.pop(k, None)
+        pre.pop("filed_as_of", None)
+        pre["reconciliation_sha256"] = table_reconciliation_sha256(pre)
+        self.assertEqual(validate_table_reconciliation(pre), [])
+        self.assertTrue(replay_table_reconciliation(pre, docs)["ok"])
+        forged = copy.deepcopy(blk)
+        forged["items"][0]["basis"] = (
+            "non_gaap" if forged["items"][0].get("basis") != "non_gaap" else "gaap")
+        forged["reconciliation_sha256"] = table_reconciliation_sha256(forged)
+        self.assertFalse(replay_table_reconciliation(forged, docs)["ok"])
+        forged2 = copy.deepcopy(blk)
+        forged2["items"][0]["superseded"] = [1.0]
+        forged2["reconciliation_sha256"] = table_reconciliation_sha256(forged2)
+        self.assertFalse(replay_table_reconciliation(forged2, docs)["ok"])
 
     def test_firewall_block_validate_replay(self):
         docs = _filing_pair()
@@ -142,6 +155,41 @@ class TestBlockUnits(unittest.TestCase):
         self.assertEqual(validate_firewall_verdicts(blk), [])
         self.assertTrue(replay_firewall_verdicts(blk, docs)["ok"])
         self.assertEqual(blk["summary"]["total"], 2)
+
+    def test_table_filed_as_of_out_of_order_replay(self):
+        docs = _filing_pair()
+        rev = [docs[1], docs[0]]
+        rec = reconcile_tables(rev, filed_as_of=["2025-03-01", "2025-02-01"])
+        self.assertTrue(rec["order_corrected_by_filed_as_of"])
+        blk = build_table_reconciliation_block(rec, roles=["amend", "base"])
+        self.assertEqual(blk["filed_as_of"], ["2025-02-01", "2025-03-01"])
+        self.assertEqual(validate_table_reconciliation(blk), [])
+        self.assertTrue(replay_table_reconciliation(blk, rev)["ok"])
+        bundle = build_cert_bundle(rev, PRED, table_reconciliation=rec)
+        self.assertTrue(verify_cert_bundle(bundle, rev)["ok"])
+
+    def test_firewall_block_l4_inputs_replay(self):
+        docs = _filing_pair()
+        rec = reconcile_tables(docs)
+        claims = CLAIMS + [{"claim_id": "c3", "field": "total_revenue",
+                            "value": "$840,000,000", "verbatim": "Total Revenue",
+                            "row_key": "total revenue", "period_key": "2024"}]
+        kw = dict(tables_reconciliation=rec, rule_program=CAP_PROG,
+                  basket_items=[{"item_id": "i1", "amount": "$6M"}],
+                  heal_crops=[{"crop_sha256": "a" * 64}],
+                  valid_as_of="2025-06-30", filed_as_of="2025-03-01")
+        res = certify_external(docs, claims, **kw)
+        blk = build_firewall_verdicts_block(res, claims, **kw)
+        self.assertEqual(validate_firewall_verdicts(blk), [])
+        self.assertEqual(blk["valid_as_of"], "2025-06-30")
+        self.assertEqual(blk["filed_as_of"], "2025-03-01")
+        self.assertTrue(replay_firewall_verdicts(blk, docs)["ok"])
+        forged = copy.deepcopy(blk)
+        _row = next(i for i in forged["tables_reconciliation"]["items"]
+                    if i.get("row_key") == "total revenue")
+        _row["value"] = 1.0
+        forged["firewall_sha256"] = firewall_verdicts_sha256(forged)
+        self.assertFalse(replay_firewall_verdicts(forged, docs)["ok"])
 
     def test_build_rejects_wrong_table_tol_and_missing_claims(self):
         docs = _filing_pair()
@@ -203,6 +251,11 @@ class TestTamperVectors(unittest.TestCase):
             row = b["firewall_verdicts"]["results"][0]
             row["verdict"] = "REJECTED" if row["verdict"] != "REJECTED" else "VERIFIED"
 
+        def _flip_basis(b):
+            item = b["table_reconciliation"]["items"][0]
+            item["basis"] = "non_gaap" if item.get("basis") != "non_gaap" else "gaap"
+            item["unit_kind"] = "per_share" if item.get("unit_kind") != "per_share" else "amount"
+
         return {
             "program_leaf_raw_value": via(None)(lambda b: b["program_trace"]["leaves"][0]
                 .__setitem__("raw_value", "$999M")),
@@ -229,6 +282,7 @@ class TestTamperVectors(unittest.TestCase):
                 .__setitem__("decision", "NEEDS_REVIEW")),
             "recon_alias_forge": via(None)(lambda b: b["table_reconciliation"]["alias_map"]
                 .__setitem__("fake row", "total revenue")),
+            "recon_basis_unit_forge": via(None)(_flip_basis),
             "firewall_verdict_flip": via(None)(_flip_verdict),
             "firewall_code_flip": via(None)(lambda b: (
                 b["firewall_verdicts"]["results"][0].__setitem__("verdict", "REJECTED"),
@@ -354,7 +408,7 @@ class TestViewerUpgrade(unittest.TestCase):
         _docs, bundle = _full_bundle()
         bad = copy.deepcopy(bundle)
         ev = bad["firewall_verdicts"]["results"][0].setdefault("evidence", {})
-        ev["ulp_tolerance"] = 500.0
+        ev["ulp_tol"] = 500.0
         ev["latest_value"] = 412814000.0
         ev["claimed_precision"] = 100000.0
         page = export_audit_html(bad)

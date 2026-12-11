@@ -160,6 +160,26 @@ class TestPerShareScaleException(unittest.TestCase):
         self.assertEqual(by[("Current Ratio", "2024")].scaled_value, 2.4)
         self.assertEqual(by[("Current Ratio", "2024")].unit_kind, "ratio")
 
+    def test_unit_caption_row_never_becomes_claim(self):
+        # HOOD real filing leaks "(in millions, except share and per share
+        # data)" as a body row carrying year numbers as fake values.
+        from qleric.tables.reconcile import _is_unit_caption_label
+        self.assertTrue(_is_unit_caption_label("(in millions, except share and per share data)"))
+        self.assertTrue(_is_unit_caption_label("(in thousands)"))
+        self.assertFalse(_is_unit_caption_label("Revenue (in millions)"))
+        self.assertFalse(_is_unit_caption_label("Net income per share"))
+
+    def test_percent_suffix_cell_infers_percent_kind(self):
+        # BILL-style margin table: label/caption silent, cell carries %.
+        doc = _html_doc([("Gross profit", "77%", "74%"), ("Revenue", "1,000", "900")],
+                        caption="(in millions)")
+        claims = extract_table_claims(doc, "d0")
+        by = {(c.row_label, c.period_key): c for c in claims}
+        gp = by[("Gross profit", "2024")]
+        self.assertEqual(gp.unit_kind, "percent")
+        self.assertEqual(gp.scaled_value, 77.0)
+        self.assertEqual(by[("Revenue", "2024")].scaled_value, 1_000_000_000.0)
+
 
 class TestParentheticalNegatives(unittest.TestCase):
     def test_paren_negative_scaled_by_caption(self):

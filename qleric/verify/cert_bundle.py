@@ -183,6 +183,15 @@ def build_cert_bundle(docs: Any, spec: Any, *, partition: Any = None,
                       firewall_predicate: Any = None,
                       firewall_schema: Any = None,
                       firewall_absence_evidence: Any = None,
+                      firewall_tables_reconciliation: Any = None,
+                      firewall_rule_program: Any = None,
+                      firewall_basket_items: Any = None,
+                      firewall_items: Any = None,
+                      firewall_heal_crops: Any = None,
+                      firewall_valid_as_of: str | None = None,
+                      firewall_as_of: str | None = None,
+                      firewall_filed_as_of: str | None = None,
+                      table_filed_as_of: Any = None,
                       verdict: str | None = None) -> dict[str, Any]:
     """Assemble a canonical ``qleric-proof/v1`` bundle (hash-locked last)."""
     spec_d = _spec_dict(spec)
@@ -251,6 +260,7 @@ def build_cert_bundle(docs: Any, spec: Any, *, partition: Any = None,
             table_d = build_table_reconciliation_block(
                 raw_t, tol=table_tol, rel_tol=table_rel_tol,
                 align_renamed=table_align_renamed,
+                filed_as_of=table_filed_as_of,
                 roles=[roles_by_id.get(str(d))
                        for d in (raw_t.get("doc_ids") or [])] or None)
         rep_t = replay_table_reconciliation(
@@ -277,10 +287,22 @@ def build_cert_bundle(docs: Any, spec: Any, *, partition: Any = None,
                 fw_result = certify_external(
                     [(e["doc_id"], e["doc"], e["role"]) for e in norm],
                     firewall_claims, predicate=eff_fw_pred,
-                    schema=firewall_schema, absence_evidence=firewall_absence_evidence)
+                    schema=firewall_schema, absence_evidence=firewall_absence_evidence,
+                    tables_reconciliation=firewall_tables_reconciliation,
+                    rule_program=firewall_rule_program,
+                    basket_items=firewall_basket_items, items=firewall_items,
+                    heal_crops=firewall_heal_crops,
+                    valid_as_of=firewall_valid_as_of, as_of=firewall_as_of,
+                    filed_as_of=firewall_filed_as_of)
             fw_d = build_firewall_verdicts_block(
                 fw_result, firewall_claims, predicate=eff_fw_pred,
-                schema=firewall_schema, absence_evidence=firewall_absence_evidence)
+                schema=firewall_schema, absence_evidence=firewall_absence_evidence,
+                tables_reconciliation=firewall_tables_reconciliation,
+                rule_program=firewall_rule_program,
+                basket_items=firewall_basket_items, items=firewall_items,
+                heal_crops=firewall_heal_crops,
+                valid_as_of=firewall_valid_as_of, as_of=firewall_as_of,
+                filed_as_of=firewall_filed_as_of)
         rep_fw = replay_firewall_verdicts(
             fw_d,
             _ordered_norm_entries(

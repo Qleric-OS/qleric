@@ -2588,7 +2588,45 @@ def certify_external(docs: Any, claims: Any, *, predicate: Any = None,
             l1 = rescued
         item["ground"] = l1
         l2 = _l2_verify(claim, l1, corpus, graphs, corpus_graph, full_texts, order_ids, spec)
-        if l2 is not None:
+        if l2 is not None and l2.get("code") in (REJECTED_STALE_OVERRIDE,
+                                                REJECTED_SUPERSEDED_BY_AMENDMENT):
+            # L4 seam (40.1R): a claim citing the amendment's restated line
+            # verbatim can trip L2 stale-override because L1 located the
+            # identical label line in the original filing first. When the
+            # reconciled table proves the claim equals the LATEST value
+            # with amendment provenance, typed L4 evidence beats stale;
+            # a typed L4 fail (superseded/scale) likewise preempts stale.
+            l4f, _ml, l4items = _l4_table_check(claim, l1, tables_rec)
+            claim_num, claim_tol = _l4_claim_value(claim.get("value"))
+            if claim_num is None:
+                claim_num, claim_tol = _l4_claim_value(claim.get("amount"))
+            rescued_l2 = None
+            if l4f is None and _ml:
+                for it in l4items:
+                    latest_v = _l4_num(it.get("value"))
+                    eff_v = _l4_signed(claim_num, latest_v, claim)
+                    chain = it.get("chain") or []
+                    amd_doc = str(it.get("doc_id") or "")
+                    if chain and isinstance(chain[-1], dict) and chain[-1].get("doc_id"):
+                        amd_doc = str(chain[-1]["doc_id"])
+                    if _l4_close(eff_v, latest_v, claim_tol) and amd_doc \
+                            and amd_doc != str(l1.get("doc_id") or ""):
+                        rescued_l2 = {"status": "repaired",
+                                      "repair": "l4_latest_preempts_stale_override",
+                                      "doc_id": amd_doc,
+                                      "page_number": it.get("page_number"),
+                                      "snippet": str(it.get("verbatim") or "")[:300],
+                                      "window": l1.get("window", ""),
+                                      "spans": l1.get("spans") or _claim_spans(claim),
+                                      "hits": l1.get("hits") or []}
+                        break
+            if rescued_l2 is not None:
+                item["ground"] = rescued_l2
+            elif l4f is not None:
+                item["fail"] = l4f
+            else:
+                item["fail"] = l2
+        elif l2 is not None:
             item["fail"] = l2
         interim.append(item)
 
@@ -2955,17 +2993,45 @@ def _fw_store_spec(spec: Any) -> Any:
     return out
 
 
+def _fw_safe_input(obj: Any) -> Any:
+    """JSON-safe copy of a stored L4 input (tuples→lists, objects→dicts).
+
+    ``by_key`` mappings are dropped at every level: ``reconcile_tables``
+    keys them by ``(row_key, period_key)`` tuples (not JSON-portable) and
+    ``_l4_normalize_tables`` rebuilds them from ``items`` on replay.
+    """
+    if obj is None or isinstance(obj, (str, int, float, bool)):
+        return obj
+    if hasattr(obj, "to_dict") and not isinstance(obj, Mapping):
+        obj = obj.to_dict()
+    if isinstance(obj, Mapping):
+        return {str(k): _fw_safe_input(v) for k, v in obj.items() if k != "by_key"}
+    if isinstance(obj, (list, tuple)):
+        return [_fw_safe_input(v) for v in obj]
+    return _fw_safe(obj)
+
+
 def build_firewall_verdicts_block(
     result: Mapping[str, Any], claims: Any, *, predicate: Any = None,
     schema: Any = None, absence_evidence: Any = None,
+    tables_reconciliation: Any = None, rule_program: Any = None,
+    program: Any = None, basket_items: Any = None, items: Any = None,
+    heal_crops: Any = None, valid_as_of: str | None = None,
+    as_of: str | None = None, filed_as_of: str | None = None,
 ) -> dict[str, Any]:
     """Freeze a ``certify_external`` result as a hash-locked bundle block.
 
     Claims are stored normalized (``claim_id`` assigned) so replay can
     re-execute ``certify_external`` from the documents alone. ``wall_ms``
-    fields are stripped (non-deterministic, never part of the lock).
+    fields are stripped (non-deterministic, never part of the lock). L4
+    inputs (``tables_reconciliation``, ``rule_program``/``program``,
+    ``basket_items``/``items``, ``heal_crops``, ``valid_as_of``/``as_of``,
+    ``filed_as_of``) are persisted JSON-safe so L4 runs replay identically;
+    absent inputs stay ``None`` (pre-L4 blocks replay via auto-reconcile).
     """
     res = _fw_strip_wall(_fw_safe(dict(result)))
+    _eff_program = rule_program if rule_program is not None else program
+    _eff_items = basket_items if basket_items is not None else items
     block: dict[str, Any] = {
         "block_version": FIREWALL_BLOCK_VERSION,
         "firewall_version": res.get("firewall_version") or FIREWALL_VERSION,
@@ -2976,6 +3042,13 @@ def build_firewall_verdicts_block(
         "predicate": _fw_store_spec(predicate),
         "schema": _fw_store_spec(schema),
         "absence_evidence": _fw_store_spec(absence_evidence),
+        "tables_reconciliation": _fw_safe_input(tables_reconciliation),
+        "rule_program": _fw_safe_input(_eff_program),
+        "basket_items": _fw_safe_input(_eff_items),
+        "heal_crops": _fw_safe_input(heal_crops),
+        "valid_as_of": valid_as_of,
+        "as_of": as_of,
+        "filed_as_of": filed_as_of,
         "results": res.get("results") or [],
         "summary": res.get("summary") or {},
         "holes": res.get("holes") or {},
@@ -3001,6 +3074,18 @@ def validate_firewall_verdicts(block: Any) -> list[str]:
     claims = block.get("claims")
     if not isinstance(claims, list):
         errs.append("claims must be a list (required for replay)")
+    for _key in ("tables_reconciliation", "rule_program"):
+        _v = block.get(_key)
+        if _v is not None and not isinstance(_v, Mapping):
+            errs.append(f"{_key} must be an object or null")
+    for _key in ("basket_items", "heal_crops"):
+        _v = block.get(_key)
+        if _v is not None and not isinstance(_v, list):
+            errs.append(f"{_key} must be a list or null")
+    for _key in ("valid_as_of", "as_of", "filed_as_of"):
+        _v = block.get(_key)
+        if _v is not None and not isinstance(_v, str):
+            errs.append(f"{_key} must be a string or null")
     corpus = block.get("corpus")
     if not isinstance(corpus, list) or any(
             not isinstance(c, Mapping) or "doc_id" not in c for c in (corpus or [])):
@@ -3042,8 +3127,18 @@ def validate_firewall_verdicts(block: Any) -> list[str]:
 def replay_firewall_verdicts(
     block: Any, docs: Any, *, claims: Any = None, predicate: Any = None,
     schema: Any = None, absence_evidence: Any = None,
+    tables_reconciliation: Any = None, rule_program: Any = None,
+    basket_items: Any = None, heal_crops: Any = None,
+    valid_as_of: str | None = None, as_of: str | None = None,
+    filed_as_of: str | None = None,
 ) -> dict[str, Any]:
-    """Re-run ``certify_external`` from stored inputs and compare sections."""
+    """Re-run ``certify_external`` from stored inputs and compare sections.
+
+    Stored L4 inputs (``tables_reconciliation``, ``rule_program``,
+    ``basket_items``, ``heal_crops``, ``valid_as_of``/``as_of``,
+    ``filed_as_of``) are forwarded unless overridden; pre-L4 blocks store
+    ``None`` and replay via the auto-reconcile defaults.
+    """
     t0 = time.perf_counter()
     checks: dict[str, Any] = {}
     errors: list[str] = []
@@ -3082,10 +3177,21 @@ def replay_firewall_verdicts(
     eff_pred = predicate if predicate is not None else block.get("predicate")
     eff_schema = schema if schema is not None else block.get("schema")
     eff_abs = absence_evidence if absence_evidence is not None else block.get("absence_evidence")
+    eff_tables = tables_reconciliation if tables_reconciliation is not None \
+        else block.get("tables_reconciliation")
+    eff_program = rule_program if rule_program is not None else block.get("rule_program")
+    eff_items = basket_items if basket_items is not None else block.get("basket_items")
+    eff_crops = heal_crops if heal_crops is not None else block.get("heal_crops")
+    eff_valid = valid_as_of if valid_as_of is not None else block.get("valid_as_of")
+    eff_as_of = as_of if as_of is not None else block.get("as_of")
+    eff_filed = filed_as_of if filed_as_of is not None else block.get("filed_as_of")
     try:
         recomputed = certify_external(
             ordered, eff_claims, predicate=eff_pred, schema=eff_schema,
-            absence_evidence=eff_abs)
+            absence_evidence=eff_abs, tables_reconciliation=eff_tables,
+            rule_program=eff_program, basket_items=eff_items,
+            heal_crops=eff_crops, valid_as_of=eff_valid, as_of=eff_as_of,
+            filed_as_of=eff_filed)
     except Exception as e:
         return {"ok": False, "errors": [f"firewall replay raised {e!r}"],
                 "checks": checks, "stored_code": block.get("code"),

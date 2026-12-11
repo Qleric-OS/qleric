@@ -52,6 +52,7 @@ from qleric.tables.align import align_renamed_rows  # noqa: E402
 from qleric.tables.reconcile import reconcile_tables  # noqa: E402
 from qleric.verify.cert_bundle import (  # noqa: E402
     build_cert_bundle,
+    cert_bundle_sha256,
     validate_cert_bundle,
     verify_cert_bundle,
     wrap_legacy_proof,
@@ -60,7 +61,8 @@ from qleric.verify.viewer import export_audit_html  # noqa: E402
 
 RESULTS: list[tuple[str, str, bool, str]] = []
 FLAGS = {"false_green": 0, "cross_bind": 0, "per_share_corrupt": 0,
-         "f1": None, "tamper": "-", "viewer_ms": None, "clean": "-", "claims_total": 0}
+         "f1": None, "tamper": "-", "viewer_ms": None, "clean": "-", "claims_total": 0,
+         "real_pairs": 0, "real_f1": None}
 
 
 def check(group: str, name: str, fn) -> None:
@@ -496,16 +498,30 @@ check("40.2", "f1_ge_092", _s402_f1)
 
 # ================================================================ 40.3 ====
 def _bundle():
-    docs = _filings()
+    # Mirror tests/test_leg40_proof.py::_full_bundle so the predicate spec is
+    # BOUND (entity prose + program trace): on an unbound bundle (0 witnesses,
+    # no trace) a predicate_target_swap is tautological and verify passes.
+    from tests.test_leg39_eval import CAP_FACTS, CAP_ITEMS, CAP_PROG, PRED as _CAP_PRED
+    f1 = _html_table(
+        "Section 9 Fee. The Company shall not restrict assignment upon "
+        "Change of Control. Monthly fee is $1,200.00 per month. "
+        "Annual Statements ($ in millions)",
+        [["Total Revenue", "$900"], ["Net Loss", "($18)"]],
+        headers=("Line Item", "2024"))
+    f2 = _html_table(
+        "Note 2 - Restatement of Previously Issued Financial Statements "
+        "($ in millions) Monthly fee is $1,200.00 per month.",
+        [["Total Revenue", "$840"], ["Net Loss", "($18)"]],
+        headers=("Line Item", "2024 (As Restated)"))
+    docs = [("f1.html", f1, "base"), ("f2.html", f2, "amend")]
     rec = reconcile_tables(docs)
-    claims = [{"claim_id": "c1", "field": "revenue", "value": "$1,250,000",
-               "verbatim": "Total Revenue 1,250"},
-              {"claim_id": "c2", "field": "revenue", "value": "$1,000,000",
-               "verbatim": "Total Revenue 1,000"}]
-    fw = certify_external(docs, claims, tables_reconciliation=rec)
+    claims = [{"claim_id": "c1", "field": "monthly_fee", "value": "$1,200.00",
+               "verbatim": "Monthly fee is $1,200.00"},
+              {"claim_id": "c2", "field": "bogus_fee", "value": "$9,999.00",
+               "verbatim": "Monthly fee is $9,999.00"}]
     bundle = build_cert_bundle(
-        docs, PRED, table_reconciliation=rec,
-        firewall_verdicts=build_firewall_verdicts_block(fw, claims, predicate=PRED))
+        docs, _CAP_PRED, table_reconciliation=rec, firewall_claims=claims,
+        rule_program=CAP_PROG, program_facts=CAP_FACTS, program_items=CAP_ITEMS)
     return docs, bundle
 
 def _s403_build_verify():
@@ -517,27 +533,40 @@ def _s403_build_verify():
 check("40.3", "bundle_v1_build_verify_replay", _s403_build_verify)
 
 def _rehash_block(bundle, key):
+    # Mirror tests/test_leg40_proof.py::_rehash_all: correct block sha field
+    # names are reconciliation_sha256 / firewall_sha256 (NOT verdicts_sha256).
     from qleric.tables.reconcile import table_reconciliation_sha256
     from qleric.firewall import firewall_verdicts_sha256
     fn = table_reconciliation_sha256 if key == "table_reconciliation" else firewall_verdicts_sha256
-    field = "reconciliation_sha256" if key == "table_reconciliation" else "verdicts_sha256"
+    field = "reconciliation_sha256" if key == "table_reconciliation" else "firewall_sha256"
     bundle[key][field] = fn(bundle[key])
 
 def _s403_tamper():
     docs, bundle = _bundle()
-    def mut(path_fn, rehash=None):
+    def mut(path_fn, rehash=None, bundle_rehash=True):
+        # Rehashed vectors recompute block sha AND outer bundle_sha256, so
+        # verify can only catch them by replay/re-derivation from docs —
+        # never by a stale outer sha mismatch (wrong-reason catch).
         bad = copy.deepcopy(bundle)
         path_fn(bad)
         if rehash:
             _rehash_block(bad, rehash)
+        if bundle_rehash:
+            bad["bundle_sha256"] = cert_bundle_sha256(bad)
         return bad
     rev_idx = next(i for i, it in enumerate(bundle["table_reconciliation"]["items"])
                    if it.get("row_key") == "total revenue")
     def _rev(b):
         return b["table_reconciliation"]["items"][rev_idx]
+    def _flip_status(b):
+        it = _rev(b)
+        it["status"] = "RESTATED" if it["status"] != "RESTATED" else "UNCHANGED"
+    def _flip_verdict(b):
+        row = b["firewall_verdicts"]["results"][0]
+        row["verdict"] = "REJECTED" if row["verdict"] != "REJECTED" else "VERIFIED"
     vectors = {
         "recon_item_value": mut(lambda b: _rev(b).__setitem__("value", 1.0), "table_reconciliation"),
-        "recon_item_status_flip": mut(lambda b: _rev(b).__setitem__("status", "UNCHANGED"), "table_reconciliation"),
+        "recon_item_status_flip": mut(_flip_status, "table_reconciliation"),
         "recon_delta": mut(lambda b: _rev(b).__setitem__("delta", 0.0), "table_reconciliation"),
         "recon_superseded": mut(lambda b: _rev(b).__setitem__("superseded", [1.0]), "table_reconciliation"),
         "recon_chain_value": mut(lambda b: _rev(b)["chain"][0].__setitem__("scaled_value", 1.0), "table_reconciliation"),
@@ -545,26 +574,37 @@ def _s403_tamper():
         "recon_decision_flip": mut(lambda b: b["table_reconciliation"].__setitem__("decision", "NEEDS_REVIEW"), "table_reconciliation"),
         "recon_alias_forge": mut(lambda b: b["table_reconciliation"]["alias_map"].__setitem__("fake row", "total revenue"), "table_reconciliation"),
         "recon_count": mut(lambda b: b["table_reconciliation"].__setitem__("restated_count", 99), "table_reconciliation"),
-        "recon_sha_only": mut(lambda b: b["table_reconciliation"].__setitem__("reconciliation_sha256", "0" * 64)),
-        "firewall_verdict_flip": mut(lambda b: b["firewall_verdicts"]["results"][0].__setitem__("verdict", "REJECTED"), "firewall_verdicts"),
+        "recon_sha_only": mut(lambda b: b["table_reconciliation"].__setitem__("reconciliation_sha256", "0" * 64), bundle_rehash=False),
+        "firewall_verdict_flip": mut(_flip_verdict, "firewall_verdicts"),
         "firewall_code_flip": mut(lambda b: (b["firewall_verdicts"]["results"][0].__setitem__("verdict", "REJECTED"), b["firewall_verdicts"]["results"][0].__setitem__("code", "REJECTED_UNGROUNDED")), "firewall_verdicts"),
         "firewall_claim_value": mut(lambda b: b["firewall_verdicts"]["claims"][0].__setitem__("value", "$5.00"), "firewall_verdicts"),
         "firewall_evidence_snippet": mut(lambda b: b["firewall_verdicts"]["results"][0]["evidence"].__setitem__("snippet", "fabricated span"), "firewall_verdicts"),
         "firewall_summary_count": mut(lambda b: b["firewall_verdicts"]["summary"].__setitem__("verified", 99), "firewall_verdicts"),
-        "firewall_sha_only": mut(lambda b: b["firewall_verdicts"].__setitem__("verdicts_sha256", "0" * 64)),
+        "firewall_sha_only": mut(lambda b: b["firewall_verdicts"].__setitem__("firewall_sha256", "0" * 64), bundle_rehash=False),
         "corpus_sha_swap": mut(lambda b: b.__setitem__("corpus_sha256", "0" * 64)),
         "partition_sha_swap": mut(lambda b: b.__setitem__("partition_sha256", "1" * 64)),
         "verdict_flip": mut(lambda b: b.__setitem__("verdict", "PRESENT")),
-        "predicate_target_swap": mut(lambda b: b["predicate_spec"]["target_entities"].__setitem__(slice(None), ["Nonexistent Entity"])),
+        "predicate_id_swap": mut(lambda b: b["predicate_spec"].__setitem__(
+            "predicate_id", str(b["predicate_spec"].get("predicate_id") or "p") + "__tamper")),
     }
     caught = []
     missed = []
+    wrong_reason = []
+    sha_only = {"recon_sha_only", "firewall_sha_only"}
     for name, bad in vectors.items():
         rep = verify_cert_bundle(bad, docs)
-        (caught if not rep.get("ok") else missed).append(name)
+        errs = rep.get("errors") or []
+        if rep.get("ok"):
+            missed.append(name)
+        elif name not in sha_only and errs and all("bundle_sha256" in e for e in errs):
+            # Caught only by stale outer sha: replay never exercised.
+            wrong_reason.append(name)
+        else:
+            caught.append(name)
     FLAGS["tamper"] = f"{len(caught)}/{len(vectors)}"
-    ok = len(caught) >= 15 and not missed
-    return ok, f"tamper caught={len(caught)}/{len(vectors)} missed={missed}"
+    ok = len(caught) >= 15 and not missed and not wrong_reason
+    return ok, (f"tamper caught={len(caught)}/{len(vectors)} missed={missed} "
+                f"wrong_reason={wrong_reason}")
 check("40.3", "tamper_vectors_ge15", _s403_tamper)
 
 def _s403_backcompat():
@@ -640,6 +680,303 @@ def _s403_viewer():
     return ok, f"viewer_ms={ms:.1f} checks={checks}"
 check("40.3", "viewer_perf_cdn_xss", _s403_viewer)
 
+# ============================================================ 40.1R ====
+# Real-EDGAR block: parses/reconciles the genuine pinned filings from
+# /tmp/qleric_edgar_cache (populate via evals/fetch_edgar_corpus.py).
+# Gracefully SKIP-passes only when the cache is absent (Legs 33-39 CUAD
+# pattern); when present every check below runs on real 10-K/10-K/A HTML.
+REAL: dict = {"loaded": False, "pairs": {}, "missing": 0}
+
+
+def _real_env():
+    import os as _os
+    mpath = ROOT / "evals" / "edgar_corpus_manifest.json"
+    cache = Path(_os.environ.get("QLERIC_EDGAR_CACHE", "/tmp/qleric_edgar_cache"))
+    if not mpath.exists() or not cache.is_dir() or not any(cache.iterdir()):
+        return None, None
+    return json.loads(mpath.read_text(encoding="utf-8")), cache
+
+
+def _real_path(cache, url):
+    parts = url.split("/Archives/edgar/data/")[-1].split("/")
+    return cache / "_".join(parts[-2:])
+
+
+def _oracle_status(group):
+    """Expected status re-derived from extracted claims (real-pair F1 oracle)."""
+    def _close(a, b):
+        return abs(a - b) <= max(0.01, 1e-4 * max(abs(a), abs(b)))
+    prior = [c for c in group if c.col_qualifier == "prior_reported"]
+    primary = [c for c in group if c.col_qualifier != "prior_reported"]
+    by_doc: dict[int, object] = {}
+    for c in sorted(primary, key=lambda x: x.doc_index):
+        if c.doc_index not in by_doc or c.col_qualifier == "restated":
+            by_doc[c.doc_index] = c
+    series = [by_doc[d] for d in sorted(by_doc)]
+    if not series:
+        return None
+    for pc in prior:
+        earlier = [c for c in series if c.doc_index < pc.doc_index]
+        if earlier and not _close(earlier[-1].scaled_value, pc.scaled_value):
+            return "PRIOR_BASELINE_MISMATCH"
+    prior_docs = {pc.doc_index for pc in prior}
+    uniq = [series[0]]
+    changed = False
+    for cur in series[1:]:
+        prev = uniq[-1]
+        if _close(prev.scaled_value, cur.scaled_value):
+            uniq[-1] = cur
+            continue
+        changed = True
+        auth = cur.col_qualifier == "restated" or cur.row_qualifier == "restated" \
+            or bool(cur.restatement_verbatim) or cur.doc_index in prior_docs
+        if not auth:
+            return "UNMOTIVATED_DRIFT"
+        uniq.append(cur)
+    return "RESTATED" if changed else "UNCHANGED"
+
+
+def _real_load():
+    if REAL["loaded"]:
+        return REAL
+    REAL["loaded"] = True
+    man, cache = _real_env()
+    if man is None:
+        return REAL
+    from qleric.tables.align import basis_compatible as _bc
+    from qleric.tables.align import detect_basis as _db
+    from qleric.tables.reconcile import extract_table_claims as _etc
+    tp = fp = fn = agree = judged = 0
+    corrupt = cross = aliases_total = per_share_total = 0
+    for pair in man["restatement_pairs"]:
+        pa, pb = _real_path(cache, pair["original"]["url"]), _real_path(cache, pair["amended"]["url"])
+        if not pa.exists() or not pb.exists():
+            REAL["missing"] += 1
+            continue
+        da = parse(pa.read_bytes(), "html")
+        db = parse(pb.read_bytes(), "html")
+        claims = [*_etc(da, "orig", doc_index=0), *_etc(db, "amd", doc_index=1)]
+        for c in claims:
+            if c.unit_kind == "per_share":
+                per_share_total += 1
+                if c.scale_multiplier != 1.0 and "(in " not in c.row_label.lower():
+                    corrupt += 1
+        rec = reconcile_tables(
+            {"orig": da, "amd": db}, roles=["base", "amendment"], align_renamed=True,
+            filed_as_of=[pair["original"]["filed_date"], pair["amended"]["filed_date"]])
+        aliased = set(rec.get("alias_map") or {}) | set((rec.get("alias_map") or {}).values())
+        for _ak, ev in (rec.get("alignment_evidence") or {}).items():
+            if not _bc(_db(str(ev.get("label_a") or "")), _db(str(ev.get("label_b") or ""))):
+                cross += 1
+        aliases_total += len(rec.get("alias_map") or {})
+        groups: dict = {}
+        for c in claims:
+            groups.setdefault((c.row_key, c.period_key), []).append(c)
+        items = {(i["row_key"], i["period_key"]): i for i in rec["items"]}
+        for key, grp in groups.items():
+            if key[0] in aliased or key not in items:
+                continue
+            exp = _oracle_status(grp)
+            if exp is None:
+                continue
+            pred = items[key]["status"]
+            judged += 1
+            agree += int(pred == exp)
+            if pred == "RESTATED" and exp == "RESTATED":
+                tp += 1
+            elif pred == "RESTATED":
+                fp += 1
+            elif exp == "RESTATED":
+                fn += 1
+        slot = {"pair": pair, "rec": rec, "corrupt": corrupt}
+        if pair["issuer"]["ticker"] in ("AXON", "GILD"):
+            slot["docs"] = (da, db)
+        REAL["pairs"][pair["pair_id"]] = slot
+    prec = tp / max(tp + fp, 1)
+    rec_ = tp / max(tp + fn, 1)
+    f1 = (2 * prec * rec_ / (prec + rec_)) if (prec + rec_) else 0.0
+    REAL.update({"tp": tp, "fp": fp, "fn": fn, "agree": agree, "judged": judged,
+                 "f1_restated": round(f1, 4), "corrupt": corrupt, "cross": cross,
+                 "aliases": aliases_total, "per_share_total": per_share_total,
+                 "man": man, "cache": cache})
+    FLAGS["per_share_corrupt"] = FLAGS.get("per_share_corrupt", 0) + corrupt \
+        if corrupt else FLAGS.get("per_share_corrupt", 0)
+    FLAGS["cross_bind"] = FLAGS.get("cross_bind", 0) + cross if cross else FLAGS.get("cross_bind", 0)
+    return REAL
+
+
+def _real_skip():
+    man, _c = _real_env()
+    return man is None
+
+
+def _s401r_pairs_f1():
+    if _real_skip():
+        return True, "SKIP real-cache absent (run evals/fetch_edgar_corpus.py)"
+    R = _real_load()
+    n = len(R["pairs"])
+    FLAGS["real_pairs"] = n
+    FLAGS["real_f1"] = R["f1_restated"]
+    ok = n >= 15 and R["f1_restated"] >= 0.92
+    return ok, (f"real_pairs={n} missing={R['missing']} judged={R['judged']} "
+                f"agree={R['agree']} restated_f1={R['f1_restated']} "
+                f"tp={R['tp']} fp={R['fp']} fn={R['fn']}")
+check("40.1R", "real_pairs_reconcile_oracle_f1", _s401r_pairs_f1)
+
+
+def _s401r_per_share():
+    if _real_skip():
+        return True, "SKIP real-cache absent"
+    R = _real_load()
+    ok = R["corrupt"] == 0 and R["per_share_total"] >= 20
+    return ok, f"per_share_corrupt={R['corrupt']} per_share_claims={R['per_share_total']}"
+check("40.1R", "real_per_share_zero_corruption", _s401r_per_share)
+
+
+def _s401r_crossbind():
+    if _real_skip():
+        return True, "SKIP real-cache absent"
+    R = _real_load()
+    ok = R["cross"] == 0 and R["aliases"] >= 1
+    return ok, f"cross_bind={R['cross']} aliases={R['aliases']}"
+check("40.1R", "real_gaap_nongaap_zero_crossbind", _s401r_crossbind)
+
+
+def _s401r_partial():
+    if _real_skip():
+        return True, "SKIP real-cache absent"
+    R = _real_load()
+    det = []
+    ok = True
+    n_partial = 0
+    for slot in R["pairs"].values():
+        pair, rec = slot["pair"], slot["rec"]
+        if pair["amendment_scope"] != "partial":
+            continue
+        n_partial += 1
+        items = rec["items"]
+        unch = [i for i in items if i["status"] == "UNCHANGED"]
+        frac = len(unch) / max(len(items), 1)
+        intact = all(i.get("value") is not None for i in unch)
+        det.append(f"{pair['issuer']['ticker']}:{frac:.3f}:{'intact' if intact else 'WIPED'}")
+        ok = ok and frac >= 0.90 and intact
+    return ok and n_partial >= 3, f"partials={n_partial} " + " ".join(det)
+check("40.1R", "real_partial_controls_intact", _s401r_partial)
+
+
+def _s401r_comparative():
+    if _real_skip():
+        return True, "SKIP real-cache absent"
+    R = _real_load()
+    det = []
+    ok = True
+    for slot in R["pairs"].values():
+        pair, rec = slot["pair"], slot["rec"]
+        if not pair["comparative_restatement"]:
+            continue
+        n_r = sum(1 for i in rec["items"] if i["status"] == "RESTATED")
+        det.append(f"{pair['issuer']['ticker']}:RESTATED={n_r}")
+        ok = ok and n_r >= 1
+    return ok and bool(det), " ".join(det) or "no comparative pairs cached"
+check("40.1R", "real_comparative_restatements", _s401r_comparative)
+
+
+def _s401r_credit():
+    if _real_skip():
+        return True, "SKIP real-cache absent"
+    man, cache = _real_env()
+    from qleric.tables.reconcile import extract_table_claims as _etc
+    det = []
+    ok = True
+    for pkg in man["credit_packages"]:
+        docs = {}
+        for d in pkg["documents"]:
+            p = _real_path(cache, d["url"])
+            if not p.exists():
+                docs[d["role"]] = None
+                continue
+            docs[d["role"]] = parse(p.read_bytes(), "html")
+        def _txt(doc):
+            return "\n".join(pg.text or "" for pg in (doc.pages if doc else [])).lower()
+        credit_t, amend_t = _txt(docs.get("credit_agreement")), _txt(docs.get("amendment"))
+        periodic = docs.get("periodic_report")
+        n_claims = len(_etc(periodic, "pkg")) if periodic is not None else 0
+        good = ("credit agreement" in credit_t and "amendment" in amend_t
+                and "credit agreement" in amend_t and n_claims > 0)
+        det.append(f"{pkg['issuer']['name'][:18]}:{'OK' if good else 'BAD'}:claims={n_claims}")
+        ok = ok and good
+    return ok and len(man["credit_packages"]) >= 5, " ".join(det)
+check("40.1R", "real_credit_packages", _s401r_credit)
+
+
+def _s401r_firewall():
+    if _real_skip():
+        return True, "SKIP real-cache absent"
+    R = _real_load()
+    axon = next((s for s in R["pairs"].values()
+                 if s["pair"]["issuer"]["ticker"] == "AXON" and "docs" in s), None)
+    gild = next((s for s in R["pairs"].values()
+                 if s["pair"]["issuer"]["ticker"] == "GILD" and "docs" in s), None)
+    if axon is None or gild is None:
+        return True, "SKIP AXON/GILD docs not cached"
+    da, db = axon["docs"]
+    docs = [("orig", da, "base"), ("amd", db, "amendment")]
+    rec = axon["rec"]
+    # Real AXON rows are messy: some latest claims legitimately die at L2
+    # (stale override on duplicated note labels). Require >=1 restated item
+    # whose latest verifies AND whose superseded value gets the typed code;
+    # counts are reported, not hidden.
+    restated = [i for i in rec["items"]
+                if i["status"] == "RESTATED" and len(i.get("chain") or []) >= 2]
+    claims = []
+    for n_it, it in enumerate(restated):
+        old, new = it["chain"][0], it["chain"][-1]
+        claims.append({"claim_id": f"latest_{n_it}", "field": it["row_key"],
+                       "value": f"${it['value']:,.0f}", "verbatim": new["verbatim"]})
+        claims.append({"claim_id": f"superseded_{n_it}", "field": it["row_key"],
+                       "value": f"${old['scaled_value']:,.0f}", "verbatim": old["verbatim"]})
+    res = certify_external(docs, claims, tables_reconciliation=rec)
+    pair_ok = 0
+    sup_code = 0
+    for n_it in range(len(restated)):
+        lat = _res(res, f"latest_{n_it}")
+        sup = _res(res, f"superseded_{n_it}")
+        if sup.get("code") == REJECTED_SUPERSEDED_RESTATEMENT:
+            sup_code += 1
+        if lat.get("code") in ("VERIFIED", "CERTIFIED_WITH_REPAIR") \
+                and sup.get("code") == REJECTED_SUPERSEDED_RESTATEMENT:
+            pair_ok += 1
+    ga, gb = gild["docs"]
+    docs2 = [("orig", ga, "base"), ("amd", gb, "amendment")]
+    rec2 = gild["rec"]
+    it2 = next(i for i in rec2["items"] if i["status"] == "UNCHANGED" and i.get("verbatim"))
+    res2 = certify_external(docs2, [
+        {"claim_id": "u1", "field": it2["row_key"],
+         "value": f"${it2['value']:,.0f}", "verbatim": it2["verbatim"]},
+    ], tables_reconciliation=rec2)
+    u1 = _res(res2, "u1")
+    ok = (pair_ok >= 1 and sup_code >= 1 and restated
+          and u1.get("code") in ("VERIFIED", "CERTIFIED_WITH_REPAIR"))
+    return ok, (f"AXON restated_tried={len(restated)} clean_pairs={pair_ok} "
+                f"superseded_code={sup_code}/{len(restated)} "
+                f"GILD unchanged={u1.get('code')}")
+check("40.1R", "real_firewall_claims", _s401r_firewall)
+
+
+def _s401r_bundle():
+    if _real_skip():
+        return True, "SKIP real-cache absent"
+    R = _real_load()
+    gild = next((s for s in R["pairs"].values()
+                 if s["pair"]["issuer"]["ticker"] == "GILD" and "docs" in s), None)
+    if gild is None:
+        return True, "SKIP GILD docs not cached"
+    _p, gb = gild["docs"]
+    bundle = build_cert_bundle([gb], dict(PRED))
+    v = verify_cert_bundle(bundle, [gb])
+    return bool(v.get("ok")), f"real_doc_bundle_ok={v.get('ok')} errors={(v.get('errors') or [])[:2]}"
+check("40.1R", "real_cert_bundle_replay", _s401r_bundle)
+
 # =============================================================== summary
 # re-run F1 check accounting happens inside _s402_f1 via shared _catch.
 groups = sorted({g for g, _n, _ok, _d in RESULTS})
@@ -655,7 +992,8 @@ print(f"EDGAR_FUSION_SUITE n={n} ok={ok_n} acc={ok_n / max(n, 1):.3f} "
       f"false_green={FLAGS['false_green']} cross_bind={FLAGS['cross_bind']} "
       f"per_share_corrupt={FLAGS['per_share_corrupt']} f1={FLAGS['f1']} "
       f"claims_total>={FLAGS['claims_total']} clean_false_rejects={FLAGS['clean']} "
-      f"tamper={FLAGS['tamper']} viewer_ms={FLAGS['viewer_ms']}")
+      f"tamper={FLAGS['tamper']} viewer_ms={FLAGS['viewer_ms']} "
+      f"real_pairs={FLAGS.get('real_pairs', 0)} real_f1={FLAGS.get('real_f1')}")
 for g, name, ok, detail in RESULTS:
     if not ok:
         print(f"  FAIL [{g}] {name}: {detail}")
