@@ -42,7 +42,7 @@ PACKS = {
     "contract": CONTRACT_FIELDS,
     "financial": FINANCIAL_FIELDS,
 }
-SUBCMDS = frozenset({"extract", "verify", "resolve", "verify-corpus", "ir", "tables", "mcp"})
+SUBCMDS = frozenset({"extract", "verify", "resolve", "verify-corpus", "ir", "tables", "mcp", "certify", "audit"})
 
 @contextmanager
 def _override_model(model: str | None):
@@ -59,7 +59,7 @@ def _override_model(model: str | None):
         else:
             os.environ["MODEL"] = prev
 
-def _load_doc(path: str, ext: str | None = None):
+def _load_doc(path: str, ext: str | None = None, *, detect_strikethroughs: bool = False):
     with open(path, "rb") as f:
         data = f.read()
     raw_ext = (ext or (path.rsplit(".", 1)[-1] if "." in path else "")).lower()
@@ -70,7 +70,8 @@ def _load_doc(path: str, ext: str | None = None):
             pages=[Page(number=1, text=data.decode("utf-8", errors="replace"))],
         )
         return data, raw_ext, doc
-    doc = parse(data, raw_ext, os.environ.get("OCR_LANG", "eng"))
+    doc = parse(data, raw_ext, os.environ.get("OCR_LANG", "eng"),
+                detect_strikethroughs=detect_strikethroughs)
     return data, raw_ext, doc
 
 def _write_out(text: str, out_path: str | None) -> None:
@@ -379,6 +380,144 @@ def _cmd_verify_corpus(argv: list[str]) -> int:
     _write_out(json.dumps(report, indent=2), args.output)
     return 0 if report.get("ok") else 1
 
+def _cmd_certify(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="qleric certify", description="verify external-agent claims at $0 (L1-L3 firewall)")
+    ap.add_argument("claims", help="claims/predicate JSON path (or inline JSON): list or {claims, predicate, schema, absence_evidence}")
+    ap.add_argument("files", nargs="+", help="document paths in corpus order")
+    ap.add_argument("--predicate", help="predicate JSON path or inline JSON (overrides bundle predicate)")
+    ap.add_argument("--schema", help="schema JSON path or inline JSON (overrides bundle schema)")
+    ap.add_argument("--evidence", help="absence-evidence JSON path or inline JSON (overrides bundle evidence)")
+    ap.add_argument("--roles", nargs="*", default=None, help="per-file role hints in order (default: base + amend)")
+    ap.add_argument("--doc-ids", nargs="*", default=None, help="per-file doc ids in order (default: basenames)")
+    ap.add_argument("-o", "--output", help="write firewall report JSON here (default: stdout)")
+    args = ap.parse_args(argv)
+    if args.roles is not None and len(args.roles) not in (0, len(args.files)):
+        print(f"qleric: --roles length {len(args.roles)} != files {len(args.files)}", file=sys.stderr)
+        return 2
+    if args.doc_ids is not None and len(args.doc_ids) not in (0, len(args.files)):
+        print(f"qleric: --doc-ids length {len(args.doc_ids)} != files {len(args.files)}", file=sys.stderr)
+        return 2
+
+    def _load_json(raw: str | None, label: str):
+        if raw is None:
+            return None
+        try:
+            with open(raw, encoding="utf-8") as f:
+                return json.load(f)
+        except OSError:
+            pass
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as e:
+            print(f"qleric: invalid {label} JSON: {e}", file=sys.stderr)
+            raise SystemExit(2)
+
+    try:
+        bundle = _load_json(args.claims, "claims")
+    except SystemExit as e:
+        return int(e.code or 2)
+    if isinstance(bundle, dict) and "claims" in bundle:
+        claims, predicate, schema, evidence = (bundle.get("claims"), bundle.get("predicate"),
+                                              bundle.get("schema"), bundle.get("absence_evidence"))
+    else:
+        claims, predicate, schema, evidence = bundle, None, None, None
+    try:
+        if args.predicate is not None:
+            predicate = _load_json(args.predicate, "predicate")
+        if args.schema is not None:
+            schema = _load_json(args.schema, "schema")
+        if args.evidence is not None:
+            evidence = _load_json(args.evidence, "evidence")
+    except SystemExit as e:
+        return int(e.code or 2)
+    docs: list = []
+    doc_ids = list(args.doc_ids) if args.doc_ids else [os.path.basename(fp) for fp in args.files]
+    for fp in args.files:
+        try:
+            _, _, doc = _load_doc(fp, detect_strikethroughs=True)
+        except OSError as e:
+            print(f"qleric: cannot read {fp}: {e}", file=sys.stderr)
+            return 2
+        except ValueError as e:
+            print(f"qleric: {e}", file=sys.stderr)
+            return 2
+        docs.append(doc)
+    roles = list(args.roles) if args.roles else None
+    try:
+        from qleric.firewall import certify_external
+        items = [(did, d, (roles[i] if roles else None)) for i, (did, d) in enumerate(zip(doc_ids, docs))]
+        report = certify_external(items, claims, predicate=predicate, schema=schema,
+                                  absence_evidence=evidence)
+    except Exception as e:
+        print(f"qleric: certify failed: {e}", file=sys.stderr)
+        return 1
+    _write_out(json.dumps(report, indent=2), args.output)
+    return 0 if report.get("ok") else 1
+
+
+def _cmd_audit(argv: list[str]) -> int:
+    """qleric audit: verify a qleric-proof/v1 bundle against docs offline at $0.
+
+    Exit codes: 0 = verified, 1 = replay/integrity failure, 2 = schema or I/O error.
+    ``--html`` also writes the offline HTML viewer for the bundle there
+    (emitted whenever a verification report was produced, pass or fail;
+    a viewer write failure downgrades the exit code to 2).
+    """
+    ap = argparse.ArgumentParser(prog="qleric audit", description="verify qleric-proof/v1 certificate bundle against documents")
+    ap.add_argument("cert", help="certificate bundle JSON path (qleric-proof/v1)")
+    ap.add_argument("files", nargs="+", help="document paths in corpus order")
+    ap.add_argument("--doc-ids", nargs="*", default=None, help="per-file doc ids in order (default: basenames)")
+    ap.add_argument("--roles", nargs="*", default=None, help="per-file role hints in order (default: base + filing)")
+    ap.add_argument("--ext", help="override file extension")
+    ap.add_argument("--html", metavar="OUT.html", help="also write the offline HTML audit viewer for the bundle here")
+    ap.add_argument("-o", "--output", help="write verification report JSON here (default: stdout)")
+    args = ap.parse_args(argv)
+    if args.doc_ids is not None and len(args.doc_ids) not in (0, len(args.files)):
+        print(f"qleric: --doc-ids length {len(args.doc_ids)} != files {len(args.files)}", file=sys.stderr)
+        return 2
+    if args.roles is not None and len(args.roles) not in (0, len(args.files)):
+        print(f"qleric: --roles length {len(args.roles)} != files {len(args.files)}", file=sys.stderr)
+        return 2
+    try:
+        with open(args.cert, "r", encoding="utf-8") as f:
+            bundle = json.load(f)
+    except OSError as e:
+        print(f"qleric: cannot read cert {args.cert}: {e}", file=sys.stderr)
+        return 2
+    except json.JSONDecodeError as e:
+        print(f"qleric: cert {args.cert} is not valid JSON: {e}", file=sys.stderr)
+        return 2
+    docs: list = []
+    doc_ids = list(args.doc_ids) if args.doc_ids else [os.path.basename(fp) for fp in args.files]
+    for i, fp in enumerate(args.files):
+        try:
+            _, _, doc = _load_doc(fp, args.ext, detect_strikethroughs=True)
+        except OSError as e:
+            print(f"qleric: cannot read {fp}: {e}", file=sys.stderr)
+            return 2
+        except ValueError as e:
+            print(f"qleric: {e}", file=sys.stderr)
+            return 2
+        role = args.roles[i] if args.roles else ("base" if i == 0 else "filing")
+        docs.append((doc_ids[i], doc, role))
+    try:
+        from qleric.verify import verify_cert_bundle
+        report = verify_cert_bundle(bundle, docs)
+    except Exception as e:
+        print(f"qleric: audit failed: {e}", file=sys.stderr)
+        return 2
+    exit_code = 0 if report.get("ok") else (2 if not report.get("schema_ok") else 1)
+    if args.html:
+        try:
+            from qleric.verify import write_audit_html
+            write_audit_html(bundle, args.html)
+        except Exception as e:
+            print(f"qleric: cannot write html {args.html}: {e}", file=sys.stderr)
+            exit_code = 2
+            report["html_error"] = str(e)
+    report["exit_code"] = exit_code
+    _write_out(json.dumps(report, indent=2), args.output)
+    return exit_code
 def _cmd_mcp(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="qleric mcp", description="start MCP v2 stdio JSON-RPC server")
     ap.parse_args(argv)
@@ -391,7 +530,8 @@ def main(argv: list[str] | None = None) -> int:
     if raw and raw[0] in SUBCMDS:
         cmd, rest = raw[0], raw[1:]
         handlers = {"extract": _cmd_extract, "verify": _cmd_verify, "resolve": _cmd_resolve,
-                    "verify-corpus": _cmd_verify_corpus, "ir": _cmd_ir, "tables": _cmd_tables, "mcp": _cmd_mcp}
+                    "verify-corpus": _cmd_verify_corpus, "ir": _cmd_ir, "tables": _cmd_tables, "mcp": _cmd_mcp,
+                    "certify": _cmd_certify, "audit": _cmd_audit}
         return handlers[cmd](rest)
 
     ap = argparse.ArgumentParser(prog="qleric", description="grounded document extraction (v2 subcommands: extract, verify, resolve, verify-corpus, ir, tables, mcp)")

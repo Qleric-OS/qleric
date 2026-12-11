@@ -382,6 +382,7 @@ _ARITY: dict[str, tuple[int, int | None]] = {
     "eq": (2, 2), "ne": (2, 2),
     "and": (1, None), "or": (1, None), "not": (1, 1),
 }
+_OP_ALIASES = {"greater_of": "max", "lesser_of": "min"}
 
 _LEAF_AS_KINDS = frozenset({"money", "number", "pct", "date", "dur", "bool", "str"})
 
@@ -504,7 +505,8 @@ def _compile_node(node: Any, *, depth: int, counter: list[int]) -> tuple[dict[st
         return {"op": "if_else", "args": [c, t, e]}, 1
 
     if "op" in node:
-        op = str(node.get("op")).strip().lower()
+        op_raw = str(node.get("op")).strip().lower()
+        op = _OP_ALIASES.get(op_raw, op_raw)
         if op not in ALLOWED_OPS:
             raise AlgebraError(f"unsupported op {node.get('op')!r}")
         raw_args = node.get("args")
@@ -521,8 +523,9 @@ def _compile_node(node: Any, *, depth: int, counter: list[int]) -> tuple[dict[st
 
     if len(node) == 1:
         only = next(iter(node.keys()))
-        if str(only).lower() in ALLOWED_OPS:
-            op = str(only).lower()
+        op_key = _OP_ALIASES.get(str(only).lower(), str(only).lower())
+        if op_key in ALLOWED_OPS:
+            op = op_key
             raw_args = node[only]
             arg_list = raw_args if isinstance(raw_args, list) else [raw_args]
             _check_arity(op, len(arg_list))

@@ -123,6 +123,28 @@ def _strip_trail_markers(s: str, *, bare_markers: Sequence[str] = ()) -> str:
                 cur = cur[: m.start(1)].rstrip(" ,")
     return cur
 
+_EXCEPT_RE = re.compile(r"(?i)\bexcept(?:\s+for)?\s+([^,;\)]{0,60})")
+
+
+def _except_scope(text: str) -> str:
+    """Classify a caption except-clause: per_share|percent|ratio|shares|mixed|''."""
+    m = _EXCEPT_RE.search(text or "")
+    if not m:
+        return ""
+    clause = m.group(1).lower()
+    kinds: list[str] = []
+    if re.search(r"per\s*[- ]?(common\s+)?shares?|per\s+ads|earnings\s+per\s+share|\beps\b", clause):
+        kinds.append("per_share")
+    if re.search(r"percent|percentage|%|basis\s+points", clause):
+        kinds.append("percent")
+    if re.search(r"\bratios?\b", clause):
+        kinds.append("ratio")
+    if "per_share" not in kinds and re.search(r"\bshares?\b", clause):
+        kinds.append("shares")
+    if not kinds:
+        return "mixed"
+    return kinds[0] if len(kinds) == 1 else "mixed"
+
 def _parse_unit_match(text: str) -> dict[str, Any] | None:
     s = " ".join((text or "").split())
     if not s or len(s) > 120: return None
@@ -149,6 +171,7 @@ def _parse_unit_match(text: str) -> dict[str, Any] | None:
             "currency": currency,
             "unit": unit_raw,
             "multiplier": mult,
+            "except_scope": _except_scope(s),
         }
     return None
 

@@ -343,6 +343,48 @@ def run_eval() -> int:
             else:
                 false_cert += 1
 
+        # v2.1 certify_claims parity: grounded certifies, hallucinated rejects, all 3 surfaces ($0)
+        _cdoc = root / "certify.txt"
+        _cdoc.write_text(
+            "Section 8 Termination Fee. The Company shall pay a termination fee of $50,000,000 upon Change of Control.\n",
+            encoding="utf-8",
+        )
+        _c_ok = [{"claim_id": "cert-ok", "field": "fee", "value": "$50,000,000",
+                  "verbatim": "The Company shall pay a termination fee of $50,000,000 upon Change of Control."}]
+        _c_bad = [{"claim_id": "cert-bad", "field": "fee", "value": "x",
+                   "verbatim": "The moon is made entirely of green cheese futures."}]
+        _c_ok_p, _c_bad_p = root / "claims_ok.json", root / "claims_bad.json"
+        _c_ok_p.write_text(json.dumps(_c_ok), encoding="utf-8")
+        _c_bad_p.write_text(json.dumps(_c_bad), encoding="utf-8")
+        _m_ok = mcp.call("certify_claims", {"paths": [str(_cdoc)], "claims": _c_ok})
+        _m_bad = mcp.call("certify_claims", {"paths": [str(_cdoc)], "claims": _c_bad})
+        if _m_ok.get("ok") is True and _m_ok.get("cost_usd") == 0.0 and _m_bad.get("ok") is False:
+            mcp_tools_ok.add("certify_claims")
+        for _rep, _want in ((_m_ok, True), (_m_bad, False)):
+            surface_total += 1
+            if _rep.get("ok") is _want and _rep.get("cost_usd") == 0.0:
+                surface_hits += 1
+            else:
+                false_cert += 1
+        for _cp, _want, _tag in ((_c_ok_p, True, "ok"), (_c_bad_p, False, "bad")):
+            _cout = root / f"certify_{_tag}.json"
+            _rc = cli.main(["certify", str(_cp), str(_cdoc), "-o", str(_cout)])
+            surface_total += 1
+            _crep = json.loads(_cout.read_text(encoding="utf-8"))
+            if (_rc == 0) is _want and _crep.get("ok") is _want and _crep.get("cost_usd") == 0.0:
+                surface_hits += 1
+            else:
+                false_cert += 1
+        for _claims, _want in ((_c_ok, True), (_c_bad, False)):
+            with _cdoc.open("rb") as _f:
+                _r = client.post("/certify", data={"files": (_f, _cdoc.name), "claims": json.dumps(_claims)},
+                                 content_type="multipart/form-data")
+            surface_total += 1
+            _arep = _r.get_json()
+            if _r.status_code == 200 and _arep.get("ok") is _want and _arep.get("cost_usd") == 0.0:
+                surface_hits += 1
+            else:
+                false_cert += 1
         # v2.1 --visual defaults: $0 0-diff on text docs across all surfaces
         _vdoc = root / "visual_default.txt"
         _vdoc.write_text("Invoice Number: INV-VIS-1\nSubtotal: $100.00\nTax: $10.00\nTotal Due: $110.00\n", encoding="utf-8")
@@ -375,18 +417,19 @@ def run_eval() -> int:
             mcp.sys.stdin, mcp.sys.stdout = orig_in, orig_out
         rpc_lines = [json.loads(ln) for ln in stdout.getvalue().strip().splitlines()]
         assert rpc_lines[0]["result"]["serverInfo"]["version"] == "2.0.0"
-        assert len(rpc_lines[1]["result"]["tools"]) == 11
+        assert len(rpc_lines[1]["result"]["tools"]) == 12
+        assert "certify_claims" in {t["name"] for t in rpc_lines[1]["result"]["tools"]}
 
     elapsed = time.perf_counter() - t0
     parity = surface_hits / surface_total if surface_total else 0.0
     tamper_rate = tamper_rejected / tamper_total if tamper_total else 0.0
-    print(f"=== AGENT_SURFACE_SUITE v2.1 ($0, 24 docs + 4 corpora x 3 surfaces, {elapsed:.2f}s) ===")
+    print(f"=== AGENT_SURFACE_SUITE v2.1 ($0, 24 docs + 4 corpora x 3 surfaces + certify 3x2, {elapsed:.2f}s) ===")
     print(
-        f"  mcp_tools={len(mcp_tools_ok)}/11 parity={surface_hits}/{surface_total} ({parity:.3f}) "
+        f"  mcp_tools={len(mcp_tools_ok)}/12 parity={surface_hits}/{surface_total} ({parity:.3f}) "
         f"tamper_reject={tamper_rejected}/{tamper_total} ({tamper_rate:.3f}) fg={fg} false_cert={false_cert}"
     )
     ok = (
-        len(mcp_tools_ok) == 11
+        len(mcp_tools_ok) == 12
         and parity == 1.0
         and tamper_rate == 1.0
         and fg == 0

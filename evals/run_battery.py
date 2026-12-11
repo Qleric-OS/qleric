@@ -36,7 +36,7 @@ SUITES: list[tuple[str, list[list[str]], str]] = [
     ("eval_leg16", [["evals/eval_leg16.py"]], "45/45 F1=1 graph<25ms"),
     ("eval_leg18", [["evals/eval_leg18.py"]], "100% proof<1ms 30/30"),
     ("eval_leg19", [["evals/eval_leg19.py"]], "60/60 F1=1 0 fg"),
-    ("eval_leg20", [["evals/eval_leg20.py"]], "11/11 tools 84/84 parity"),
+    ("eval_leg20", [["evals/eval_leg20.py"]], "12/12 tools 90/90 parity"),
     ("eval_leg21", [["evals/eval_leg21.py"]], "F1=1.00 <2ms fg=0"),
     ("eval_leg22", [["evals/eval_leg22.py"]], "FIN 40/40 fg=0"),
     ("eval_leg23", [["evals/eval_leg23.py"]], "30+36 <1ms $0"),
@@ -45,6 +45,13 @@ SUITES: list[tuple[str, list[list[str]], str]] = [
     ("eval_leg28", [["evals/eval_leg28.py"]], "box>=0.90 strike>=0.95 chart>=0.85 sha=1"),
     ("eval_leg29", [["evals/eval_leg29.py"]], "bitemp>=0.95 snap=1 def>=0.95 diff>=0.92 fg=0"),
     ("eval_leg30", [["evals/eval_leg30.py"]], "aliasF1=1 drift=3/3 proof=16/16 lift>=.15 rec=1 fg=0"),
+    ("eval_leg33", [["evals/eval_leg33.py"]], "64/64 fp=0 <30ms $0"),
+    ("eval_leg34", [["evals/eval_leg34.py"]], "n>=40 replay=1 rec>=.95 holes=1 shrink>=.85"),
+    ("eval_leg35", [["evals/eval_leg35.py"]], "n=30runs rec>=.92 cripple=40/40 leak=0"),
+    ("eval_leg36", [["evals/eval_leg36.py"]], "n>=80 viol<=5% comp>=10/25x cost<=.25 tel=1"),
+    ("eval_leg37", [["evals/eval_leg37.py"]], "n>=30 schema=1 replay=1 tamper>=15 viewer<50ms xss=0"),
+    ("eval_leg39", [["evals/eval_leg39.py"]], "n>=85 acc=1 tamper>=15 fg=0 realdocs>=15"),
+    ("eval_showcase", [["evals/eval_showcase_dataroom.py"]], "certs20 replay20/20 pp>=1000 cost<=.25 ung=0"),
 ]
 
 TIMEOUT_S = 600

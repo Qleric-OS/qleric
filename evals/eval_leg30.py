@@ -47,14 +47,18 @@ def _cov() -> dict:
             "uninspected_visual_pages": []}
 
 
-def _html_table(rows: list[tuple[str, str, str]], tags: dict[str, str] | None = None) -> bytes:
+def _html_table(rows: list[tuple[str, str, str]], tags: dict[str, str] | None = None,
+                cue: bool = False) -> bytes:
     tags = tags or {}
     trs = ["<tr><th>Line item</th><th>2024</th><th>2023</th></tr>"]
     for stub, v24, v23 in rows:
         tag = tags.get(stub)
         cell = f'<ix:nonFraction name="{tag}" unitRef="usd">{v24}</ix:nonFraction>' if tag else v24
         trs.append(f"<tr><td>{stub}</td><td>{cell}</td><td>{v23}</td></tr>")
-    return ("<html xmlns:ix=\"http://www.xbrl.org/2013/inlineXBRL\"><body><table>"
+    # Leg 40 E1: restatement authority is per-line grounded (same-page cue),
+    # filing role alone no longer supersedes.
+    head = "<h2>Restatement of Previously Issued Financial Statements</h2>" if cue else ""
+    return ("<html xmlns:ix=\"http://www.xbrl.org/2013/inlineXBRL\"><body>" + head + "<table>"
             + "".join(trs) + "</table></body></html>").encode()
 
 
@@ -96,7 +100,8 @@ def _run_part_a() -> dict:
     proof_ok = fg = 0
     for i, (sa, sb, tag, v24a, v24b, v23, role_b, exp_alias, exp_status) in enumerate(_PAIRS):
         da = parse(_html_table([(sa, v24a, v23)]), "html")
-        db = parse(_html_table([(sb, v24b, v23)], {sb: tag} if tag else None), "html")
+        db = parse(_html_table([(sb, v24b, v23)], {sb: tag} if tag else None,
+                               cue=role_b.startswith(("amend", "restat"))), "html")
         docs = {f"a{i}": da, f"b{i}": db}
         r = reconcile_tables(docs, roles=["base", role_b], align_renamed=True)
         got_alias = bool(r["alias_map"])

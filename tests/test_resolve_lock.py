@@ -1,9 +1,9 @@
 """Mechanism domain-freedom lock, FieldSpec schema validation, and tie_break contract.
 
-Pack/mechanism split: mechanism modules (`core.py`, `resolve/`, `types.py`,
-`layout/`, `retrieval/`, `tables/`, `span/`, `normalize/`) must never import
-`qleric.packs` or `qleric.primitives` (AST-verified), and must carry zero
-domain words.
+Pack/mechanism split: mechanism modules (`core.py`, `firewall.py`, `resolve/`,
+`certify/`, `types.py`, `layout/`, `retrieval/`, `tables/`, `span/`,
+`normalize/`) must never import `qleric.packs` or `qleric.primitives`
+(AST-verified), and must carry zero domain words.
 
 Run: python3 -m unittest tests.test_resolve_lock -v
 Keyless, no CUAD, no LLM.
@@ -21,7 +21,7 @@ from qleric.types import validate_fields
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MECH_DIRS = ["layout", "retrieval", "tables", "span", "normalize", "compile", "verify"]
-MECH_SUBPKGS = ["resolve", "corpus"]
+MECH_SUBPKGS = ["resolve", "corpus", "certify"]
 MECH_FILES = [
     ROOT / "qleric" / "core.py",
     ROOT / "qleric" / "types.py",
@@ -33,6 +33,7 @@ MECH_FILES = [
     ROOT / "qleric" / "algebra.py",
     ROOT / "qleric" / "temporal.py",
     ROOT / "qleric" / "struck.py",
+    ROOT / "qleric" / "firewall.py",
     *[
         f
         for d in MECH_SUBPKGS

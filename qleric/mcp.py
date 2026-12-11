@@ -9,6 +9,7 @@ Tools (8):
   extract_verified(path, pack|schema, ...)  - grounded extraction + CoverageLedger + Decision Gate
   verify_proof_bundle(path, bundle)         - $0 offline verification of a ProofBundle against doc
   build_dependency_graph(path)              - DocumentGraph DAG (overrides, defs, external gaps)
+  certify_claims(paths, claims, ...)        - $0 L1-L3 firewall verification of external-agent claims
 """
 from __future__ import annotations
 
@@ -77,6 +78,16 @@ TOOLS = [
            "bundle": {"description": "Corpus ProofBundle dict or path to JSON file"},
            "bundle_path": {"type": "string"}, "roles": {"type": "array", "items": {"type": "string"}}},
           ["paths"]),
+    _tool("certify_claims", "Verify external-agent claims at $0 across L1 grounding, L2 composition/redline, L3 completeness/arithmetic. Requires paths plus claims or claims_path.",
+          {"paths": {"type": "array", "items": {"type": "string"}},
+           "claims": {"description": "External claim dicts (or path to claims JSON file)"},
+           "claims_path": {"type": "string"},
+           "doc_ids": {"type": "array", "items": {"type": "string"}},
+           "roles": {"type": "array", "items": {"type": "string"}},
+           "predicate": {"description": "PredicateSpec dict or path to JSON file"},
+           "schema": {"description": "SchemaSpec dict or path to JSON file"},
+           "absence_evidence": {"description": "Coverage/boundary evidence for absence claims"}},
+          ["paths"]),
 ]
 
 def _packs() -> dict:
@@ -84,14 +95,14 @@ def _packs() -> dict:
     return {"invoice": INVOICE_FIELDS, "resume": RESUME_FIELDS, "pii": PII_FIELDS,
             "contract": CONTRACT_FIELDS, "financial": FINANCIAL_FIELDS}
 
-def _load(path: str, extension: str | None):
+def _load(path: str, extension: str | None, *, detect_strikethroughs: bool = False):
     ext = (extension or (path.rsplit(".", 1)[-1] if "." in path else "")).lower()
     with open(path, "rb") as f:
         data = f.read()
     if ext == "txt":
         from .ingest.types import Document, Page
         return data, Document(format="TXT", pages=[Page(number=1, text=data.decode("utf-8", errors="replace"))])
-    return data, parse(data, ext)
+    return data, parse(data, ext, detect_strikethroughs=detect_strikethroughs)
 
 def _edge_dict(edge) -> dict:
     return {"source_id": edge.source_id, "target_id": edge.target_id, "kind": edge.kind,
@@ -359,7 +370,11 @@ def call(name: str, args: dict) -> dict:
         raw_bundle = args.get("bundle") if args.get("bundle") is not None else args.get("bundle_path")
         if not paths or raw_bundle is None:
             raise ValueError("verify_corpus_proof_bundle requires paths and bundle/bundle_path")
-        bundle = json.load(open(raw_bundle, encoding="utf-8")) if isinstance(raw_bundle, str) else raw_bundle
+        if isinstance(raw_bundle, str):
+            with open(raw_bundle, encoding="utf-8") as f:
+                bundle = json.load(f)
+        else:
+            bundle = raw_bundle
         manifest = bundle.get("manifest") if isinstance(bundle, dict) else None
         if not isinstance(manifest, list) or len(manifest) != len(paths):
             raise ValueError(f"paths {len(paths)} != manifest {len(manifest) if isinstance(manifest, list) else '?'}")
@@ -371,6 +386,44 @@ def call(name: str, args: dict) -> dict:
             _, doc = _load(p, None)
             docs.append((str(m.get("doc_id")), doc, (roles[i] if roles else None) or m.get("role")))
         return verify_corpus_proof(bundle, docs)
+    if name == "certify_claims":
+        import os as _os
+        from .firewall import certify_external
+        paths = list(args.get("paths") or [])
+        raw_claims = args.get("claims") if args.get("claims") is not None else args.get("claims_path")
+        if not paths or raw_claims is None:
+            raise ValueError("certify_claims requires paths and claims/claims_path")
+        if isinstance(raw_claims, str):
+            with open(raw_claims, encoding="utf-8") as f:
+                claims = json.load(f)
+        else:
+            claims = raw_claims
+        if isinstance(claims, dict) and "claims" in claims:
+            bundle_claims = claims
+            claims = bundle_claims.get("claims")
+            predicate = args.get("predicate", bundle_claims.get("predicate"))
+            schema = args.get("schema", bundle_claims.get("schema"))
+            evidence = args.get("absence_evidence", bundle_claims.get("absence_evidence"))
+        else:
+            predicate, schema, evidence = args.get("predicate"), args.get("schema"), args.get("absence_evidence")
+        for key, val in (("predicate", predicate), ("schema", schema)):
+            if isinstance(val, str):
+                with open(val, encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if key == "predicate":
+                    predicate = loaded
+                else:
+                    schema = loaded
+        doc_ids = list(args.get("doc_ids") or [_os.path.basename(p) for p in paths])
+        roles = list(args.get("roles")) if args.get("roles") is not None else None
+        if len(doc_ids) != len(paths):
+            raise ValueError(f"doc_ids length {len(doc_ids)} != paths {len(paths)}")
+        if roles is not None and len(roles) != len(paths):
+            raise ValueError(f"roles length {len(roles)} != paths {len(paths)}")
+        docs = [_load(p, None, detect_strikethroughs=True)[1] for p in paths]
+        items = [(did, d, (roles[i] if roles else None)) for i, (did, d) in enumerate(zip(doc_ids, docs))]
+        return certify_external(items, claims, predicate=predicate, schema=schema,
+                                absence_evidence=evidence)
     return {"error": f"unknown tool: {name}"}
 
 def serve() -> None:

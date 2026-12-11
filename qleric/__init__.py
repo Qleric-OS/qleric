@@ -50,6 +50,20 @@ __all__ = [
     "build_temporal_index",
     "TemporalRule",
     "compile_from_corrections",
+    "certify_external",
+    "PredicateSpec",
+    "PredicateError",
+    "compile_predicate",
+    "validate_predicate",
+    "LogicError",
+    "RuleProgram",
+    "compile_rule_program",
+    "validate_rule_program",
+    "ProgramTrace",
+    "ProgramCycleError",
+    "evaluate_program",
+    "replay_program_trace",
+    "validate_program_trace",
 ]
 
 
@@ -133,4 +147,14 @@ def __getattr__(name: str):
     if name == "compile_from_corrections":
         from .compile.feedback import compile_from_corrections as _cfc
         return _cfc
+    if name == "certify_external":
+        from .firewall import certify_external as _ce
+        return _ce
+    if name in ("PredicateSpec", "PredicateError", "compile_predicate", "validate_predicate",
+                "PREDICATE_UNDERSPECIFIED", "LogicError", "RuleProgram",
+                "compile_rule_program", "validate_rule_program",
+                "ProgramTrace", "ProgramCycleError", "evaluate_program",
+                "replay_program_trace", "validate_program_trace"):
+        from . import certify as _cert
+        return getattr(_cert, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

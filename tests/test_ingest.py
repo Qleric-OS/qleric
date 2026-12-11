@@ -5,6 +5,7 @@ Run: python -m unittest tests.test_ingest -v
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import subprocess
 import sys
@@ -331,6 +332,33 @@ class TestContract(unittest.TestCase):
                            cwd=".", timeout=60)
         self.assertEqual(p.stdout.strip(), "qleric,qleric.ingest,qleric.ingest.errors,qleric.ingest.provenance,qleric.ingest.types",
                          p.stderr[-500:])
+
+    def test_parse_pdf_stdout_clean(self):
+        # PyMuPDF prints a pymupdf_layout recommendation to stdout on the
+        # first find_tables() call, corrupting JSON-on-stdout callers
+        # (e.g. `qleric audit`). Fresh subprocess: banner fires once per
+        # process, so in-process capture cannot reliably catch it.
+        built = fitz.open()
+        page = built.new_page(width=612, height=792)
+        page.draw_rect(fitz.Rect(100, 100, 300, 200))
+        page.draw_line(fitz.Point(200, 100), fitz.Point(200, 200))
+        page.draw_line(fitz.Point(100, 150), fitz.Point(300, 150))
+        for x, y, text in ((110, 120, "Name"), (210, 120, "Amount"),
+                           (110, 170, "Alpha"), (210, 170, "42")):
+            page.insert_text((x, y), text, fontsize=11)
+        data = built.tobytes()
+        built.close()
+        code = ("import json, sys; "
+                "from qleric.ingest.pdf import parse_pdf; "
+                "doc = parse_pdf(sys.stdin.buffer.read()); "
+                "print(json.dumps({'tables': len(doc.tables)}))")
+        p = subprocess.run([sys.executable, "-c", code], input=data,
+                           capture_output=True, cwd=".", timeout=60)
+        out = p.stdout.decode("utf-8", errors="replace")
+        self.assertEqual(p.returncode, 0, p.stderr.decode("utf-8", errors="replace")[-500:])
+        self.assertNotIn("pymupdf_layout", out)
+        parsed = json.loads(out)  # banner before JSON would raise here
+        self.assertGreaterEqual(parsed["tables"], 1)
 
 
 if __name__ == "__main__":

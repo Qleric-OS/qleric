@@ -146,7 +146,7 @@ def _invoice_schema(path: Path | None = None) -> dict:
 
 
 class TestMcpV2:
-    def test_tools_schema_lists_all_11_tools(self):
+    def test_tools_schema_lists_all_12_tools(self):
         names = {t["name"] for t in mcp.TOOLS}
         assert names == {
             "read_pages",
@@ -160,8 +160,11 @@ class TestMcpV2:
             "resolve_corpus",
             "reconcile_corpus_tables",
             "verify_corpus_proof_bundle",
+            "certify_claims",
         }
-        assert len(mcp.TOOLS) == 11
+        assert len(mcp.TOOLS) == 12
+        certify_tool = next(t for t in mcp.TOOLS if t["name"] == "certify_claims")
+        assert certify_tool["inputSchema"]["required"] == ["paths"]
         for t in mcp.TOOLS:
             assert t["inputSchema"]["type"] == "object"
 
@@ -184,7 +187,7 @@ class TestMcpV2:
         replies = [json.loads(line) for line in stdout.getvalue().strip().splitlines()]
         assert [r["id"] for r in replies] == [1, 2, 3, 4]
         assert replies[0]["result"]["serverInfo"] == {"name": "qleric", "version": "2.0.0"}
-        assert len(replies[1]["result"]["tools"]) == 11
+        assert len(replies[1]["result"]["tools"]) == 12
         payload = json.loads(replies[2]["result"]["content"][0]["text"])
         assert payload["format"] == "PDF"
         assert [p["number"] for p in payload["pages"]] == [1]
@@ -582,3 +585,41 @@ class TestHttpApiV2:
         monkeypatch.setenv("API_TOKEN", "tok-leg20c")
         assert client.post("/resolve").status_code == 401
         assert client.post("/verify-corpus").status_code == 401
+
+
+class TestCertifyEntrypointStrikethrough:
+    def test_cli_mcp_api_detect_vector_strikethrough(self, tmp_path: Path, capsys):
+        doc = fitz.open()
+        pg = doc.new_page()
+        pg.insert_text((72, 100), "Old price $100 per unit")
+        pg.insert_text((72, 130), "New price $200 per unit")
+        for w in pg.get_text("words"):
+            if "$100" in w[4]:
+                _, y0, _, y1 = w[:4]
+                pg.draw_line((70, 0.5 * (y0 + y1)), (250, 0.5 * (y0 + y1)), width=1.0)
+                break
+        raw = doc.tobytes()
+        doc.close()
+        pdf = tmp_path / "struck.pdf"
+        pdf.write_bytes(raw)
+        claims = [{"claim_id": "c", "field": "price", "value": "$100",
+                   "verbatim": "Old price $100 per unit"}]
+        claims_path = tmp_path / "claims.json"
+        claims_path.write_text(json.dumps(claims), encoding="utf-8")
+
+        assert cli.main(["certify", str(claims_path), str(pdf)]) == 1
+        out = json.loads(capsys.readouterr().out)
+        assert out["results"][0]["code"] == "REJECTED_STRUCK_TEXT"
+
+        rep = mcp.call("certify_claims", {"paths": [str(pdf)], "claims": claims})
+        assert rep["results"][0]["code"] == "REJECTED_STRUCK_TEXT"
+        rep2 = mcp.call("certify_claims", {"paths": [str(pdf)], "claims_path": str(claims_path)})
+        assert rep2["results"][0]["code"] == "REJECTED_STRUCK_TEXT"
+
+        client = api_module.app.test_client()
+        r = client.post("/certify", data={
+            "files": (io.BytesIO(raw), "struck.pdf"),
+            "claims": json.dumps(claims),
+        }, content_type="multipart/form-data")
+        assert r.status_code == 200
+        assert r.get_json()["results"][0]["code"] == "REJECTED_STRUCK_TEXT"

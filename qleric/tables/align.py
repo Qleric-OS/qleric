@@ -23,6 +23,37 @@ _FN_TRAIL_RE = _re.compile(r"(?:\s*(?:\(\s*[1-9a-h*]+\)|\[\s*[1-9a-h*]+\]|[*]+))
 _STOP_TOKS = frozenset({"and", "the", "of", "for", "with", "from", "into", "over", "under"})
 
 
+_NON_GAAP_RE = _re.compile(
+    r"(?i)\b(?:adjusted|non[-\s]?gaap|pro[-\s]?forma|non[-\s]?ifrs)\b")
+_GAAP_RE = _re.compile(r"(?i)\bgaap\b")
+
+
+def detect_basis(label: str) -> str:
+    """Return gaap|non_gaap|unknown for one stub label (Leg 40 E5).
+
+    Adjusted / Non-GAAP / pro-forma markers -> ``non_gaap``; an explicit
+    GAAP marker -> ``gaap``; anything else -> ``unknown`` (no basis asserted).
+    """
+    s = label or ""
+    if _NON_GAAP_RE.search(s):
+        return "non_gaap"
+    if _GAAP_RE.search(s):
+        return "gaap"
+    return "unknown"
+
+
+def basis_compatible(basis_a: str, basis_b: str) -> bool:
+    """Hard gate: cross-basis rows never alias (40.2 firewall relies on it).
+
+    Compatible iff equal, or one side is ``unknown`` and neither side is
+    ``non_gaap`` (an unmarked label may meet an explicit-GAAP label).
+    """
+    a = (basis_a or "unknown").strip().lower()
+    b = (basis_b or "unknown").strip().lower()
+    if a == b:
+        return True
+    return {a, b} <= {"gaap", "unknown"} and "unknown" in (a, b)
+
 def _canon_label(label: str) -> str:
     s = " ".join((label or "").split()).strip()
     s = _FN_TRAIL_RE.sub("", s).strip()
@@ -189,8 +220,17 @@ def alignment_score(
     tol: float = 0.01,
     rel_tol: float = 1e-4,
     semantic_matcher: Callable[[str, str], Any] | None = None,
+    basis_a: str | None = None,
+    basis_b: str | None = None,
 ) -> tuple[float, dict[str, Any]]:
-    """Score one stub pair; returns (score, parts) with generic signals only."""
+    """Score one stub pair; returns (score, parts) with generic signals only.
+
+    Cross-basis pairs (GAAP vs Non-GAAP, Leg 40 E5) are hard-capped below
+    any alias threshold regardless of tags/semantic/numeric signals.
+    """
+    basis_a_eff = detect_basis(label_a) if basis_a is None else (basis_a or "unknown")
+    basis_b_eff = detect_basis(label_b) if basis_b is None else (basis_b or "unknown")
+    basis_match = basis_compatible(basis_a_eff, basis_b_eff)
     stems_a = normalize_stems(label_a)
     stems_b = normalize_stems(label_b)
     jac = token_jaccard(stems_a, stems_b)
@@ -267,6 +307,8 @@ def alignment_score(
     if not tag_match:
         if mag_frac >= 1.0 and jac >= 0.20 and struct_score >= 1.0:
             score = max(score, 0.60)
+    if not basis_match:
+        score = min(float(score), 0.40)
 
     parts: dict[str, Any] = {
         "stem_jaccard": round(jac, 4),
@@ -280,6 +322,9 @@ def alignment_score(
         "semantic_score": round(sem, 4),
         "fact_tag_match": bool(tag_match),
         "shared_periods": list(shared_periods),
+        "basis_a": basis_a_eff,
+        "basis_b": basis_b_eff,
+        "basis_match": bool(basis_match),
     }
     return float(score), parts
 
@@ -366,6 +411,16 @@ def align_renamed_rows(
             tags[di] = {}
 
     keys_by_doc: dict[int, set[str]] = {di: set(order.get(di, [])) for di in doc_list}
+    basis_by_key: dict[tuple[int, str], str] = {}
+    for _c in claims:
+        try:
+            _k = (int(getattr(_c, "doc_index", 0)), str(getattr(_c, "row_key", "") or ""))
+            _b = str(getattr(_c, "basis", "") or "").strip().lower()
+        except (TypeError, ValueError):
+            continue
+        if _k[1] and _b and _k not in basis_by_key:
+            basis_by_key[_k] = _b
+
     scored: list[tuple[float, int, str, int, str, dict[str, Any]]] = []
     for ii in range(len(doc_list)):
         for jj in range(ii + 1, len(doc_list)):
@@ -384,6 +439,15 @@ def align_renamed_rows(
                     vb = [values[(dj, kb, p)] for p in shared]
                     la = labels.get((di, ka), ka)
                     lb = labels.get((dj, kb), kb)
+                    # Leg 40 E5 hard gate: basis from claim if carried, else
+                    # label-derived. Cross-basis never aliases, fact tags
+                    # and semantic matchers cannot override.
+                    _ba = basis_by_key.get((di, ka)) or ""
+                    _bb = basis_by_key.get((dj, kb)) or ""
+                    basis_a = _ba if _ba not in ("", "unknown") else detect_basis(la)
+                    basis_b = _bb if _bb not in ("", "unknown") else detect_basis(lb)
+                    if not basis_compatible(basis_a, basis_b):
+                        continue
                     ta = _lookup_tag(tags.get(di, {}), ka, la)
                     tb = _lookup_tag(tags.get(dj, {}), kb, lb)
                     score, parts = alignment_score(
@@ -391,6 +455,7 @@ def align_renamed_rows(
                         pos_a=pos.get((di, ka), 0), pos_b=pos.get((dj, kb), 0),
                         span=span, tag_a=ta, tag_b=tb, tol=tol, rel_tol=rel_tol,
                         semantic_matcher=semantic_matcher,
+                        basis_a=basis_a, basis_b=basis_b,
                     )
                     numeric_ok = bool(
                         parts["numeric_tight_frac"] >= 1.0
@@ -523,6 +588,9 @@ def align_renamed_rows(
             "fact_tag_a": tag_a,
             "fact_tag_b": tag_b,
             "fact_tag_match": bool(parts["fact_tag_match"]),
+            "basis_a": parts.get("basis_a", ""),
+            "basis_b": parts.get("basis_b", ""),
+            "basis_match": bool(parts.get("basis_match")),
         }
     return alias, evidence
 

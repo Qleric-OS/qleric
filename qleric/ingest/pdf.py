@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+from contextlib import redirect_stdout
 from typing import Iterable
 
 from .columns import _MAX_TABLE_DRAWINGS, _reorder_page
@@ -18,6 +19,23 @@ from qleric.tables.segments import (
     find_word_tables,
     find_word_tables_region,
 )
+
+def _import_fitz():
+    """Import PyMuPDF without leaking its stdout layout recommendation.
+
+    PyMuPDF prints "Consider using the pymupdf_layout package ..." to
+    stdout on the first find_tables() call (and at import on some
+    builds), corrupting JSON emitted on stdout by CLI callers such as
+    ``qleric audit``. Redirect stdout during import and opt out of the
+    recommendation process-wide when the installed version supports it.
+    """
+    with redirect_stdout(io.StringIO()):
+        import fitz
+    no_recommend_layout = getattr(fitz, "no_recommend_layout", None)
+    if callable(no_recommend_layout):
+        no_recommend_layout()
+    return fitz
+
 
 def _has_ruled_grid(drawings: list, page_rect=None) -> bool:
     """True when on-page vector drawings include cell boxes/quads or horizontal + vertical lines."""
@@ -190,7 +208,7 @@ def _is_bold_span(s: dict) -> bool:
 
 def _split_line_spans(spans: list[dict], mat=None) -> list[list[dict]]:
     """Split a PyMuPDF line on large horizontal gaps or run-in bold dotted headings."""
-    import fitz
+    fitz = _import_fitz()
 
     if mat is not None:
         transformed = []
@@ -240,7 +258,7 @@ def _split_line_spans(spans: list[dict], mat=None) -> list[list[dict]]:
 def _extract_blocks(page, reading_order: str,
                     table_rects: list[tuple[float, float, float, float]] | None = None) -> tuple[TextBlock, ...]:
     """Extract lightweight spatial TextBlocks ordered in reading order."""
-    import fitz
+    fitz = _import_fitz()
 
     try:
         flags = fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_PRESERVE_WHITESPACE
@@ -334,7 +352,7 @@ def materialize_pages(document: Document, page_numbers: Iterable[int] | None = N
     if not todo:
         return document
 
-    import fitz
+    fitz = _import_fitz()
 
     ocr_lang = document.__dict__.get("_lazy_ocr_lang", "eng")
     ocr_engine = document.__dict__.get("_lazy_ocr_engine")
@@ -394,7 +412,7 @@ def check_reorder_lazy_pages(document: Document, page_numbers: Iterable[int]) ->
     if not todo:
         return False
 
-    import fitz
+    fitz = _import_fitz()
 
     changed = False
     fitz_doc = fitz.open(stream=io.BytesIO(data), filetype="pdf")
@@ -451,7 +469,7 @@ def parse_pdf(
     detect_strikethroughs: bool = False,
     extract_vectors: bool = False,
 ) -> Document:
-    import fitz  # PyMuPDF
+    fitz = _import_fitz()
 
     doc = fitz.open(stream=io.BytesIO(data), filetype="pdf")
     try:

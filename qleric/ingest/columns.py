@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,12 @@ def _table_bboxes(page) -> list:
     try:
         if len(page.get_drawings()) > _MAX_TABLE_DRAWINGS:
             return []
+        # find_tables() prints a pymupdf_layout recommendation to stdout on
+        # first call; opt out process-wide so JSON-on-stdout callers stay clean.
+        mod = sys.modules.get("pymupdf") or sys.modules.get("fitz")
+        no_recommend_layout = getattr(mod, "no_recommend_layout", None)
+        if callable(no_recommend_layout):
+            no_recommend_layout()
         return [tuple(t.bbox) for t in page.find_tables()]
     except Exception:
         return []

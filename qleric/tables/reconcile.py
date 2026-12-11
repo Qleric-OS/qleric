@@ -4,17 +4,20 @@ Pure stdlib + internal ingest/tables/verify modules only. Zero LLM calls, zero M
 zero domain vocabularies. Aligns row labels + period columns across sequential filings
 with unit normalization, grounded cell provenance, and fail-closed Decision Gates.
 """
-from __future__ import annotations
-
 from dataclasses import dataclass, replace
+import copy
+import hashlib
+import json
 import re
+import time
+from collections.abc import Mapping
 from typing import Any, Sequence
 
 from .. import grounding
 from ..documents import Document, Page
 from ..normalize.canonical import _extract_numeric
-from .align import align_renamed_rows, extract_fact_tags
-from .hierarchy import _parse_unit_match, tables_to_json
+from .align import align_renamed_rows, detect_basis, extract_fact_tags
+from .hierarchy import _except_scope, _parse_unit_match, tables_to_json
 
 _FN_TRAIL_RE = re.compile(r"(?:\s*(?:\(\s*[1-9a-h*†‡]\d?\s*\)|\[\s*[1-9a-h*†‡]\d?\s*\]|[*†‡¹²³⁴⁵⁶⁷⁸⁹]))+$")
 _QUAL_ADJ_RE = re.compile(r"(?i)\b(?:restatement\s+adjustments?|adjustments?|variance|difference|change)\b")
@@ -73,6 +76,9 @@ class TableCellClaim:
     scaled_value: float
     verbatim: str
     bbox: tuple[float, ...]
+    basis: str = "unknown"
+    unit_kind: str = "unknown"
+    filed_as_of: str = ""
     restatement_verbatim: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -86,11 +92,15 @@ class TableCellClaim:
             "row_qualifier": self.row_qualifier,
             "period_key": self.period_key,
             "col_header": self.col_header,
+            "raw": self.raw_value,
             "col_qualifier": self.col_qualifier,
             "raw_value": self.raw_value,
             "numeric_value": self.numeric_value,
             "scale_multiplier": self.scale_multiplier,
             "scaled_value": self.scaled_value,
+            "basis": self.basis,
+            "unit_kind": self.unit_kind,
+            "filed_as_of": self.filed_as_of,
             "verbatim": self.verbatim,
             "bbox": list(self.bbox),
             "restatement_verbatim": self.restatement_verbatim,
@@ -168,20 +178,113 @@ def _parse_table_number(raw: str) -> float | None:
     s = " ".join((raw or "").split()).strip()
     if not s or s in ("-", "—", "–", "--", "N/A", "n/a", "nil"): return None
     s = _FN_TRAIL_RE.sub("", s).strip()
-    if not _NUM_CHECK_RE.match(s): return None
     neg = False
-    if s.startswith("(") and s.endswith(")"):
+    t = s
+    # Peel outer currency/paren layers in any filing order:
+    # (18,400) ($18,400) $(18,400) -$1,200 ( 18,400 )%(trailing % kept for check)
+    for _ in range(3):
+        t = t.strip()
+        if t[:1] in "$€£¥":
+            t = t[1:].strip()
+            continue
+        if t.startswith("(") and t.endswith(")"):
+            neg = True
+            t = t[1:-1].strip()
+            continue
+        break
+    if t[:1] == "-":
         neg = True
-        s = s[1:-1].strip()
-    val = _extract_numeric(s)
+        t = t[1:].strip()
+        if t[:1] in "$€£¥":
+            t = t[1:].strip()
+    elif t[:1] == "+":
+        t = t[1:].strip()
+    if not _NUM_CHECK_RE.match(t): return None
+    val = _extract_numeric(t)
     if val is None: return None
     if neg and val > 0:
         val = -val
     return float(val)
 
+
+_PER_SHARE_RE = re.compile(
+    r"(?i)\b(?:per\s+(?:common\s+)?share|per\s+ads|earnings\s+per\s+share|"
+    r"diluted\s+per|basic\s+per)\b|\beps\b")
+_SHARES_COUNT_RE = re.compile(
+    r"(?i)\b(?:shares?\s+outstanding|weighted[-\s]?average\s+shares?|"
+    r"number\s+of\s+shares?|shares?\s+(?:issued|used)|"
+    r"common\s+shares?\s+outstanding)\b")
+_SHARE_AMBIG_RE = re.compile(r"(?i)\bshares?\b|\bweighted\b")
+
+
+_PCT_SIGNAL_RE = re.compile(r"(?i)\b(?:margin|rate|yield|percentage|percent|bps|basis\s+points)\b")
+
+
+def _row_unit_kind(label: str, col_header: str = "", except_scope: str = "") -> str:
+    """Classify one row: currency|per_share|percent|ratio|shares|unknown (E3).
+
+    Under a percent/ratio except-caption, margin/rate/yield rows without a
+    currency marker are percent rows (e.g. "Gross Margin" 38.5 under
+    "(in thousands, except percentages and ratios)" stays 38.5, never x1000).
+    Percent values keep their stated points (38.5 means 38.5%).
+    """
+    lab = label or ""
+    both = f"{lab} {col_header or ''}"
+    if _PER_SHARE_RE.search(both):
+        return "per_share"
+    if re.search(r"(?i)\bratio\b", lab):
+        return "ratio"
+    if "%" in lab or re.search(r"(?i)\bpercent(?:age)?\b", lab):
+        return "percent"
+    if except_scope in ("percent", "ratio", "mixed") and _PCT_SIGNAL_RE.search(lab) \
+            and "$" not in lab and "dollar" not in lab.lower():
+        return "percent"
+    if _SHARES_COUNT_RE.search(lab):
+        return "shares"
+    if _SHARE_AMBIG_RE.search(lab):
+        return "unknown"
+    return "currency"
+
+
+def _row_multiplier(unit_kind: str, label: str, col_mult: float | None,
+                    tbl_scale: float, except_scope: str) -> float:
+    """Row-level unit override (E3): excepted classes never inherit tbl_scale."""
+    if unit_kind == "per_share":
+        parsed = _parse_unit_match(label or "")
+        return float(parsed["multiplier"]) if parsed and parsed.get("multiplier") else 1.0
+    if unit_kind == "percent":
+        if col_mult is not None and col_mult <= 0.01:
+            return float(col_mult)
+        return float(tbl_scale) if tbl_scale <= 0.01 else 1.0
+    if unit_kind == "ratio":
+        return 1.0
+    if unit_kind == "shares" and except_scope:
+        parsed = _parse_unit_match(label or "")
+        return float(parsed["multiplier"]) if parsed and parsed.get("multiplier") else 1.0
+    return float(col_mult) if col_mult is not None else float(tbl_scale)
+
+
+def _table_except_scope(tbl: dict[str, Any]) -> str:
+    scale_unit = tbl.get("scale_unit") or {}
+    if isinstance(scale_unit, dict) and scale_unit.get("except_scope"):
+        return str(scale_unit["except_scope"])
+    probes = [str(scale_unit.get("raw") or "") if isinstance(scale_unit, dict) else "",
+              str(tbl.get("continued_caption") or "")]
+    probes.extend(str(c or "") for c in (tbl.get("columns") or [])[:4])
+    for p in probes:
+        sc = _except_scope(p)
+        if sc:
+            return sc
+        parsed = _parse_unit_match(p)
+        if parsed and parsed.get("except_scope"):
+            return str(parsed["except_scope"])
+    return ""
+
 def _find_page_restatement_cue(doc: Document, page_numbers: Sequence[int]) -> str:
     pg_map = {p.number: p for p in doc.pages}
-    check_nums = list(dict.fromkeys([*page_numbers, 1]))
+    # Leg 40 E1: cue authority is statement-scoped — only pages of the
+    # table being extracted count (no page-1 fallback for later tables).
+    check_nums = list(dict.fromkeys(page_numbers))
     for pn in check_nums:
         pg = pg_map.get(pn)
         if pg is None: continue
@@ -221,21 +324,26 @@ def _ground_cell_verbatim(doc: Document, page_num: int, label: str, raw_val: str
         if grounding.locate(rv, doc.pages, exact=True): return rv
     return None
 
-def extract_table_claims(
+def _extract_table_claims_report(
     doc: Document,
     doc_id: str,
     *,
     doc_index: int = 0,
     role: str = "base",
-) -> list[TableCellClaim]:
-    """Extract normalized, grounded table line-item claims from one document at $0."""
+    filed_as_of: str = "",
+) -> tuple[list[TableCellClaim], list[dict[str, Any]], int]:
+    """Extract claims plus (unit-ambiguous skips, multi-page duplicate count)."""
     claims: list[TableCellClaim] = []
+    ambiguous: list[dict[str, Any]] = []
+    duplicates = 0
     tbls = tables_to_json(doc)
-    if not tbls: return claims
+    if not tbls: return claims, ambiguous, duplicates
+    seen: dict[tuple[str, str, str], float] = {}
 
     for tbl in tbls:
         pages = list(tbl.get("pages") or [])
         tbl_scale = float(((tbl.get("scale_unit") or {}).get("multiplier")) or 1.0)
+        except_scope = _table_except_scope(tbl)
         cue = _find_page_restatement_cue(doc, pages)
         cont_cap = str(tbl.get("continued_caption") or "").strip()
         if not cue and cont_cap and _RESTATE_CUE_RE.search(cont_cap):
@@ -254,6 +362,7 @@ def extract_table_claims(
             pg_num = int(row.get("page_number") or (pages[0] if pages else 1))
             values = row.get("values") or {}
             bboxes = row.get("bboxes") or {}
+            basis = detect_basis(raw_label)
 
             for ck in col_keys[1:]:
                 p_key, col_qual, col_mult = parsed_cols.get(ck, ("", "", None))
@@ -261,10 +370,34 @@ def extract_table_claims(
                 raw_v = str(values.get(ck) or "").strip()
                 num = _parse_table_number(raw_v)
                 if num is None: continue
-                mult = col_mult if col_mult is not None else tbl_scale
+                unit_kind = _row_unit_kind(raw_label, ck, except_scope)
+                if unit_kind == "unknown" and except_scope:
+                    # Leg 40 E3 fail-closed: ambiguous row under an
+                    # except-caption is skipped, never guess-scaled.
+                    ambiguous.append({
+                        "doc_id": doc_id, "row_label": raw_label,
+                        "period_key": p_key, "col_header": ck,
+                        "except_scope": except_scope,
+                        "reason": "ambiguous_unit_under_except_caption",
+                    })
+                    continue
+                mult = _row_multiplier(unit_kind, raw_label, col_mult, tbl_scale, except_scope)
+                scaled = num * mult
+                dedup_key = (row_key, p_key, col_qual)
+                if dedup_key in seen:
+                    # Multi-page split statements reprint rows across page
+                    # breaks; keep the first grounded occurrence only.
+                    duplicates += 1
+                    continue
                 verb = _ground_cell_verbatim(doc, pg_num, raw_label, raw_v)
                 if not verb: continue
+                seen[dedup_key] = scaled
                 cb = tuple(float(x) for x in (bboxes.get(ck) or ()))
+                row_basis = basis
+                if row_basis == "unknown":
+                    col_basis = detect_basis(ck)
+                    if col_basis == "non_gaap":
+                        row_basis = col_basis
                 claims.append(
                     TableCellClaim(
                         doc_index=doc_index,
@@ -280,12 +413,29 @@ def extract_table_claims(
                         raw_value=raw_v,
                         numeric_value=num,
                         scale_multiplier=mult,
-                        scaled_value=num * mult,
+                        scaled_value=scaled,
                         verbatim=verb,
                         bbox=cb,
+                        basis=row_basis,
+                        unit_kind=unit_kind,
+                        filed_as_of=filed_as_of or "",
                         restatement_verbatim=cue,
                     )
                 )
+    return claims, ambiguous, duplicates
+
+
+def extract_table_claims(
+    doc: Document,
+    doc_id: str,
+    *,
+    doc_index: int = 0,
+    role: str = "base",
+    filed_as_of: str = "",
+) -> list[TableCellClaim]:
+    """Extract normalized, grounded table line-item claims from one document at $0."""
+    claims, _amb, _dup = _extract_table_claims_report(
+        doc, doc_id, doc_index=doc_index, role=role, filed_as_of=filed_as_of)
     return claims
 
 def _normalize_doc_inputs(
@@ -319,6 +469,17 @@ def _nums_close(a: float, b: float, tol: float, rel_tol: float) -> bool:
     limit = max(tol, rel_tol * max(abs(a), abs(b)))
     return abs(a - b) <= limit
 
+def _doc_filed_as_of(doc: Any, override: Any) -> str:
+    if override:
+        return str(override).strip()
+    meta = getattr(doc, "meta", None)
+    if isinstance(meta, dict):
+        for k in ("filed_as_of", "filed_date", "filing_date"):
+            if meta.get(k):
+                return str(meta[k]).strip()
+    return ""
+
+
 def reconcile_tables(
     docs: dict[str, Document] | Sequence[Any],
     *,
@@ -329,14 +490,37 @@ def reconcile_tables(
     align_renamed: bool = False,
     semantic_matcher: Any = None,
     align_threshold: float = 0.55,
+    filed_as_of: Sequence[str | None] | None = None,
 ) -> dict[str, Any]:
-    """Reconcile matching row-key + period-column table values across ordered filings at $0."""
+    """Reconcile matching row-key + period-column table values across ordered filings at $0.
+
+    Series order follows ``filed_as_of`` (param per doc, else ``doc.meta``)
+    when at least two docs carry dates: caller order contradicting filed
+    dates is corrected (stable) and flagged, never silently trusted (E2).
+    """
     entries = _normalize_doc_inputs(docs, doc_ids, roles)
+    filed_list = [
+        _doc_filed_as_of(doc, filed_as_of[i] if filed_as_of and i < len(filed_as_of) else None)
+        for i, (_did, doc, _rl) in enumerate(entries)
+    ]
+    order_corrected = False
+    dated = [d for d in filed_list if d]
+    if len(dated) >= 2 and dated != sorted(dated):
+        paired = sorted(enumerate(entries), key=lambda p: (filed_list[p[0]] or "9999", p[0]))
+        entries = [e for _i, e in paired]
+        filed_list = [filed_list[i] for i, _e in paired]
+        order_corrected = True
     ordered_ids = [did for did, _, _ in entries]
 
     all_claims: list[TableCellClaim] = []
+    unit_ambiguous_items: list[dict[str, Any]] = []
+    duplicate_claim_count = 0
     for idx, (did, doc, rl) in enumerate(entries):
-        all_claims.extend(extract_table_claims(doc, did, doc_index=idx, role=rl))
+        _claims, _amb, _dup = _extract_table_claims_report(
+            doc, did, doc_index=idx, role=rl, filed_as_of=filed_list[idx])
+        all_claims.extend(_claims)
+        unit_ambiguous_items.extend(_amb)
+        duplicate_claim_count += int(_dup)
 
     alias_map: dict[str, str] = {}
     align_evidence: dict[str, dict[str, Any]] = {}
@@ -429,12 +613,16 @@ def reconcile_tables(
                 unique_series[-1] = cur_c
                 continue
             changed_any = True
+            # Leg 40 E1: authority is per-line only — As-Restated column,
+            # restated row qualifier, statement-scoped cue grounded on the
+            # replacement's own statement pages, or a prior-reported
+            # pairing for this (row, period). Filing role alone (e.g.
+            # governance-only amendment) never supersedes.
             has_auth = bool(
                 cur_c.col_qualifier == "restated"
                 or cur_c.row_qualifier == "restated"
                 or cur_c.restatement_verbatim
                 or cur_c.doc_index in prior_docs_seen
-                or (cur_c.role or "").lower().startswith(("amend", "restat"))
             )
             if not has_auth:
                 transitions_ok = False
@@ -459,6 +647,11 @@ def reconcile_tables(
                 "alternatives": [c_a.to_dict(), c_b.to_dict()],
                 "superseded": superseded,
                 "chain": [],
+                "superseded_values": list(superseded),
+                "raw": c_b.raw_value,
+                "basis": c_b.basis,
+                "unit_kind": c_b.unit_kind,
+                "filed_as_of": c_b.filed_as_of,
             }
             items.append(item)
             by_key[(rkey, pkey)] = item
@@ -490,10 +683,15 @@ def reconcile_tables(
             "page_number": latest.page_number,
             "verbatim": latest.verbatim,
             "bbox": list(latest.bbox),
+            "basis": latest.basis,
+            "unit_kind": latest.unit_kind,
+            "filed_as_of": latest.filed_as_of,
             "delta": delta,
             "restatement_basis": restatement_bases,
             "superseded": superseded,
             "chain": [c.to_dict() for c in unique_series],
+            "superseded_values": list(superseded),
+            "raw": latest.raw_value,
         }
         items.append(item)
         by_key[(rkey, pkey)] = item
@@ -521,6 +719,11 @@ def reconcile_tables(
         "drift_count": drift_n,
         "baseline_mismatch_count": mismatch_n,
         "alias_map": dict(alias_map),
+        "filed_as_of": list(filed_list),
+        "order_corrected_by_filed_as_of": bool(order_corrected),
+        "unit_ambiguous_count": len(unit_ambiguous_items),
+        "unit_ambiguous_items": unit_ambiguous_items,
+        "duplicate_claim_count": duplicate_claim_count,
         "alignment_evidence": dict(align_evidence),
         "aligned_count": len(alias_map),
     }
@@ -557,6 +760,7 @@ def reconcile_table_prose(
     prose_results: dict[str, dict[str, Any]] | None = None,
     doc_ids: Sequence[str] | None = None,
     roles: Sequence[str | None] | None = None,
+    filed_as_of: Sequence[str | None] | None = None,
     coverage: str = "fast",
     tol: float = 0.01,
     rel_tol: float = 0.005,
@@ -574,7 +778,7 @@ def reconcile_table_prose(
     ordered_ids = [did for did, _, _ in entries]
     ordered_roles = [rl for _, _, rl in entries]
 
-    tbl_res = reconcile_tables(ordered_docs, doc_ids=ordered_ids, roles=ordered_roles, tol=tol)
+    tbl_res = reconcile_tables(ordered_docs, doc_ids=ordered_ids, roles=ordered_roles, tol=tol, filed_as_of=filed_as_of)
     by_key = tbl_res["by_key"]
 
     prose_map: dict[str, dict[str, Any]] = dict(prose_results or {})
@@ -730,3 +934,241 @@ def reconcile_table_prose(
     if "repair_trace" not in out:
         out["repair_trace"] = []
     return out
+
+# ---------------------------------------------------------------------------
+# Leg 40.3: replay-verified ``table_reconciliation`` cert-bundle block
+# ---------------------------------------------------------------------------
+
+TABLE_RECONCILIATION_BLOCK_VERSION = "1.0"
+
+_RECON_ITEM_STATUSES = frozenset(
+    {"RESTATED", "UNCHANGED", "UNMOTIVATED_DRIFT", "PRIOR_BASELINE_MISMATCH"})
+_RECON_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _recon_safe(obj: Any) -> Any:
+    return json.loads(json.dumps(obj, ensure_ascii=False, default=str))
+
+# Leg 40.1 additive claim fields: replay comparison ignores these keys on
+# BOTH sides so pre-field blocks keep replaying after 40.1 lands fields in
+# items/claims (block_version stays "1.0"; the block sha still locks the
+# stored values, and every non-additive field still compares exactly).
+_RECON_ADDITIVE_CLAIM_KEYS = ("basis", "unit_kind", "filed_as_of")
+
+
+def _recon_norm_items(items: Any) -> Any:
+    """Deep-copy items with additive 40.1 claim keys removed (replay only)."""
+    out = _recon_safe(items)
+    if not isinstance(out, list):
+        return out
+    for it in out:
+        if not isinstance(it, dict):
+            continue
+        for k in _RECON_ADDITIVE_CLAIM_KEYS:
+            it.pop(k, None)
+        for sub in ("chain", "alternatives"):
+            for claim in it.get(sub) or []:
+                if isinstance(claim, dict):
+                    for k in _RECON_ADDITIVE_CLAIM_KEYS:
+                        claim.pop(k, None)
+    return out
+
+
+def table_reconciliation_sha256(payload: Mapping[str, Any]) -> str:
+    """Canonical payload digest (everything except ``reconciliation_sha256``)."""
+    body = {k: v for k, v in payload.items() if k != "reconciliation_sha256"}
+    blob = json.dumps(body, sort_keys=True, ensure_ascii=False,
+                      separators=(",", ":"), default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _recon_roles_for(doc_ids: Sequence[str], items: Sequence[Any]) -> list[str]:
+    by_doc: dict[str, str] = {}
+    for it in items:
+        if not isinstance(it, Mapping):
+            continue
+        for claim in it.get("chain") or it.get("alternatives") or []:
+            if isinstance(claim, Mapping) and claim.get("doc_id") and claim.get("role"):
+                by_doc.setdefault(str(claim["doc_id"]), str(claim["role"]))
+    return [by_doc.get(str(d)) or ("base" if i == 0 else "filing")
+            for i, d in enumerate(doc_ids)]
+
+
+def build_table_reconciliation_block(
+    result: Mapping[str, Any], *, tol: float = 0.01, rel_tol: float = 1e-4,
+    align_renamed: bool = False, roles: Sequence[str | None] | None = None,
+) -> dict[str, Any]:
+    """Freeze a ``reconcile_tables`` result as a hash-locked bundle block.
+
+    ``by_key`` (tuple-keyed) is dropped; ``items`` carries the same rows.
+    ``tol``/``rel_tol``/``align_renamed`` must match the producing run so
+    ``replay_table_reconciliation`` can re-execute it from the documents.
+    """
+    res = _recon_safe({k: v for k, v in dict(result).items() if k != "by_key"})
+    items = res.get("items") or []
+    doc_ids = [str(d) for d in (res.get("doc_ids") or [])]
+    if roles:
+        role_list = [str(r) if r else ("base" if i == 0 else "filing")
+                     for i, r in enumerate(roles)]
+        if len(role_list) < len(doc_ids):
+            role_list += _recon_roles_for(doc_ids[len(role_list):], items)
+    else:
+        role_list = _recon_roles_for(doc_ids, items)
+    block: dict[str, Any] = {
+        "block_version": TABLE_RECONCILIATION_BLOCK_VERSION,
+        "decision": res.get("decision"),
+        "doc_ids": doc_ids,
+        "roles": role_list,
+        "tol": float(tol),
+        "rel_tol": float(rel_tol),
+        "align_renamed": bool(align_renamed),
+        "items": items,
+        "restated_count": int(res.get("restated_count") or 0),
+        "unchanged_count": int(res.get("unchanged_count") or 0),
+        "drift_count": int(res.get("drift_count") or 0),
+        "baseline_mismatch_count": int(res.get("baseline_mismatch_count") or 0),
+        "alias_map": {str(k): str(v) for k, v in (res.get("alias_map") or {}).items()},
+        "aligned_count": int(res.get("aligned_count") or 0),
+        "alignment_evidence": _recon_safe(res.get("alignment_evidence") or {}),
+    }
+    block["reconciliation_sha256"] = table_reconciliation_sha256(block)
+    return block
+
+
+def validate_table_reconciliation(block: Any) -> list[str]:
+    """Fail-closed block schema + internal-consistency validation."""
+    errs: list[str] = []
+    if not isinstance(block, Mapping):
+        return ["table_reconciliation must be a JSON object"]
+    if block.get("block_version") != TABLE_RECONCILIATION_BLOCK_VERSION:
+        errs.append(f"block_version must be {TABLE_RECONCILIATION_BLOCK_VERSION!r}")
+    sha = str(block.get("reconciliation_sha256") or "")
+    if not _RECON_HEX64_RE.match(sha):
+        errs.append("reconciliation_sha256 must be 64-hex")
+    elif sha != table_reconciliation_sha256(block):
+        errs.append("reconciliation_sha256 mismatch (tamper lock)")
+    decision = str(block.get("decision") or "")
+    if decision not in ("VERIFIED", "NEEDS_REVIEW"):
+        errs.append(f"decision {decision!r} not in ['NEEDS_REVIEW', 'VERIFIED']")
+    doc_ids = block.get("doc_ids")
+    if not isinstance(doc_ids, list) or not all(isinstance(d, str) for d in doc_ids):
+        errs.append("doc_ids must be a list of strings")
+        doc_ids = []
+    roles = block.get("roles")
+    if roles is not None and (not isinstance(roles, list)
+                              or not all(isinstance(r, str) for r in roles)):
+        errs.append("roles must be a list of strings")
+    for key in ("tol", "rel_tol"):
+        v = block.get(key)
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or float(v) < 0:
+            errs.append(f"{key} must be a non-negative number")
+    items = block.get("items")
+    if not isinstance(items, list):
+        errs.append("items must be a list")
+        items = []
+    seen_pairs: set[tuple[str, str]] = set()
+    counts = {"RESTATED": 0, "UNCHANGED": 0,
+              "UNMOTIVATED_DRIFT": 0, "PRIOR_BASELINE_MISMATCH": 0}
+    for i, it in enumerate(items):
+        if not isinstance(it, Mapping):
+            errs.append(f"items[{i}] must be an object")
+            continue
+        status = str(it.get("status") or "")
+        if status not in _RECON_ITEM_STATUSES:
+            errs.append(f"items[{i}] unknown status {status!r}")
+            continue
+        counts[status] += 1
+        pair = (str(it.get("row_key") or ""), str(it.get("period_key") or ""))
+        if pair in seen_pairs:
+            errs.append(f"items[{i}] duplicate (row_key, period_key) {pair!r}")
+        seen_pairs.add(pair)
+        if status in ("RESTATED", "UNCHANGED"):
+            if str(it.get("decision") or "") != "VERIFIED" or it.get("grounded") is not True \
+                    or it.get("value") is None:
+                errs.append(f"items[{i}] {status} must be VERIFIED/grounded with a value")
+        else:
+            if str(it.get("decision") or "") != "NEEDS_REVIEW" or it.get("value") is not None:
+                errs.append(f"items[{i}] {status} must be NEEDS_REVIEW with null value")
+    for key, want in (("restated_count", counts["RESTATED"]),
+                      ("unchanged_count", counts["UNCHANGED"]),
+                      ("drift_count", counts["UNMOTIVATED_DRIFT"]),
+                      ("baseline_mismatch_count", counts["PRIOR_BASELINE_MISMATCH"])):
+        if int(block.get(key) or 0) != want:
+            errs.append(f"{key} {block.get(key)!r} != recomputed {want} from items")
+    alias_map = block.get("alias_map")
+    if not isinstance(alias_map, Mapping):
+        errs.append("alias_map must be an object")
+        alias_map = {}
+    if int(block.get("aligned_count") or 0) != len(alias_map):
+        errs.append("aligned_count != len(alias_map)")
+    want_decision = "VERIFIED" if (counts["UNMOTIVATED_DRIFT"] == 0
+                                   and counts["PRIOR_BASELINE_MISMATCH"] == 0
+                                   and items) else "NEEDS_REVIEW"
+    if decision in ("VERIFIED", "NEEDS_REVIEW") and decision != want_decision:
+        errs.append(f"decision {decision!r} != recomputed {want_decision!r} from items")
+    return errs
+
+
+def replay_table_reconciliation(block: Any, docs: Any) -> dict[str, Any]:
+    """Re-run ``reconcile_tables`` from stored options and compare sections."""
+    t0 = time.perf_counter()
+    checks: dict[str, Any] = {}
+    errors: list[str] = []
+    if not isinstance(block, Mapping):
+        return {"ok": False, "errors": ["table_reconciliation must be an object"],
+                "checks": {"schema": False},
+                "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
+    schema_errs = validate_table_reconciliation(block)
+    checks["schema"] = not schema_errs
+    checks["reconciliation_sha"] = not any("reconciliation_sha256" in e for e in schema_errs)
+    errors.extend(schema_errs)
+    if schema_errs:
+        return {"ok": False, "errors": errors, "checks": checks,
+                "stored_decision": block.get("decision"),
+                "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
+    doc_ids = [str(d) for d in (block.get("doc_ids") or [])]
+    roles = block.get("roles") or None
+    try:
+        entries = _normalize_doc_inputs(docs, doc_ids, roles)
+    except Exception as e:
+        return {"ok": False, "errors": [f"docs normalization failed: {e!r}"],
+                "checks": checks, "stored_decision": block.get("decision"),
+                "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
+    got_ids = [d for d, _, _ in entries]
+    if got_ids != doc_ids:
+        # Reorder to stored filing order when the corpus carries the same ids.
+        by_id = {d: (d, doc, rl) for d, doc, rl in entries}
+        if set(by_id) == set(doc_ids):
+            entries = [by_id[d] for d in doc_ids]
+        else:
+            errors.append(f"doc_ids mismatch: stored={doc_ids!r} docs={got_ids!r}")
+            return {"ok": False, "errors": errors, "checks": checks,
+                    "stored_decision": block.get("decision"),
+                    "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
+    try:
+        recomputed = reconcile_tables(
+            entries, tol=float(block.get("tol") or 0.01),
+            rel_tol=float(block.get("rel_tol") or 1e-4),
+            align_renamed=bool(block.get("align_renamed")))
+    except Exception as e:
+        return {"ok": False, "errors": [f"reconcile replay raised {e!r}"],
+                "checks": checks, "stored_decision": block.get("decision"),
+                "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
+    section_ok: dict[str, bool] = {}
+    for key in ("decision", "doc_ids", "items", "restated_count", "unchanged_count",
+                "drift_count", "baseline_mismatch_count", "alias_map",
+                "aligned_count", "alignment_evidence"):
+        if key == "items":
+            same = _recon_norm_items(block.get(key)) == _recon_norm_items(recomputed.get(key))
+        else:
+            same = _recon_safe(block.get(key)) == _recon_safe(recomputed.get(key))
+        section_ok[key] = same
+        if not same:
+            errors.append(f"{key} mismatch: stored={_recon_safe(block.get(key))!r:.200} "
+                          f"replayed={_recon_safe(recomputed.get(key))!r:.200}")
+    checks["replay"] = all(section_ok.values())
+    checks.update({f"section:{k}": v for k, v in section_ok.items()})
+    return {"ok": not errors, "errors": errors, "checks": checks,
+            "stored_decision": block.get("decision"),
+            "replayed_decision": recomputed.get("decision"),
+            "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}

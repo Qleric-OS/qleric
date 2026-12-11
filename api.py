@@ -258,7 +258,7 @@ def _parse_str_list(raw: str | None) -> list | None:
     return [x.strip() or None for x in s.split(",")]
 
 
-def _parse_corpus_uploads():
+def _parse_corpus_uploads(*, detect_strikethroughs: bool = False):
     storages = list(request.files.getlist("files")) + list(request.files.getlist("file"))
     if not storages:
         return None, None, None, (jsonify({"error": "No files provided (use files[])."}), 400)
@@ -273,7 +273,8 @@ def _parse_corpus_uploads():
             if ext == "txt":
                 doc = Document(format="TXT", pages=[Page(number=1, text=data.decode("utf-8", errors="replace"))])
             else:
-                doc = parse(data, ext, os.environ.get("OCR_LANG", "eng"))
+                doc = parse(data, ext, os.environ.get("OCR_LANG", "eng"),
+                            detect_strikethroughs=detect_strikethroughs)
         except ValueError as e:
             return None, None, None, (jsonify({"error": str(e)}), 422)
         except Exception as e:
@@ -398,6 +399,54 @@ def tables_endpoint():
         return err
     tables = tables_to_json(doc)
     return jsonify({"format": doc.format, "count": len(tables), "tables": tables})
+
+
+@app.post("/certify")
+def certify_endpoint():
+    if not _authorized():
+        return jsonify({"error": "Unauthorized."}), 401
+    raw_docs, _, _, err = _parse_corpus_uploads(detect_strikethroughs=True)
+    if err is not None:
+        return err
+    claims_raw = request.form.get("claims")
+    if claims_raw is None:
+        return jsonify({"error": "Missing claims JSON (form field 'claims')."}), 400
+    try:
+        claims_bundle = json.loads(claims_raw)
+    except json.JSONDecodeError as e:
+        return jsonify({"error": f"Invalid claims JSON: {e}"}), 400
+    if isinstance(claims_bundle, dict) and "claims" in claims_bundle:
+        claims = claims_bundle.get("claims")
+        try:
+            predicate = json.loads(request.form["predicate"]) if "predicate" in request.form else claims_bundle.get("predicate")
+            schema = json.loads(request.form["schema"]) if "schema" in request.form else claims_bundle.get("schema")
+            evidence = json.loads(request.form["absence_evidence"]) if "absence_evidence" in request.form else claims_bundle.get("absence_evidence")
+        except json.JSONDecodeError as e:
+            return jsonify({"error": f"Invalid JSON: {e}"}), 400
+    else:
+        claims = claims_bundle
+        try:
+            predicate = json.loads(request.form["predicate"]) if "predicate" in request.form else None
+            schema = json.loads(request.form["schema"]) if "schema" in request.form else None
+            evidence = json.loads(request.form["absence_evidence"]) if "absence_evidence" in request.form else None
+        except json.JSONDecodeError as e:
+            return jsonify({"error": f"Invalid JSON: {e}"}), 400
+    doc_ids = _parse_str_list(request.form.get("doc_ids")) or [n for n, _ in raw_docs]
+    roles = _parse_str_list(request.form.get("roles"))
+    if len(doc_ids) != len(raw_docs):
+        return jsonify({"error": f"doc_ids length {len(doc_ids)} != files {len(raw_docs)}"}), 400
+    if roles is not None and len(roles) != len(raw_docs):
+        return jsonify({"error": f"roles length {len(roles)} != files {len(raw_docs)}"}), 400
+    try:
+        from qleric.firewall import certify_external
+        docs = [d for _, d in raw_docs]
+        items = [(did, d, (roles[i] if roles else None)) for i, (did, d) in enumerate(zip(doc_ids, docs))]
+        report = certify_external(items, claims, predicate=predicate, schema=schema,
+                                  absence_evidence=evidence)
+    except Exception:
+        logger.exception("certify failed")
+        return jsonify({"error": "Certify failed."}), 500
+    return jsonify(report)
 
 
 if __name__ == "__main__":
