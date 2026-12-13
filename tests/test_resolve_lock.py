@@ -34,6 +34,8 @@ MECH_FILES = [
     ROOT / "qleric" / "temporal.py",
     ROOT / "qleric" / "struck.py",
     ROOT / "qleric" / "firewall.py",
+    ROOT / "qleric" / "synth.py",
+    ROOT / "qleric" / "solve.py",
     *[
         f
         for d in MECH_SUBPKGS

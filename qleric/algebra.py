@@ -752,10 +752,12 @@ class _EvalContext:
         *,
         tables_reconciliation: dict[str, Any] | None = None,
         allow_null_leaves: bool = False,
+        collect: bool = True,
     ) -> None:
         self.fields = fields
         self.tables = tables_reconciliation
         self.allow_null_leaves = allow_null_leaves
+        self.collect = collect
         self.steps: list[dict[str, Any]] = []
         self.resolved: list[dict[str, Any]] = []
 
@@ -902,11 +904,12 @@ def _resolve_field_leaf(leaf: dict[str, Any], ctx: _EvalContext) -> dict[str, An
         raise AlgebraError(f"leaf field {name!r} parsed as null")
     if tv.get("kind") == "str":
         raise AlgebraError(f"leaf field {name!r} is non-numeric text {rec.get('value')!r}")
-    ctx.resolved.append({"kind": "field", "ref": name, "raw_value": rec.get("value"),
-                         "parsed": _jsonable_typed(tv), "unit": tv.get("unit"),
-                         "currency": tv.get("currency")})
-    ctx.steps.append({"op": "field", "ref": name, "raw": rec.get("value"),
-                      "parsed": _jsonable_typed(tv), "unit": tv.get("unit")})
+    if ctx.collect:
+        ctx.resolved.append({"kind": "field", "ref": name, "raw_value": rec.get("value"),
+                             "parsed": _jsonable_typed(tv), "unit": tv.get("unit"),
+                             "currency": tv.get("currency")})
+        ctx.steps.append({"op": "field", "ref": name, "raw": rec.get("value"),
+                          "parsed": _jsonable_typed(tv), "unit": tv.get("unit")})
     return tv
 
 
@@ -939,19 +942,21 @@ def _resolve_table_leaf(leaf: dict[str, Any], ctx: _EvalContext) -> Any:
     label = f"{tname}.{leaf.get('row') or '*'}.{leaf.get('column') or '*'}"
     if single:
         tv = tvs[0]
-        ctx.resolved.append({"kind": "table", "ref": label, "raw_value": cells[0],
-                             "parsed": _jsonable_typed(tv), "unit": tv.get("unit"),
-                             "currency": tv.get("currency")})
-        ctx.steps.append({"op": "table", "ref": label, "raw": cells[0],
-                          "parsed": _jsonable_typed(tv), "unit": tv.get("unit")})
+        if ctx.collect:
+            ctx.resolved.append({"kind": "table", "ref": label, "raw_value": cells[0],
+                                 "parsed": _jsonable_typed(tv), "unit": tv.get("unit"),
+                                 "currency": tv.get("currency")})
+            ctx.steps.append({"op": "table", "ref": label, "raw": cells[0],
+                              "parsed": _jsonable_typed(tv), "unit": tv.get("unit")})
         return tv
-    ctx.resolved.append({"kind": "table_range", "ref": label,
-                         "raw_value": list(cells),
-                         "parsed": [_jsonable_typed(t) for t in tvs],
-                         "unit": tvs[0].get("unit") if tvs else "",
-                         "currency": tvs[0].get("currency") if tvs else None})
-    ctx.steps.append({"op": "table_range", "ref": label, "count": len(tvs),
-                      "unit": tvs[0].get("unit") if tvs else ""})
+    if ctx.collect:
+        ctx.resolved.append({"kind": "table_range", "ref": label,
+                             "raw_value": list(cells),
+                             "parsed": [_jsonable_typed(t) for t in tvs],
+                             "unit": tvs[0].get("unit") if tvs else "",
+                             "currency": tvs[0].get("currency") if tvs else None})
+        ctx.steps.append({"op": "table_range", "ref": label, "count": len(tvs),
+                          "unit": tvs[0].get("unit") if tvs else ""})
     return tvs
 
 
@@ -1475,8 +1480,9 @@ def _eval_node(node: dict[str, Any], ctx: _EvalContext) -> Any:
         tv = _typed_value(node.get("const"))
         if tv.get("kind") == "str":
             raise AlgebraError(f"const literal {node.get('const')!r} is non-numeric text")
-        ctx.steps.append({"op": "const", "raw": node.get("const"),
-                          "parsed": _tv_display(tv), "unit": tv.get("unit")})
+        if ctx.collect:
+            ctx.steps.append({"op": "const", "raw": node.get("const"),
+                              "parsed": _tv_display(tv), "unit": tv.get("unit")})
         return tv
     if "field" in node:
         return _resolve_field_leaf(node, ctx)
@@ -1484,6 +1490,46 @@ def _eval_node(node: dict[str, Any], ctx: _EvalContext) -> Any:
         return _resolve_table_leaf(node, ctx)
     op = str(node.get("op"))
     return _eval_op(op, [], node, ctx)
+
+
+def evaluate_compiled(
+    compiled: dict[str, Any],
+    fields: dict[str, dict[str, Any]],
+    *,
+    tables_reconciliation: dict[str, Any] | None = None,
+    tolerance: float | None = None,
+    light: bool = False,
+) -> dict[str, Any]:
+    """Evaluate an already-compiled expression (compile_expr output).
+
+    Identical result shape/semantics to :func:`evaluate` without the
+    per-call AST recompilation; for hot loops holding compiled nodes.
+    ``light=True`` skips leaf step/resolved collection (hot loops that
+    read only value/kind/currency/unit).
+    """
+    ctx = _EvalContext(fields, tables_reconciliation=tables_reconciliation,
+                       collect=not light)
+    result = _eval_node(compiled, ctx)
+    if isinstance(result, list):
+        raise AlgebraError("top-level expression resolved to a table range")
+    if not isinstance(result, dict) or result.get("kind") == "null":
+        raise AlgebraError("expression resolved to null")
+    value = _tv_display(result)
+    if isinstance(value, float):
+        value = round(value, 6)
+    return {
+        "op": compiled.get("op", "const"),
+        "args": compiled.get("args", [compiled] if "op" not in compiled else []),
+        "expr": compiled,
+        "resolved_operands": ctx.resolved,
+        "unit": result.get("unit") or "",
+        "currency": result.get("currency"),
+        "value": value,
+        "kind": result.get("kind"),
+        "steps": ctx.steps,
+        "tolerance": tolerance,
+        "algebra_version": ALGEBRA_VERSION,
+    }
 
 
 def evaluate(

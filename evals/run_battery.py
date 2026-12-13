@@ -52,6 +52,9 @@ SUITES: list[tuple[str, list[list[str]], str]] = [
     ("eval_leg37", [["evals/eval_leg37.py"]], "n>=30 schema=1 replay=1 tamper>=15 viewer<50ms xss=0"),
     ("eval_leg39", [["evals/eval_leg39.py"]], "n>=85 acc=1 tamper>=15 fg=0 realdocs>=15"),
     ("eval_leg40", [["evals/eval_leg40.py"]], "pairs>=15 F1>=0.92 tamper>=15 viewer<50ms fg=0"),
+    ("eval_leg41", [["evals/eval_leg41.py"]], "n>=30 conv>=0.95 const/omit catch=1 fg=0 $0"),
+    ("eval_leg42", [["evals/eval_leg42.py"]], "n>=60 tp=1 cliffs=1 stack-sound sweep<50ms tip/stack<5ms $0"),
+    ("eval_v5_arena", [["evals/eval_v5_arena.py"]], "n>=12 replay fg=0 $0 hermetic"),
     ("eval_showcase", [["evals/eval_showcase_dataroom.py"]], "certs20 replay20/20 pp>=1000 cost<=.25 ung=0"),
 ]
 

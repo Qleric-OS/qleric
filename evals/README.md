@@ -10,7 +10,7 @@ a priced model call, or an unvendored dataset lives outside the battery.
 `eval_reading.py` runs standalone-first inside the battery (timing
 sensitive: XY-Cut/IR latency must be measured uncontended).
 
-## Standing Gates (32 suites, all in `run_battery.py`)
+## Standing Gates (34 suites, all in `run_battery.py`)
 
 | Script | What it gates | Floor |
 |---|---|---|
@@ -40,6 +40,9 @@ sensitive: XY-Cut/IR latency must be measured uncontended).
 | `eval_leg36.py` | Leg 36 residual calibration + miss-correlation telemetry | n>=80 queries, viol<=5%, comp>=10x (big>=25x), cost<=0.25, nan=0, $0 |
 | `eval_leg37.py` | Leg 37 qleric-proof/v1 cert protocol + offline viewer | n>=30 bundles, schema=1 replay=1, tamper>=15/15, viewer<50ms/doc, xss=0, $0 |
 | `eval_leg39.py` | Leg 39 compositional rule-exception-basket programs | n>=85, acc=1.000, tamper>=15/15 rehashed, realdocs>=15, fg=0, $0 |
+| `eval_leg40.py` | Leg 40 EDGAR fusion: real 10-K/10-K/A pairs + credit packages, hardened table reconciliation | EDGAR_FUSION_SUITE acc=1.000 hard-zeros fg=0/cross_bind=0/per_share_corrupt=0, EPS unscaled, tamper>=15, $0 |
+| `eval_leg41.py` | Leg 41 compiler-in-the-loop doc-to-program synthesis (`qleric/synth.py`) | hermetic n=35 conv=13/13<=3r const/omit catch=1 fg=0 $0; `--live` priced: 5 EDGAR pkgs/10 queries acc>=0.85 <=$0.05/pkg fg=0 (default run hermetic-only, live SKIP-clean) |
+| `eval_leg42.py` | Leg 42 counterfactual simulation, tipping-point solver, temporal cliffs & basket stacking (`qleric/solve.py`) | n>=60 tp=1 cliffs=1 stack-sound (0 double-count/bad-witness) sweep<50ms tip/stack<5ms $0 (perf medians measured; sweep gate RED at ~210ms) |
 | `eval_showcase_dataroom.py` | Leg 38 M&A data-room showcase (MA_DATAROOM_SHOWCASE) | 20/20 certs replay $0, >=1000pp real SEC room, cost<=0.25x, 0 ungrounded/unitemized/dropped, verdict variety (ABSENT_CERTIFIED/CONDITIONAL/PRESENT*) + threat reports on absence certs |
 
 ## Phase 1–8 Leg Harnesses (not in battery unless gated above)

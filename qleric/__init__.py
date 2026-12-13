@@ -64,6 +64,23 @@ __all__ = [
     "evaluate_program",
     "replay_program_trace",
     "validate_program_trace",
+    "SynthesisDossier",
+    "build_dossier",
+    "build_synthesis_dossier",
+    "snippet_for",
+    "SynthesizedProgram",
+    "compile_from_docs",
+    "simulate_program",
+    "sensitivity_sweep",
+    "find_temporal_cliffs",
+    "SolveError",
+    "SOLVE_VERSION",
+    "solve_max_capacity",
+    "find_stacking_paths",
+    "TIPPING_POINT_VERSION",
+    "solve_tipping_point",
+    "solve_tipping_points",
+    "find_tipping_points",
 ]
 
 
@@ -157,4 +174,17 @@ def __getattr__(name: str):
                 "replay_program_trace", "validate_program_trace"):
         from . import certify as _cert
         return getattr(_cert, name)
+    if name in ("simulate_program", "sensitivity_sweep", "find_temporal_cliffs",
+                "SolveError", "SOLVE_VERSION",
+                "solve_max_capacity", "find_stacking_paths",
+                "TIPPING_POINT_VERSION", "solve_tipping_point",
+                "solve_tipping_points", "find_tipping_points"):
+        from . import solve as _solve
+        return getattr(_solve, name)
+    if name in ("SynthesisDossier", "build_dossier", "build_synthesis_dossier",
+                "build_precompilation_dossier", "precompile_dossier", "make_dossier",
+                "snippet_for", "get_override",
+                "SynthesizedProgram", "compile_from_docs"):
+        from . import synth as _synth
+        return getattr(_synth, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

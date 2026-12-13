@@ -40,3 +40,18 @@ COSTS.jsonl
 # certs/*.json + showcase_manifest.json + REPLAY.md are the tracked proof)
 artifacts/ma_dataroom_showcase/docs/
 artifacts/ma_dataroom_showcase/reports/
+# V5 frontier arena raw SEC dumps (fetched via evals/fetch_edgar_corpus.py, never
+# committed; corpus_fragment.json + arena_manifest.json + ARENA_RESULTS.md +
+# REPLAY.md in this dir stay trackable — only raw subdirs are ignored)
+artifacts/v5_frontier_arena/html/
+artifacts/v5_frontier_arena/pdf/
+artifacts/v5_frontier_arena/txt/
+artifacts/v5_frontier_arena/raw/
+artifacts/v5_frontier_arena/cache/
+artifacts/v5_frontier_arena/checkpoint_tasks.jsonl
+# Local-only arena inputs/audit (Audit D3): fragments are merged into the
+# tracked arena_manifest.json; commit surface = arena_manifest.json +
+# ARENA_RESULTS.md + REPLAY.md + evals/eval_v5_arena.py only
+artifacts/v5_frontier_arena/corpus_fragment.json
+artifacts/v5_frontier_arena/gold_fragment.json
+artifacts/v5_frontier_arena/EXIT_AUDIT.md

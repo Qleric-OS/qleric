@@ -33,7 +33,7 @@ so existing predicate consumers keep working unchanged.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import copy
 import hashlib
 import json
@@ -41,7 +41,13 @@ import re
 import time
 from typing import Any, Iterator, Mapping, Sequence
 
-from ..algebra import AlgebraError, collect_leaf_refs, compile_expr, evaluate, evaluate_derived_fields
+from ..algebra import (
+    AlgebraError,
+    collect_leaf_refs,
+    compile_expr,
+    evaluate_compiled,
+    evaluate_derived_fields,
+)
 from .predicate import PredicateSpec, compile_predicate
 
 RULE_PROGRAM_VERSION = "1.0"
@@ -207,6 +213,12 @@ class RuleProgram:
     baskets: tuple[BasketSpec, ...] = ()
     conditions: tuple[ConditionSpec, ...] = ()
     temporal_windows: tuple[TemporalWindowSpec, ...] = ()
+    # id(expr) -> (expr_ref, compiled_expr). Holding expr_ref prevents id
+    # reuse; compiled program exprs are treated as immutable. compare/
+    # repr excluded so equality/to_dict are unaffected.
+    _expr_cache: dict[int, tuple[Any, dict[str, Any]]] = field(
+        default_factory=dict, compare=False, repr=False)
+    _static_refs: Any = field(default=None, compare=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -765,7 +777,9 @@ class _Ctx:
                  holes: list[dict[str, Any]], docs_by_id: dict[str, Any] | None,
                  temporal_rules: dict[str, list[dict[str, Any]]],
                  static_condition_refs: frozenset[str],
-                 items: list[dict[str, Any]] | None = None) -> None:
+                 items: list[dict[str, Any]] | None = None,
+                 summary_only: bool = False) -> None:
+        self.summary_only = summary_only
         self.prog = prog
         self.fields = fields
         self.base_fields = base_fields
@@ -821,11 +835,23 @@ class _Ctx:
                   ) -> tuple[dict[str, Any] | None, str | None]:
         use_fields = fields if fields is not None else self.fields
         try:
-            res = evaluate(expr, use_fields, tables_reconciliation=self.tables)
+            cache = self.prog._expr_cache
+            hit = cache.get(id(expr))
+            if hit is not None and hit[0] is expr:
+                compiled = hit[1]
+            else:
+                compiled = compile_expr(expr)
+                if len(cache) > 512:
+                    cache.clear()
+                cache[id(expr)] = (expr, compiled)
+            res = evaluate_compiled(compiled, use_fields,
+                                    tables_reconciliation=self.tables,
+                                    light=self.summary_only)
         except AlgebraError as e:
             return None, str(e)
-        for r in res.get("resolved_operands") or []:
-            self.add_leaf(r, use_fields)
+        if not self.summary_only:
+            for r in res.get("resolved_operands") or []:
+                self.add_leaf(r, use_fields)
         return res, None
 
 
@@ -1033,7 +1059,7 @@ def _eval_condition(ctx: _Ctx, cond: ConditionSpec) -> tuple[bool | None, dict[s
         return ctx._condition_cache[cid]
     active, state, meta = _window_gate(ctx, cond.temporal_window_id, cid)
     entry: dict[str, Any] = {
-        "condition_id": cid, "expr": _jsonable(cond.expr),
+        "condition_id": cid, "expr": cond.expr if ctx.summary_only else _jsonable(cond.expr),
         "temporal_window_id": cond.temporal_window_id, "temporal": meta,
         "value": None, "status": "ok",
     }
@@ -1311,7 +1337,10 @@ def _eval_cap(ctx: _Ctx, cap_expr: Any, cap_fields: dict[str, dict[str, Any]],
         return None
     return {"value": round(float(val), 6), "kind": res.get("kind"),
             "unit": res.get("unit"), "currency": res.get("currency"),
-            "expr": _jsonable(cap_expr)}
+            "expr": cap_expr if ctx.summary_only else _jsonable(cap_expr)}
+
+
+_AMOUNT_LEAF: dict[str, Any] = {"field": "__basket_amount__"}
 
 
 def _eval_basket(ctx: _Ctx, basket: BasketSpec, items_all: list[dict[str, Any]],
@@ -1407,8 +1436,12 @@ def _eval_basket(ctx: _Ctx, basket: BasketSpec, items_all: list[dict[str, Any]],
                     {"field", "op", "table", "const"} & set(amt)):
                 res, err = ctx.eval_expr(amt, merged)
             else:
-                merged["__basket_amount__"] = _wrap_record(amt)
-                res, err = ctx.eval_expr({"field": "__basket_amount__"}, merged)
+                if ctx.summary_only and isinstance(amt, Mapping) \
+                        and "value" in amt and "grounded" in amt:
+                    merged["__basket_amount__"] = amt  # type: ignore[assignment]
+                else:
+                    merged["__basket_amount__"] = _wrap_record(amt)
+                res, err = ctx.eval_expr(_AMOUNT_LEAF, merged)
         scale_raw = item.get("scale")
         if scale_raw is None and isinstance(item.get("amount"), Mapping):
             scale_raw = item["amount"].get("scale")
@@ -1562,6 +1595,7 @@ def evaluate_program(
     struck_spans: Sequence[Any] | None = None,
     docs: Any = None,
     temporal_rules: Sequence[Any] | None = None,
+    summary_only: bool = False,
 ) -> "ProgramTrace":
     """Evaluate a RuleProgram at $0 against grounded facts/tables.
 
@@ -1580,8 +1614,14 @@ def evaluate_program(
     holes) fail closed into the trace verdict. Malformed programs raise
     ``LogicError``/``PredicateError``; derived-spec cycles and
     post_cap own-item metric cycles raise ``ProgramCycleError``.
+
+    ``summary_only=True`` (docs must be None, else ignored) skips the
+    replay snapshot (inputs/leaves/program deepcopy+JSON ceremony) —
+    verdict/outcome/baskets/branches/errors are identical to a full
+    trace, but the payload is not replayable. For hot sweep loops.
     """
     t0 = time.perf_counter()
+    eff_summary = bool(summary_only) and docs is None
     prog = compile_rule_program(program)
     raw_fields: Any = fields if fields is not None else facts
     if isinstance(raw_fields, Mapping) and isinstance(raw_fields.get("fields"), Mapping) \
@@ -1608,13 +1648,18 @@ def evaluate_program(
                 break
     items_in: list[dict[str, Any]] | None = None
     if items is not None:
-        items_in = [dict(x) if isinstance(x, Mapping) else {"value": x} for x in items]
+        if eff_summary:
+            # docs prescan (the only item mutator) is excluded in summary mode
+            items_in = [x if isinstance(x, Mapping) else {"value": x} for x in items]  # type: ignore[assignment]
+        else:
+            items_in = [dict(x) if isinstance(x, Mapping) else {"value": x} for x in items]
     elif isinstance(fields_in.get("items"), list) and fields_in["items"] and all(
             isinstance(x, Mapping) and ({"amount", "value", "item_id", "id"} & set(x))
             for x in fields_in["items"]):
         items_in = [dict(x) for x in fields_in.pop("items")]
     # Snapshot before _prescan_docs can flag items struck (mirrors fields).
-    items_snapshot = _jsonable(items_in) if items_in is not None else None
+    items_snapshot = None if eff_summary else (
+        _jsonable(items_in) if items_in is not None else None)
     holes_norm = _normalize_holes(holes)
     struck_in: list[dict[str, Any]] = []
     for s in struck_spans or []:
@@ -1627,12 +1672,31 @@ def evaluate_program(
     except AlgebraError as e:
         raise _fail(f"item_expr is not algebra-compatible: {e}") from e
 
-    norm_fields: dict[str, dict[str, Any]] = {
-        str(name): _wrap_record(val) for name, val in fields_in.items()
-    }
-    snapshot_fields = _jsonable(norm_fields)
-    working: dict[str, dict[str, Any]] = copy.deepcopy(norm_fields)
-    base_fields = copy.deepcopy(norm_fields)
+    if eff_summary:
+        # Share caller record dicts (evaluation never mutates them;
+        # docs prescan excluded above). Only fill a missing grounded
+        # flag on a shallow copy.
+        def _share(val: Any) -> dict[str, Any]:
+            if isinstance(val, Mapping) and "value" in val:
+                if "grounded" in val:
+                    return val  # type: ignore[return-value]
+                rec = dict(val)
+                rec["grounded"] = rec.get("value") is not None
+                rec.setdefault("source", "fact")
+                return rec
+            return _wrap_record(val)
+
+        norm_fields = {str(name): _share(val) for name, val in fields_in.items()}
+        snapshot_fields = {}
+        working = norm_fields
+        base_fields = dict(norm_fields)
+    else:
+        norm_fields = {
+            str(name): _wrap_record(val) for name, val in fields_in.items()
+        }
+        snapshot_fields = _jsonable(norm_fields)
+        working = copy.deepcopy(norm_fields)
+        base_fields = copy.deepcopy(norm_fields)
     pre_struck: list[dict[str, Any]] = []
     for name in list(working):
         rec = working[name]
@@ -1664,21 +1728,27 @@ def evaluate_program(
         rd = r.to_dict() if hasattr(r, "to_dict") else (dict(r) if isinstance(r, Mapping) else None)
         if rd is None:
             continue
-        rd = _jsonable(rd)
-        rules_snapshot.append(rd)
+        if not eff_summary:
+            rd = _jsonable(rd)
+            rules_snapshot.append(rd)
         for key in ("node_id", "exception_id", "basket_id", "window_id", "section_id"):
             if rd.get(key):
                 rules_by_node.setdefault(str(rd[key]), []).append(rd)
-    static_refs: set[str] = set()
-    for _depth, exc in prog.iter_exceptions():
-        static_refs.update(exc.condition_ids)
-    for b in prog.baskets:
-        static_refs.update(b.condition_ids)
+    static_refs = prog._static_refs
+    if static_refs is None:
+        computed: set[str] = set()
+        for _depth, exc in prog.iter_exceptions():
+            computed.update(exc.condition_ids)
+        for b in prog.baskets:
+            computed.update(b.condition_ids)
+        static_refs = frozenset(computed)
+        object.__setattr__(prog, "_static_refs", static_refs)
     ctx = _Ctx(prog, working, base_fields=base_fields, tables=tables_reconciliation,
                valid_as_of=eff_valid, filed_as_of=eff_filed, holes=holes_norm,
                docs_by_id=_doc_map(docs) if docs is not None else None,
                temporal_rules=rules_by_node,
-               static_condition_refs=frozenset(static_refs), items=items_in)
+               static_condition_refs=frozenset(static_refs), items=items_in,
+               summary_only=eff_summary)
     ctx.excluded_struck.extend(pre_struck)
     for s in caller_struck:
         entry = dict(s)
@@ -1729,19 +1799,24 @@ def evaluate_program(
         "fields": snapshot_fields,
         "items": items_snapshot,
         "item_expr": _jsonable(item_expr_c) if item_expr_c is not None else None,
-        "tables_reconciliation": _jsonable(tables_reconciliation) if tables_reconciliation else None,
-        "derived_specs": _jsonable(list(derived_specs)) if derived_specs else None,
+        "tables_reconciliation": None if eff_summary else (
+            _jsonable(tables_reconciliation) if tables_reconciliation else None),
+        "derived_specs": None if eff_summary else (
+            _jsonable(list(derived_specs)) if derived_specs else None),
         "holes": holes_norm,
         "struck_spans": caller_struck,
-        "temporal_rules": rules_snapshot if temporal_rules is not None else None,
+        "temporal_rules": (None if eff_summary else
+                           rules_snapshot if temporal_rules is not None else None),
         "valid_as_of": eff_valid,
         "filed_as_of": eff_filed,
+        "summary_only": eff_summary,
     }
     payload: dict[str, Any] = {
         "trace_version": PROGRAM_TRACE_VERSION,
         "program_version": RULE_PROGRAM_VERSION,
         "program_id": prog.program_id,
-        "program": prog.to_dict(),
+        "program": ({"program_id": prog.program_id, "summary_only": True}
+                    if eff_summary else prog.to_dict()),
         "valid_as_of": eff_valid,
         "filed_as_of": eff_filed,
         "outcome": outcome,
