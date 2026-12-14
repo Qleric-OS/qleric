@@ -25,6 +25,8 @@ _STYLE_PAGE_BREAK_RE = re.compile(
 )
 _STYLE_FS_RE = re.compile(r"font-size\s*:\s*(\d+(?:\.\d+)?)\s*(pt|px)?", re.I)
 _STYLE_BOLD_RE = re.compile(r"font-weight\s*:\s*(bold|bolder|[6-9]\d\d)", re.I)
+_STRIKE_TAGS = frozenset({"strike", "s", "del"})
+_STYLE_STRIKE_RE = re.compile(r"text-decoration(?:-line)?\s*:[^;]*line-through", re.I)
 _WS_RE = re.compile(r"[ \t\r\f\v]+")
 
 def _looks_numeric_cell(text: str) -> bool:
@@ -68,6 +70,11 @@ class _DocHtmlParser(HTMLParser):
         self._cur_block_fs = 10.5
         self._table_stack: list[_HtmlTableFrame] = []
         self._ix_stack: list[str] = []
+        self._struck_stack: list[bool] = [False]
+        self.struck_spans_raw: list[dict[str, Any]] = []
+        self._struck_buf: list[str] = []
+        self._struck_run_active = False
+        self._struck_page_raw = 1
     def _new_page(self) -> None:
         self.pages.append({"blocks": [], "table_lines": [], "tables": [], "fact_tags": [], "y": 50.0})
 
@@ -116,6 +123,22 @@ class _DocHtmlParser(HTMLParser):
                 self._cur_block_fs = max(self._cur_block_fs, fs)
             self._cur_block_chunks.append(text)
 
+    def _struck_begin(self) -> None:
+        self._append_text(" ")
+        self._struck_buf = []
+        self._struck_page_raw = len(self.pages)
+        self._struck_run_active = True
+
+    def _struck_finish(self) -> None:
+        txt = _WS_RE.sub(" ", "".join(self._struck_buf)).strip()
+        self._struck_buf = []
+        self._struck_run_active = False
+        if txt:
+            self.struck_spans_raw.append(
+                {"page_number": self._struck_page_raw, "bbox": None,
+                 "text": txt, "coverage": 1.0})
+        self._append_text(" ")
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
         attr = {k.lower(): (v or "") for k, v in attrs}
@@ -137,6 +160,7 @@ class _DocHtmlParser(HTMLParser):
                 self._table_stack[-1].cur_cell.setdefault("tags", []).append(concept)
             parent_bold, parent_fs = self._style_stack[-1]
             self._style_stack.append((parent_bold, parent_fs))
+            self._struck_stack.append(self._struck_stack[-1])
             return
 
         if style and _STYLE_PAGE_BREAK_RE.search(style) and not self._table_stack:
@@ -157,6 +181,11 @@ class _DocHtmlParser(HTMLParser):
                 unit = (m_fs.group(2) or "pt").lower()
                 fs = val * 0.75 if unit == "px" else val
         self._style_stack.append((bold, fs))
+        struck_here = t in _STRIKE_TAGS or bool(style and _STYLE_STRIKE_RE.search(style))
+        struck_now = self._struck_stack[-1] or struck_here
+        if struck_now and not self._struck_stack[-1] and not self._struck_run_active:
+            self._struck_begin()
+        self._struck_stack.append(struck_now)
 
         if t == "br":
             if self._table_stack and self._table_stack[-1].cur_cell is not None:
@@ -223,14 +252,23 @@ class _DocHtmlParser(HTMLParser):
                 self._ix_stack.pop()
             if len(self._style_stack) > 1:
                 self._style_stack.pop()
+            if len(self._struck_stack) > 1:
+                self._struck_stack.pop()
             return
         if len(self._style_stack) > 1:
             self._style_stack.pop()
+        if len(self._struck_stack) > 1:
+            _was_struck = self._struck_stack[-1]
+            self._struck_stack.pop()
+            if _was_struck and not self._struck_stack[-1] and self._struck_run_active:
+                self._struck_finish()
 
         if self._table_stack:
             frame = self._table_stack[-1]
             if t in ("td", "th") and frame.cur_cell is not None:
-                raw_txt = _WS_RE.sub(" ", "".join(frame.cur_cell["chunks"])).strip()
+                # Soft hyphens are invisible wrap hints, never word breaks:
+                # "Accumu­lated" must stay one token for stub matching.
+                raw_txt = _WS_RE.sub(" ", "".join(frame.cur_cell["chunks"]).replace("\u00ad", "")).strip()
                 cell = _HtmlCell(
                     text=raw_txt,
                     is_header=frame.cur_cell["is_header"],
@@ -264,6 +302,8 @@ class _DocHtmlParser(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._hidden_stack and self._hidden_stack[-1]:
             return
+        if self._struck_stack[-1]:
+            self._struck_buf.append(data)
         self._append_text(data)
 
     def _emit_table_frame(self, frame: _HtmlTableFrame) -> None:
@@ -504,18 +544,22 @@ def parse_html(data: bytes) -> Document:
     parser = _DocHtmlParser()
     parser.feed(text)
     parser.close()
+    if parser._struck_run_active:
+        parser._struck_finish()
     parser._flush_block()
 
     pages: list[Page] = []
     tables: list[Table] = []
     pno = 1
-    for pg in parser.pages:
+    raw_to_final: dict[int, int] = {}
+    for raw_idx, pg in enumerate(parser.pages, start=1):
         blocks = tuple(pg["blocks"])
         pg_tables: list[Table] = pg["tables"]
         lines = [b.text for b in blocks if b.text] + list(pg["table_lines"])
         pg_text = "\n".join(lines).strip()
         if not pg_text and not pg_tables:
             continue
+        raw_to_final[raw_idx] = pno
         for tbl in pg_tables:
             tables.append(
                 Table(
@@ -551,4 +595,12 @@ def parse_html(data: bytes) -> Document:
     meta: dict[str, Any] = {"ingest": prov.as_dict()}
     if fact_tags:
         meta["fact_tags"] = fact_tags
+    struck_spans = [
+        {"page_number": raw_to_final[s["page_number"]], "bbox": None,
+         "text": s["text"], "coverage": 1.0}
+        for s in parser.struck_spans_raw
+        if s.get("page_number") in raw_to_final
+    ]
+    if struck_spans:
+        meta["struck_spans"] = struck_spans
     return Document(format="HTML", pages=pages, tables=tables, meta=meta)

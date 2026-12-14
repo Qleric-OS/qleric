@@ -5,6 +5,7 @@ Branch 6 query-time half (moved verbatim from core). Parse-time structure
 """
 from __future__ import annotations
 
+import functools
 import re as _re
 
 from ..ingest.types import Document
@@ -31,17 +32,47 @@ def _is_data_row(row: list[str] | None) -> bool:
     parenthesized groups count only when they ARE the cell ('(3.5)').
     A row of nothing but years ('2011', '2010') labels columns.
     """
-    cells = [(c or "").strip() for c in (row or []) if (c or "").strip()]
+    return _is_data_row_t(tuple(row or ()))
+
+
+_PAREN_STRIP_RE = _re.compile(r"\([^()]*\)")
+_DIGIT_RE = _re.compile(r"\d")
+_ALPHA_RE = _re.compile(r"[a-z]")
+_NON_ALNUM_RE = _re.compile(r"[^a-z0-9]+")
+_FN_PAREN_RE = _re.compile(r"\(\d{1,2}\)")
+_VALUE_CELL_RE = _re.compile(r"[$£€¥]\s*\d|\d[\d,.]*\s*%|\b(?:USD|EUR|GBP)\s*[\d,]+")
+
+@functools.lru_cache(maxsize=4096)
+def _is_data_row_t(row_t: tuple[str | None, ...]) -> bool:
+    cells = [s for c in row_t if (s := (c or "").strip())]
     if not cells: return False
     if all(_YEAR_ONLY.match(c) for c in cells): return False
     for c in cells:
         if _MONEY_RE.search(c): return True
         if _NUMERIC_TOK.match(c) and not _YEAR_ONLY.match(c): return True
-        bare = _re.sub(r"\([^()]*\)", "", c)
-        toks = [t for t in _re.split(r"\s+", bare)
-                if _NUMERIC_TOK.match(t) and not _YEAR_ONLY.match(t)]
-        if len(toks) >= 2: return True
+        bare = _PAREN_STRIP_RE.sub("", c) if "(" in c else c
+        n_num = 0
+        for t in bare.split():
+            if _NUMERIC_TOK.match(t) and not _YEAR_ONLY.match(t):
+                n_num += 1
+                if n_num >= 2: return True
     return False
+
+_YEAR_UNIT_CELL_RE = _re.compile(r"^\(?(?:19|20)\d{2}\)?$|^[$€£¥%]+$")
+
+def _is_year_unit_row(row: list[str] | None) -> bool:
+    """True for a stacked header row of years plus currency/percent fragments.
+
+    SEC change columns put ``$``/``%`` cells beside bare years
+    (``2025 | 2024 | 2023 | $ | %``); ``_is_data_row`` reads the ``$`` as
+    money and refuses fusion, collapsing every year column onto the
+    dateless first header. A row whose every filled cell is a bare year
+    or a currency/percent fragment labels columns, never carries data.
+    """
+    cells = [(c or "").strip() for c in (row or []) if (c or "").strip()]
+    if not cells: return False
+    if not any(_YEAR_ONLY.match(c) for c in cells): return False
+    return all(_YEAR_UNIT_CELL_RE.match(c) for c in cells)
 
 def _fuse_leading(heads: list[str], rows: list[list[str]]) -> tuple[list[str], int]:
     """Stack leading non-data rows into per-column header text.
@@ -58,7 +89,7 @@ def _fuse_leading(heads: list[str], rows: list[list[str]]) -> tuple[list[str], i
     stacked = list(heads)
     n = 0
     for r in rows[:_FUSE_CAP]:
-        if len(r) != len(heads) or _is_data_row(r): break
+        if len(r) != len(heads) or (_is_data_row(r) and not _is_year_unit_row(r)): break
         if not any((c or "").strip() for c in r): break
         if any(len((c or "").split()) > _FUSE_WORDS for c in r): break  # prose sentence, not a header label
         stacked = [((h or "") + " " + (c or "")).strip() for h, c in zip(stacked, r)]
@@ -75,14 +106,15 @@ _SIGNED_NUM_RE = _re.compile(r"^[+-]?\(?[\d,]+(?:\.\d+)?\)?$")
 _COMP_HDR_SPLIT_RE = _re.compile(r"\s*[/&]\s*")
 _COMP_VAL_SPLIT_RE = _re.compile(r"\s*(?:@|×|(?<=\d)\s*x\s*(?=[$€£¥A-Z\d])|/)\s*")
 
+@functools.lru_cache(maxsize=4096)
 def _is_value_cell(c: str | None) -> bool:
     """True when cell text carries an actual numeric datum (never bare years, dates, or unit captions)."""
     s = (c or "").strip()
-    if not s or not _re.search(r"\d", s): return False
+    if not s or not _DIGIT_RE.search(s): return False
     if _YEAR_TOKEN_RE.fullmatch(s) or _YEAR_ONLY.match(s) or _PERIOD_RE.search(s): return False
-    if _re.fullmatch(r"\(\d{1,2}\)", s): return False  # footnote marker like (1)
-    if _re.search(r"[$£€¥]\s*\d|\d[\d,.]*\s*%|\b(?:USD|EUR|GBP)\s*[\d,]+", s): return True
-    if _SIGNED_NUM_RE.match(s) and not _re.fullmatch(r"\(?\d{4}\)?", s): return True
+    if _FN_PAREN_RE.fullmatch(s): return False  # footnote marker like (1)
+    if _VALUE_CELL_RE.search(s): return True
+    if _SIGNED_NUM_RE.match(s) and not _YEAR_ONLY.fullmatch(s): return True
     if _UNIT_VAL_RE.match(s): return True
     return False
 
@@ -91,7 +123,7 @@ def _is_value_headed(heads: list[str], rows: list[list[str]], groups: list, labe
     if not heads or len(heads) < 2 or not rows: return False
     h0 = (heads[0] or "").strip()
     if not h0 or _is_value_cell(h0): return False
-    if _SUMMARY_RE.match(_re.sub(r"\([^()]*\)", "", h0)) or _FOOTER_RE.search(h0): return False
+    if _SUMMARY_RE.match(_PAREN_STRIP_RE.sub("", h0)) or _FOOTER_RE.search(h0): return False
     if any(_PERIOD_RE.search(h or "") or _YEAR_TOKEN_RE.search(h or "") for h in heads): return False
     measure_syns = [syn for g, syns in groups if g not in label_names for syn in syns]
     if any(syn in (h or "").lower() for h in heads[1:] for syn in measure_syns): return False
@@ -111,9 +143,10 @@ def _is_value_headed(heads: list[str], rows: list[list[str]], groups: list, labe
     if len(heads) == 2 and len(h0) <= 80 and len(rows) <= 10 and any(len((r[0] or "").strip()) > 0 for r in rows): return True
     return False
 
+@functools.lru_cache(maxsize=8192)
 def _norm_key(s: str | None) -> str:
     """Deterministic output-key slug: lowercase, non-alnum runs to one _."""
-    return _re.sub(r"[^a-z0-9]+", "_", (s or "").lower()).strip("_")
+    return _NON_ALNUM_RE.sub("_", (s or "").lower()).strip("_")
 
 def _series_key(stacked_j: str, stacked: list[str], j: int) -> str:
     """Per-column key for a series member: date token, else year token,
@@ -150,7 +183,7 @@ def _label_like(cells: list[str], s0: str, groups: list, label_names: list[str])
     if not vals: return False
     if _text_heavy(cells): return True
     if all(_YEAR_ONLY.match(c) for c in vals): return True
-    if not _re.search(r"[a-z]", " ".join(vals).lower()): return False
+    if not _ALPHA_RE.search(" ".join(vals).lower()): return False
     if _PERIOD_RE.search(s0 or "") or _YEAR_TOKEN_RE.search(s0 or ""): return False
     return not any(syn in (s0 or "") for g, syns in groups
                    if g not in label_names for syn in syns)
@@ -376,10 +409,10 @@ def _table_items(doc: Document, f: dict) -> list[dict]:
             if name_cols:
                 label_val = next((item[c] for c in name_cols if item.get(c)), "")
                 data_vals = [v for k, v in item.items()
-                             if k not in name_cols and v and _re.search(r"\d", v)]
+                             if k not in name_cols and v and _DIGIT_RE.search(v)]
                 if not data_vals: continue  # section subheader: label but no data (ETR)
                 if _SOURCE_RE.match(label_val): continue  # filing caption, not an item (Musclepharm Source:)
-                bare = _re.sub(r"\([^()]*\)", "", label_val)
+                bare = _PAREN_STRIP_RE.sub("", label_val)
                 if (_SUMMARY_RE.match(bare) or (extra_re and extra_re.fullmatch(bare.strip().rstrip(":")))) and len(data_vals) <= 1: continue  # sparse summary row
             else:
                 vals = [v for v in item.values() if v]

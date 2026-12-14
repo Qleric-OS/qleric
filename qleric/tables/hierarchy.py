@@ -8,6 +8,7 @@ hierarchies, compound subtable splits, scale units, and linked footnotes.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import functools
 import re
 from statistics import median
 from typing import Any, Sequence
@@ -114,8 +115,21 @@ _CLEAN_MARKER_TRAIL_RE = re.compile(
     r"(?:\s*(?:\((?:[1-9]|1\d|[a-h*])\)|\[(?:[1-9]|1\d|[a-h*])\]|[*†‡]|[¹²³⁴⁵⁶⁷⁸⁹]+))+\s*$"
 )
 
+_TRAIL_MARKER_ENDS = frozenset(")]*†‡¹²³⁴⁵⁶⁷⁸⁹")
+_EXC_PS_RE = re.compile(r"per\s*[- ]?(common\s+)?shares?|per\s+ads|earnings\s+per\s+share|\beps\b")
+_EXC_PCT_RE = re.compile(r"percent|percentage|%|basis\s+points")
+_EXC_RAT_RE = re.compile(r"\bratios?\b")
+_EXC_SH_RE = re.compile(r"\bshares?\b")
+_WS_COLLAPSE_RE = re.compile(r"\s+")
+_TWO_ALPHA_RE = re.compile(r"[A-Za-z]{2,}")
+
 def _strip_trail_markers(s: str, *, bare_markers: Sequence[str] = ()) -> str:
-    cur = _CLEAN_MARKER_TRAIL_RE.sub("", (s or "")).strip()
+    raw = (s or "").strip()
+    if not raw:
+        return ""
+    if not bare_markers and raw[-1] not in _TRAIL_MARKER_ENDS:
+        return raw
+    cur = _CLEAN_MARKER_TRAIL_RE.sub("", raw).strip() if raw[-1] in _TRAIL_MARKER_ENDS else raw
     for mk in bare_markers:
         if mk and mk.isdigit():
             m = _BARE_ATTACHED_SUP_RE.search(cur)
@@ -126,6 +140,7 @@ def _strip_trail_markers(s: str, *, bare_markers: Sequence[str] = ()) -> str:
 _EXCEPT_RE = re.compile(r"(?i)\bexcept(?:\s+for)?\s+([^,;\)]{0,60})")
 
 
+@functools.lru_cache(maxsize=1024)
 def _except_scope(text: str) -> str:
     """Classify a caption except-clause: per_share|percent|ratio|shares|mixed|''."""
     m = _EXCEPT_RE.search(text or "")
@@ -133,19 +148,21 @@ def _except_scope(text: str) -> str:
         return ""
     clause = m.group(1).lower()
     kinds: list[str] = []
-    if re.search(r"per\s*[- ]?(common\s+)?shares?|per\s+ads|earnings\s+per\s+share|\beps\b", clause):
+    if _EXC_PS_RE.search(clause):
         kinds.append("per_share")
-    if re.search(r"percent|percentage|%|basis\s+points", clause):
+    if _EXC_PCT_RE.search(clause):
         kinds.append("percent")
-    if re.search(r"\bratios?\b", clause):
+    if _EXC_RAT_RE.search(clause):
         kinds.append("ratio")
-    if "per_share" not in kinds and re.search(r"\bshares?\b", clause):
+    if "per_share" not in kinds and _EXC_SH_RE.search(clause):
         kinds.append("shares")
     if not kinds:
         return "mixed"
     return kinds[0] if len(kinds) == 1 else "mixed"
 
+@functools.lru_cache(maxsize=2048)
 def _parse_unit_match(text: str) -> dict[str, Any] | None:
+    # Pure text->dict memo (callers read-only / spread-copy, never mutate).
     s = " ".join((text or "").split())
     if not s or len(s) > 120: return None
     if _DOLLAR_NUM_UNIT_RE.search(s): return None
@@ -160,7 +177,7 @@ def _parse_unit_match(text: str) -> dict[str, Any] | None:
             cur_raw = (groups[0] or "").strip().lower()
             unit_raw = (groups[1] or "").strip().lower()
         elif len(groups) == 1:
-            unit_raw = re.sub(r"\s+", " ", (groups[0] or "").strip().lower())
+            unit_raw = _WS_COLLAPSE_RE.sub(" ", (groups[0] or "").strip().lower())
         mult = _UNIT_MULT.get(unit_raw)
         if mult is None: continue
         currency = _CURRENCY_MAP.get(cur_raw) if cur_raw else None
@@ -284,14 +301,13 @@ def _row_stub_geometry(
     lead_spaces = len(raw_label) - len(raw_label.lstrip(" "))
     if page is not None and getattr(page, "ocr", False) and cb: return cb[0], cb[0], 9.0, False, cb
     if page is not None and page.blocks and cb:
+        cx0_2, cy0_2, cx1_2, cy1_2 = (cb[0] - 2.0) * 2.0, (cb[1] - 2.0) * 2.0, (cb[2] + 2.0) * 2.0, (cb[3] + 2.0) * 2.0
         inside = [
             b
             for b in page.blocks
             if b.text.strip()
-            and (b.bbox[0] + b.bbox[2]) / 2.0 >= cb[0] - 2.0
-            and (b.bbox[0] + b.bbox[2]) / 2.0 <= cb[2] + 2.0
-            and (b.bbox[1] + b.bbox[3]) / 2.0 >= cb[1] - 2.0
-            and (b.bbox[1] + b.bbox[3]) / 2.0 <= cb[3] + 2.0
+            and cx0_2 <= b.bbox[0] + b.bbox[2] <= cx1_2
+            and cy0_2 <= b.bbox[1] + b.bbox[3] <= cy1_2
         ]
         if inside:
             text_x0 = min(b.bbox[0] for b in inside)
@@ -360,7 +376,7 @@ def _parse_footnote_defs(
                         raw_m = next(g for g in m.groups()[:-1] if g is not None)
                         canon = _SUPERSCRIPT_CHARS.get(raw_m, raw_m.lower())
                         body_txt = m.group(m.lastindex or len(m.groups())).strip()
-                        if len(body_txt) >= 6 and re.search(r"[A-Za-z]{2,}", body_txt):
+                        if len(body_txt) >= 6 and _TWO_ALPHA_RE.search(body_txt):
                             defs[canon] = {
                                 "marker": canon,
                                 "text": body_txt,
@@ -377,7 +393,7 @@ def _parse_footnote_defs(
                 raw_m = next(g for g in m.groups()[:-1] if g is not None)
                 canon = _SUPERSCRIPT_CHARS.get(raw_m, raw_m.lower())
                 body_txt = m.group(len(m.groups())).strip()
-                if len(body_txt) >= 6 and re.search(r"[A-Za-z]{2,}", body_txt):
+                if len(body_txt) >= 6 and _TWO_ALPHA_RE.search(body_txt):
                     defs[canon] = {
                         "marker": canon,
                         "text": body_txt,
@@ -406,44 +422,52 @@ def _cell_footnote_markers(
     cell_bbox: Sequence[float],
     page: Page | None,
     fn_defs: dict[str, dict[str, Any]],
+    *,
+    has_geom_markers: bool = True,
 ) -> list[str]:
     """Return resolved footnote marker keys for one cell, never confusing accounting negatives."""
     s = (cell_text or "").strip()
     if not s or not fn_defs: return []
-    if _ACCT_NEG_RE.match(s): return []
+    _last = s[-1]
+    _could_trail = (_last in _TRAIL_MARKER_ENDS) or ("0" <= _last <= "9")
+    if not _could_trail and not has_geom_markers:
+        return []
+    if _could_trail and _ACCT_NEG_RE.match(s):
+        return []
 
     found: list[str] = []
     # 1. Iterative trailing marker scan on cell text
-    cur = s
-    for _ in range(4):
-        m = _TRAIL_MARKER_RE.search(cur)
-        if m:
-            prefix = cur[: m.start()].strip()
-            if not prefix: break  # never match a standalone parenthesized marker without cell content
-            tok = next((g for g in m.groups() if g is not None), "")
-            tok_clean = tok.strip("()[] ")
-            if len(tok_clean) > 1 and all(ch in _SUPERSCRIPT_CHARS for ch in tok_clean):
-                cands = [_SUPERSCRIPT_CHARS[ch] for ch in tok_clean]
-            else:
-                cands = [_SUPERSCRIPT_CHARS.get(tok_clean, tok_clean.lower())]
-            matched_here = [c for c in cands if c in fn_defs]
-            if not matched_here: break
-            for c in reversed(matched_here):
-                if c not in found:
-                    found.insert(0, c)
-            cur = prefix.rstrip(" ,")
-            continue
-        m_att = _BARE_ATTACHED_SUP_RE.search(cur)
-        if m_att and m_att.group(1) in fn_defs:
-            mk = m_att.group(1)
-            if mk not in found:
-                found.insert(0, mk)
-            cur = cur[: m_att.start(1)].rstrip()
-            continue
-        break
+    if _could_trail:
+        cur = s
+        for _ in range(4):
+            m = _TRAIL_MARKER_RE.search(cur)
+            if m:
+                prefix = cur[: m.start()].strip()
+                if not prefix: break  # never match a standalone parenthesized marker without cell content
+                tok = next((g for g in m.groups() if g is not None), "")
+                tok_clean = tok.strip("()[] ")
+                if len(tok_clean) > 1 and all(ch in _SUPERSCRIPT_CHARS for ch in tok_clean):
+                    cands = [_SUPERSCRIPT_CHARS[ch] for ch in tok_clean]
+                else:
+                    cands = [_SUPERSCRIPT_CHARS.get(tok_clean, tok_clean.lower())]
+                matched_here = [c for c in cands if c in fn_defs]
+                if not matched_here: break
+                for c in reversed(matched_here):
+                    if c not in found:
+                        found.insert(0, c)
+                cur = prefix.rstrip(" ,")
+                continue
+            m_att = _BARE_ATTACHED_SUP_RE.search(cur)
+            if m_att and m_att.group(1) in fn_defs:
+                mk = m_att.group(1)
+                if mk not in found:
+                    found.insert(0, mk)
+                cur = cur[: m_att.start(1)].rstrip()
+                continue
+            break
 
     # 2. Geometric superscript check using Page.blocks inside cell_bbox
-    if page is not None and page.blocks and len(cell_bbox) == 4:
+    if has_geom_markers and page is not None and page.blocks and len(cell_bbox) == 4:
         cx0, cy0, cx1, cy1 = cell_bbox
         inside = [
             b
@@ -478,10 +502,12 @@ def _cell_footnote_markers(
     return found
 
 def _row_has_data(row: Sequence[str], clean_lbl: str) -> bool:
+    clean_norm = _norm_key(clean_lbl) if clean_lbl else ""
     for c in row[1:]:
-        cs = (c or "").strip()
+        if not c: continue
+        cs = c.strip()
         if not cs: continue
-        if _norm_key(cs) == _norm_key(clean_lbl) and clean_lbl: continue
+        if clean_norm and _norm_key(cs) == clean_norm: continue
         return True
     return False
 
@@ -493,6 +519,9 @@ def _matches_ancestor(target_norm: str, anc_label: str) -> bool:
 def table_to_json(
     table: Table | StitchedTable,
     doc: Document | None = None,
+    *,
+    pages_by_num: dict[int, Page] | None = None,
+    boxes_by_page: dict[int, list[tuple[float, float, float, float]]] | None = None,
 ) -> dict[str, Any]:
     """Convert a Table or StitchedTable into lossless hierarchical JSON at $0."""
     if isinstance(table, StitchedTable):
@@ -519,8 +548,11 @@ def table_to_json(
         stitched_count = 1
         continued_cap = None
 
-    pages_by_num = {p.number: p for p in doc.pages} if doc is not None else {}
-    all_tboxes = _all_table_boxes_by_page(doc)
+    # Per-doc indexes are hoistable by tables_to_json (computed once per doc,
+    # never cached module-globally); defaults preserve legacy per-call builds.
+    if pages_by_num is None:
+        pages_by_num = {p.number: p for p in doc.pages} if doc is not None else {}
+    all_tboxes = boxes_by_page if boxes_by_page is not None else _all_table_boxes_by_page(doc)
 
     # 1. Scale / unit caption extraction & header cleanup
     scale_unit, clean_headers = _extract_scale_unit(
@@ -631,6 +663,31 @@ def table_to_json(
 
     # 3. Parse footnote definitions directly beneath the table
     fn_defs = _parse_footnote_defs(pages_by_num, bboxes_by_page, all_tboxes, med_fs)
+    fn_geom_pages: set[int] = set()
+    if fn_defs:
+        for _pg_k, _tbb in bboxes_by_page.items():
+            _pg_o = pages_by_num.get(_pg_k)
+            if _pg_o is None or not _pg_o.blocks:
+                continue
+            _tx0_2, _ty0_2 = (_tbb[0] - 2.0) * 2.0, (_tbb[1] - 2.0) * 2.0
+            _tx1_2, _ty1_2 = (_tbb[2] + 2.0) * 2.0, (_tbb[3] + 2.0) * 2.0
+            for _blk in _pg_o.blocks:
+                _t = _blk.text.strip()
+                if not _t or len(_t) > 6:
+                    continue
+                _bbb = _blk.bbox
+                if not (_tx0_2 <= _bbb[0] + _bbb[2] <= _tx1_2 and _ty0_2 <= _bbb[1] + _bbb[3] <= _ty1_2):
+                    continue
+                _m_sup = _ONLY_MARKER_RE.match(_t)
+                if not _m_sup:
+                    continue
+                _rt = next(g for g in _m_sup.groups() if g is not None)
+                _cs = ([_SUPERSCRIPT_CHARS[ch] for ch in _rt]
+                       if all(ch in _SUPERSCRIPT_CHARS for ch in _rt)
+                       else [_SUPERSCRIPT_CHARS.get(_rt, _rt.lower())])
+                if any(c in fn_defs for c in _cs):
+                    fn_geom_pages.add(_pg_k)
+                    break
 
     # 4. Quantize row indent tiers & emit compound subtables + hierarchical rows
     tiers = _cluster_indent_tiers(merged_indents, quantum)
@@ -680,34 +737,32 @@ def table_to_json(
             continue
 
         # Compound check B: internal header band row (>= 2 filled header cells, followed by data)
-        non_empty_cols = [c.strip() for c in row if (c or "").strip()]
-        has_scientific_data = any(
-            _DATA_LIKE_CELL_RE.match(c.strip())
-            and not _YEAR_CELL_RE.match(c.strip())
-            and not _YEAR_LABEL_RE.match(c.strip())
-            for c in row[1:]
-            if c and c.strip()
-        )
         if (
             data_count_in_sub >= 2
-            and len(non_empty_cols) >= 2
+            and i + 1 < len(merged_rows)
             and not _is_data_row(row)
-            and not has_scientific_data
             and not _SUMMARY_RE.match(clean_lbl)
             and not _TOTAL_PREFIX_RE.match(clean_lbl)
-            and i + 1 < len(merged_rows)
             and _is_data_row(merged_rows[i + 1])
         ):
-            _flush_subtable()
-            cur_sub_id += 1
-            cur_sub_row_indices = []
-            cur_sub_title = None
-            cur_col_paths, cur_col_keys = _build_column_paths([row], ncol)
-            sub_start_paths = cur_col_paths
-            stack.clear()
-            data_count_in_sub = 0
-            i += 1
-            continue
+            non_empty_cols = [cs for c in row if c and (cs := c.strip())]
+            if len(non_empty_cols) >= 2 and not any(
+                _DATA_LIKE_CELL_RE.match(cs)
+                and not _YEAR_CELL_RE.match(cs)
+                and not _YEAR_LABEL_RE.match(cs)
+                for c in row[1:]
+                if c and (cs := c.strip())
+            ):
+                _flush_subtable()
+                cur_sub_id += 1
+                cur_sub_row_indices = []
+                cur_sub_title = None
+                cur_col_paths, cur_col_keys = _build_column_paths([row], ncol)
+                sub_start_paths = cur_col_paths
+                stack.clear()
+                data_count_in_sub = 0
+                i += 1
+                continue
 
         # Determine row kind and update hierarchy stack
         is_tot_name = bool(
@@ -766,16 +821,26 @@ def table_to_json(
         values_dict: dict[str, Any] = {}
         cell_bboxes_map: dict[str, list[float]] = {}
         row_clean_lbl = clean_lbl
+        _row_len = len(row)
+        _cells_len = len(cells_i)
+        _ck_len = len(cur_col_keys)
+        _has_gm = pg_no in fn_geom_pages
         for j in range(ncol):
-            key = cur_col_keys[j] if j < len(cur_col_keys) else (f"col_{j}" if j > 0 else "label")
-            val = (row[j] if j < len(row) else "").strip()
-            cb = cells_i[j] if j < len(cells_i) else []
-            fns = _cell_footnote_markers(val, cb, pg_obj, fn_defs)
-            for mk in fns:
-                if mk not in row_footnotes:
-                    row_footnotes.append(mk)
-                used_fn_keys.add(mk)
-            cleaned_cell = _strip_trail_markers(val, bare_markers=fns) if fns else val
+            key = cur_col_keys[j] if j < _ck_len else (f"col_{j}" if j > 0 else "label")
+            val = (row[j] if j < _row_len else "").strip()
+            cb = cells_i[j] if j < _cells_len else []
+            if fn_defs and val:
+                fns = _cell_footnote_markers(val, cb, pg_obj, fn_defs, has_geom_markers=_has_gm)
+                if fns:
+                    for mk in fns:
+                        if mk not in row_footnotes:
+                            row_footnotes.append(mk)
+                        used_fn_keys.add(mk)
+                    cleaned_cell = _strip_trail_markers(val, bare_markers=fns)
+                else:
+                    cleaned_cell = val
+            else:
+                cleaned_cell = val
             values_dict[key] = cleaned_cell
             if j == 0:
                 row_clean_lbl = cleaned_cell
@@ -823,6 +888,212 @@ def table_to_json(
     }
 
 def tables_to_json(doc: Document) -> list[dict[str, Any]]:
-    """Stitch multi-page tables in ``doc`` and convert each to hierarchical JSON."""
+    """Stitch multi-page tables in ``doc`` and convert each to hierarchical JSON.
+
+    Result is cached per Document in ``doc.__dict__`` (the same lazy-cache
+    pattern as ``Document.boilerplate_lines``): parsed documents are
+    immutable in the pipeline (post-parse mutations touch only ``meta``,
+    never pages/tables), and downstream scans read the converted dicts
+    without mutating them. The cache carries a (pages, tables) length
+    guard so structural mutation of those lists recomputes instead of
+    serving stale tables. Explicit ``tbls=`` threading in scans bypasses
+    this cache entirely; docs without a writable ``__dict__`` skip it.
+    """
+    _cache = getattr(doc, "__dict__", None)
+    _guard = (len(doc.pages or []), len(doc.tables or []))
+    if isinstance(_cache, dict):
+        _hit = _cache.get("_tables_json_cache")
+        if _hit is not None and _hit[0] == _guard:
+            return _hit[1]
     stitched = stitch_tables(doc)
-    return [table_to_json(tbl, doc=doc) for tbl in stitched]
+    if not stitched:
+        result: list[dict[str, Any]] = []
+        if isinstance(_cache, dict):
+            _cache["_tables_json_cache"] = (_guard, result)
+        return result
+    pages_by_num = {p.number: p for p in doc.pages}
+    boxes_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
+    for _st in stitched:
+        for _pk, _bb in (_st.bboxes_by_page or {}).items():
+            boxes_by_page.setdefault(_pk, []).append(_bb)
+    result = [table_to_json(tbl, doc=doc, pages_by_num=pages_by_num,
+                            boxes_by_page=boxes_by_page) for tbl in stitched]
+    if isinstance(_cache, dict):
+        _cache["_tables_json_cache"] = (_guard, result)
+    return result
+
+
+# --- Printed-precision intervals & table-scope fingerprints (Leg 44.2) ---
+# A printed number carries only its last-digit precision: ``1,250`` under an
+# "(in millions)" caption is a 1e6-wide bin, ``$412.8 million`` a 1e5-wide
+# bin. Comparisons downstream must use the half-ULP interval
+# ``[value - ulp/2, value + ulp/2]`` and flag only disjoint intervals.
+
+_PRINTED_NUM_RE = re.compile(r"\d[\d,]*(?:\.(\d+))?")
+_SCOPE_WORD_RE = re.compile(r"[a-z0-9]+")
+_SCOPE_CUE_WORDS = frozenset({
+    "segment", "segments", "consolidated", "subsidiary", "subsidiaries",
+    "combined", "parent",
+})
+
+
+def _scope_tokens(text: str) -> list[str]:
+    """Singularized lowercase tokens for scope/label matching."""
+    if not text:
+        return []
+    return [
+        tok[:-1] if len(tok) > 3 and tok[-1] == "s" and tok[-2] != "s" else tok
+        for tok in _SCOPE_WORD_RE.findall(text.lower())
+    ]
+
+
+@functools.lru_cache(maxsize=8192)
+def _printed_dec(raw: str) -> int:
+    m = _PRINTED_NUM_RE.search(raw)
+    return len(m.group(1)) if m and m.group(1) else 0
+
+
+def _printed_ulp(raw: str, multiplier: float = 1.0) -> float:
+    """Scaled width of one last printed digit in ``raw``."""
+    s = raw or ""
+    if "." not in s:
+        return float(multiplier or 1.0)
+    dec = _printed_dec(s)
+    return (10.0 ** (-dec)) * float(multiplier or 1.0)
+
+
+def _printed_interval(value: float, raw: str,
+                      multiplier: float = 1.0) -> tuple[float, float, float]:
+    """Half-ULP interval ``(lo, hi, ulp)`` around a printed ``value``."""
+    ulp = _printed_ulp(raw, multiplier)
+    half = ulp / 2.0
+    v = float(value)
+    return v - half, v + half, ulp
+
+
+def _norm_line(s: str) -> str:
+    return " ".join((s or "").lower().split())
+
+
+def _table_render_lines(tbl: dict[str, Any]) -> set[str]:
+    """Normalized rendered row lines, for separating table text from prose."""
+    cols = list(tbl.get("columns") or [])
+    out: set[str] = set()
+    for row in tbl.get("rows") or []:
+        vals = row.get("values") or {}
+        parts = [str(row.get("label") or "")]
+        parts += [str(vals.get(c) or "") for c in cols[1:]]
+        out.add(_norm_line(" ".join(parts)))
+        out.add(_norm_line(str(row.get("label") or "")))
+    return out
+
+
+def _table_scope_fingerprint(
+    tbl: dict[str, Any], doc: Document | None, table_index: int,
+    *,
+    boxes_by_page: dict[int, list[tuple[float, float, float, float]]] | None = None,
+    pages_by_num: dict[int, Page] | None = None,
+) -> dict[str, Any]:
+    """Scope evidence for one table: heading context + row set + titles.
+
+    Same label in two tables (statement total vs segment-note total) is two
+    different scopes; downstream matching must consult this fingerprint
+    before pairing a prose mention or a breakdown sum with a table cell.
+    """
+    rows = list(tbl.get("rows") or [])
+    labels = [str(r.get("label") or "") for r in rows]
+    heading = ""
+    if doc is not None and rows:
+        if pages_by_num is None:
+            pages_by_num = {p.number: p for p in doc.pages}
+        # Geometry first: heading blocks sitting above this table's bbox
+        # (and below any previous table on the page). Flattened single-page
+        # parses reorder raw text lines, so line order alone misattributes
+        # headings between neighbouring tables. boxes_by_page is hoistable
+        # per doc by the caller; default builds it as before.
+        if boxes_by_page is None:
+            boxes_by_page = _all_table_boxes_by_page(doc)
+        tbl_boxes = tbl.get("bboxes_by_page") or {}
+        for pg_no in (tbl.get("pages") or []):
+            page = pages_by_num.get(int(pg_no))
+            tbox = tbl_boxes.get(str(int(pg_no))) or tbl_boxes.get(int(pg_no))
+            if page is None or not page.blocks or not tbox or len(tbox) != 4:
+                continue
+            top = float(tbox[1])
+            prev_bottom = max(
+                (float(b[3]) for b in boxes_by_page.get(int(pg_no), ())
+                 if float(b[3]) <= top + 1.0 and float(b[1]) < top - 1.0),
+                default=-1.0)
+            above = [b for b in page.blocks
+                     if b.text.strip()
+                     and float(b.bbox[3]) <= top + 1.0
+                     and float(b.bbox[1]) >= prev_bottom - 1.0]
+            if above:
+                above.sort(key=lambda b: (float(b.bbox[1]), float(b.bbox[0])))
+                heading = " ".join(" ".join(b.text.split()) for b in above[-3:])[:240]
+            break
+        if not heading:
+            render = _table_render_lines(tbl)
+            first_label = _norm_line(labels[0]) if labels else ""
+            for pg_no in (tbl.get("pages") or []):
+                page = pages_by_num.get(int(pg_no))
+                if page is None or not page.text:
+                    continue
+                lines = [ln.strip() for ln in page.text.splitlines()]
+                anchor = next(
+                    (i for i, ln in enumerate(lines)
+                     if first_label and first_label in _norm_line(ln)), None)
+                if anchor is None:
+                    continue
+                preceding = [ln for ln in lines[:anchor]
+                             if ln and _norm_line(ln) not in render]
+                if preceding:
+                    heading = " ".join(preceding[-3:])[:240]
+                break
+    titles = [str(s.get("title") or "") for s in (tbl.get("subtables") or [])
+              if s.get("title")]
+    heading_tokens = _scope_tokens(heading)
+    title_tokens: list[str] = []
+    for t in titles:
+        title_tokens += _scope_tokens(t)
+    section_labels = [str(r.get("label") or "") for r in rows if r.get("kind") == "section"]
+    cue_pool: set[str] = set(heading_tokens) | set(title_tokens)
+    for lab in section_labels:
+        cue_pool |= set(_scope_tokens(lab))
+    row_tokens: set[str] = set()
+    for lab in labels:
+        row_tokens |= set(_scope_tokens(lab))
+    return {
+        "table_index": int(table_index),
+        "heading": heading,
+        "heading_tokens": sorted(set(heading_tokens)),
+        "subtable_titles": titles,
+        "section_labels": section_labels,
+        "row_labels": labels,
+        "row_tokens": sorted(row_tokens),
+        "scope_cues": sorted(cue_pool & _SCOPE_CUE_WORDS),
+    }
+
+
+def _rowset_jaccard(labels_a: Sequence[str], labels_b: Sequence[str]) -> float:
+    """Jaccard over singularized label-token sets of two tables."""
+    def _toks(labels: Sequence[str]) -> set[str]:
+        out: set[str] = set()
+        for lab in labels:
+            out |= set(_scope_tokens(lab))
+        return out
+    a, b = _toks(labels_a), _toks(labels_b)
+    if not a and not b:
+        return 1.0
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+_GENERIC_LABEL_TOKENS = frozenset({"total", "subtotal", "grand"})
+
+
+def _label_substantive_tokens(label: str) -> list[str]:
+    """Alpha tokens carrying meaning beyond a bare total/subtotal stub."""
+    return [t for t in _scope_tokens(label)
+            if t.isalpha() and t not in _GENERIC_LABEL_TOKENS]

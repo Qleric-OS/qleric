@@ -434,7 +434,9 @@ def _doss_score_text(text_low: str, qstems: set[str]) -> int:
     if not qstems or not text_low:
         return 0
     toks = {_doss_stem(t) for t in _DOSS_TOKEN_RE.findall(text_low)}
-    return len(toks & qstems)
+    # qstems arrive unstemmed (_doss_terms); stem the needle side too or
+    # plural/long query terms (revenues, months) never match stemmed text.
+    return len(toks & {_doss_stem(str(s)) for s in qstems})
 
 
 def _doss_seed_nodes(
@@ -1085,16 +1087,52 @@ def _doss_render(
     # Ranked catalog subset into whatever budget prose left behind.
     catalog_rendered = 0
     if catalog:
+        # IDF over catalog row tokens: period/date tokens appearing on
+        # hundreds of rows must not outrank rare content row tokens.
+        _df: dict[str, int] = {}
+        for _e in catalog:
+            for _t in {_doss_stem(t) for t in _DOSS_TOKEN_RE.findall(
+                    f"{_e.get('row_key') or ''} {_e.get('period_key') or ''}".lower())}:
+                _df[_t] = _df.get(_t, 0) + 1
+        _ncat = max(1, len(catalog))
+
+        _months = frozenset({
+            "january", "february", "march", "april", "may", "june", "july",
+            "august", "september", "october", "november", "december"})
+        _month_num = {
+            "january": "01", "february": "02", "march": "03", "april": "04",
+            "may": "05", "june": "06", "july": "07", "august": "08",
+            "september": "09", "october": "10", "november": "11", "december": "12"}
+
         def _rank(entry: Mapping[str, Any]) -> tuple[Any, ...]:
-            tier = 0 if (entry.get("restated") or entry.get("contradiction")) else 1
             row_low = f"{entry.get('row_key')} {entry.get('period_key')}".lower()
             verb_low = str(entry.get("verbatim") or "").lower()
-            score = 10 * _doss_score_text(row_low, qstems) + 3 * _doss_score_text(verb_low, qstems)
+            # Content tokens only: month names and bare numbers in a stub
+            # or period must not masquerade as row relevance (period
+            # matching is the qnums bonus below, scored separately).
+            _row_stems = {_doss_stem(t) for t in _DOSS_TOKEN_RE.findall(row_low)
+                          if not t.isdigit() and t not in _months}
+            _qvocab = {_doss_stem(str(s)) for s in qstems
+                       if not str(s).isdigit() and s not in _months}
+            score = 10 * sum(0.15 + 0.85 * (_ncat - _df.get(t, 0)) / _ncat
+                             for t in (_row_stems & _qvocab)) \
+                + 3 * _doss_score_text(verb_low, _qvocab)
+            tier = 0 if ((entry.get("restated") or entry.get("contradiction"))
+                         and score > 0) else 1
             if qnums:
                 cand = set(_DOSS_TOKEN_RE.findall(row_low)) | set(_DOSS_TOKEN_RE.findall(verb_low))
+                # Split fused tokens ("2026-09-30" is one token) so period
+                # parts can match query numbers; month names in the query
+                # also match their period month numbers (09 and 9).
+                cand |= {p for tok in list(cand) for p in tok.split("-") if p}
+                _qall = set(qnums)
+                for _mn, _mnum in _month_num.items():
+                    if _mn in qstems:
+                        _qall.add(_mnum)
+                        _qall.add(str(int(_mnum)))
                 cand.add(re.sub(r"[^0-9.]", "", _doss_fmt_num(entry.get("latest_value"))))
                 cand.add(re.sub(r"[^0-9.]", "", str(entry.get("raw_value") or "")))
-                score += 25 * len(set(qnums) & cand)
+                score += 25 * len(_qall & cand)
                 try:
                     latest = float(entry.get("latest_value"))  # type: ignore[arg-type]
                     for qn in qnums:
@@ -1113,7 +1151,7 @@ def _doss_render(
         for entry in sorted(catalog, key=_rank):
             if remaining < 90:
                 break
-            line = _doss_catalog_line(entry, 140)
+            line = _doss_catalog_line(entry, 90)
             cost = len(line) + 1
             if cost <= remaining:
                 picked.append(line)
@@ -1699,6 +1737,10 @@ _DIAG_KINDS = {
     "TABLE_BINDING_MISMATCH": "REJECTED_TABLE_PROSE_DRIFT",
     "CONST_CHEATING": "UNGROUNDED_CONST",
     "OMITTED_DOCUMENT_CLAUSE": "OMITTED_DOCUMENT_CLAUSE",
+    "EMPTY_PROGRAM": "EMPTY_PROGRAM",
+    "ORPHAN_BASKET": "ORPHAN_BASKET",
+    "NON_EXECUTABLE_SOLVER_PROGRAM": "NON_EXECUTABLE_SOLVER_PROGRAM",
+    "UNSCALED_TABLE_PROSE_BIND": "REJECTED_SCALE_OR_UNIT_DRIFT",
     "PROPOSER_ERROR": "PROPOSER_ERROR",
     "COST_CAP_EXCEEDED": "COST_CAP_EXCEEDED",
     "TRACE_ERROR": "TRACE_ERROR",
@@ -1741,10 +1783,24 @@ _SYN_SYSTEM = (
     "character-for-character from the passages, including dashes and "
     "punctuation; do not normalize, re-punctuate, or paraphrase quotes. "
     "When passages conflict across documents, bind the figure from the "
-    "latest amending passage and cite that passage. For every override "
+    "latest amending passage and cite that passage. Emit base_rule DENY "
+    "with at least one ALLOW exception referencing a basket whose cap is "
+    "a bound field; add conditions ONLY when the passage states an explicit "
+    "trigger or ratio guard (otherwise leave conditions: []). Include items "
+    "only when the passage or question states an explicit current or proposed "
+    "usage amount (never a computed answer; omit or use items: [] otherwise), "
+    "and set threshold_ast to the cap or condition expression with no answer "
+    "arithmetic. Numbers stated only in "
+    "the question are premises: use them as const leaves, never as "
+    "quoted bindings. Diagnostic hints are not verbatim sources: never "
+    "quote hint JSON; copy row labels and figures from passage text. "
+    "For every override "
     "entry listed in the dossier, add one bindings.clauses entry "
     "{override_id, verbatim} whose verbatim copies the FULL override "
     "passage text exactly (entire passage, not the first line). "
+    "Every declared basket must be referenced by at least one exception, "
+    "a DENY program needs a reachable ALLOW exception or an active numeric "
+    "bound, and every candidate must bind numeric, date, or table facts. "
     "Return {rule_program, bindings, items?}."
 )
 
@@ -1755,14 +1811,13 @@ _SYN_HINT = (
     '"as_of_date": "YYYY-MM-DD", "threshold_ast": null}, '
     '"base_rule": "DENY", '
     '"exceptions": [{"exception_id": "E1", "effect": "ALLOW", '
-    '"conditions": ["C1"], "basket_id": "B1"}], '
+    '"conditions": [], "basket_id": "B1"}], '
     '"baskets": [{"basket_id": "B1", "cycle_mode": "pre_cap", '
     '"aggregate_cap": {"field": "<cap_leaf>"}}], '
-    '"conditions": [{"condition_id": "C1", "expr": {"op": "ge", "args": '
-    '[{"field": "<metric_leaf>"}, {"field": "<cap_leaf>"}]}}], '
+    '"conditions": [], '
     '"temporal_windows": []}, '
     '"bindings": {"<leaf>": {"value": "<scalar>", "verbatim": "<exact passage>"}}, '
-    '"items": [{"item_id": "i1", "amount": "<scalar>"}]}'
+    '"items": []}'
 )
 
 
@@ -1816,6 +1871,10 @@ class SynthesizedProgram:
     ``diagnostics_history`` (per-round diagnostic dict lists),
     ``cost_usd`` (exact tracked spend), ``status``
     (``COMPILED`` | ``COMPILE_FAILED``), plus ``meta`` notes.
+    ``tables_reconciliation``/``derived_specs`` carry the solver
+    context the verification trace evaluated with (table catalog
+    items / candidate derived specs), None when absent, so downstream
+    solvers can re-verify the program outside the synth loop.
     """
 
     program: Any = None
@@ -1827,6 +1886,8 @@ class SynthesizedProgram:
     cost_usd: float = 0.0
     status: str = "COMPILE_FAILED"
     meta: dict[str, Any] = field(default_factory=dict)
+    tables_reconciliation: Any = None
+    derived_specs: Any = None
 
     @property
     def ok(self) -> bool:
@@ -1849,6 +1910,8 @@ class SynthesizedProgram:
             "cost_usd": round(float(self.cost_usd or 0.0), 6),
             "status": self.status,
             "meta": _syn_jsonable(self.meta),
+            "tables_reconciliation": _syn_jsonable(self.tables_reconciliation),
+            "derived_specs": _syn_jsonable(self.derived_specs),
         }
 
     def __getitem__(self, key: str) -> Any:
@@ -1988,6 +2051,7 @@ def _syn_context(docs: Any, entries: list[tuple[str, Any, str]], dossier: Any,
         ctx = _syn_fallback_ctx(entries, eff_as_of)
         ctx["missing"] = ["dossier"]
         ctx["raw"] = None
+        ctx["query"] = query
         return ctx
     catalog_raw = _syn_dossier_get(src, "table_catalog")
     if catalog_raw is None:
@@ -2023,6 +2087,7 @@ def _syn_context(docs: Any, entries: list[tuple[str, Any, str]], dossier: Any,
         "dossier_as_of": _syn_dossier_get(src, "as_of") or eff_as_of,
         "missing": missing,
         "raw": src,
+        "query": query,
     }
 
 
@@ -2048,7 +2113,7 @@ def _syn_target_in_sections(target: str, sections: list[str]) -> bool:
     if not sections:
         return True
     try:
-        from .firewall import _sec_match, _section_cores
+        from .normalize.canonical import _sec_match, _section_cores
     except Exception:
         norm = _syn_norm_ws(target).lower()
         return any(norm == _syn_norm_ws(s).lower() for s in sections)
@@ -2266,7 +2331,7 @@ def _syn_dispatch(fn: Any, system: str, user: str, hint: str, prompt: dict[str, 
     pool = {"system": system, "user": user, "schema_hint": hint, "prompt": prompt,
             "question": prompt.get("question"), "diagnostics": prompt.get("diagnostics"),
             "candidate": prompt.get("candidate"), "dossier": prompt.get("dossier"),
-            "docs": prompt.get("docs"), "round": prompt.get("round"),
+            "docs": prompt.get("docs"), "round": prompt.get("round"), "model": model,
             "as_of": prompt.get("as_of"), "filed_as_of": prompt.get("filed_as_of")}
     call_kw = {k: v for k, v in pool.items() if k in keyword_names}
     return fn(**call_kw) if call_kw else fn()
@@ -2307,6 +2372,49 @@ def _syn_diag_prompt_text(diags: list[dict[str, Any]]) -> str:
     return blob
 
 
+def _syn_esc_excerpt(ctx: dict[str, Any], cap: int = 8000) -> str:
+    """Bounded escalated-round excerpt: ranked prose windows first, then
+    catalog lines ranked by query-token overlap (rendered dossier text
+    truncates the catalog tail, so a text prefix starves table binds)."""
+    parts: list[str] = []
+    used = 0
+    raw = ctx.get("raw") if isinstance(ctx.get("raw"), dict) else {}
+    for win in (raw.get("windows") or []) if isinstance(raw, dict) else []:
+        if used >= cap * 0.65:
+            break
+        wtext = ""
+        if isinstance(win, dict):
+            wtext = _syn_norm_ws(win.get("text") or "")
+        elif isinstance(win, str):
+            wtext = _syn_norm_ws(win)
+        if wtext:
+            parts.append(wtext)
+            used += len(wtext) + 1
+    qtoks = set(re.findall(r"[a-z0-9]+", str(ctx.get("query") or "").lower()))
+    ranked = []
+    for item in ctx.get("catalog") or []:
+        if not isinstance(item, dict):
+            continue
+        rtoks = set(re.findall(r"[a-z0-9]+", str(item.get("row_key") or "").lower()))
+        score = len(rtoks & qtoks)
+        ranked.append((-score, str(item.get("row_key") or ""),
+                       str(item.get("period_key") or ""), item))
+    ranked.sort(key=lambda row: (row[0], row[1], row[2]))
+    for _neg, _rk, _pk, item in ranked:
+        if used >= cap:
+            break
+        if item.get("latest_value") is None:
+            continue
+        line = (f"{item.get('row_key')} | {item.get('period_key')} | "
+                f"latest={_syn_item_latest(item)} raw={item.get('raw_value')} "
+                f"scale={item.get('scale_multiplier')} basis={item.get('basis')}")
+        parts.append(line)
+        used += len(line) + 1
+    if not parts:
+        return str(ctx.get("text") or "")[:cap]
+    return "\n".join(parts)[:cap]
+
+
 def _syn_snippets_for(ctx: dict[str, Any], diags: list[dict[str, Any]]) -> str:
     snippets = ctx.get("snippets") or {}
     wanted: list[str] = []
@@ -2339,7 +2447,9 @@ _SYN_SCALE = {"thousand": 1e3, "k": 1e3, "million": 1e6, "m": 1e6,
 
 def _syn_numbers_in_text(text: str) -> list[float]:
     out: list[float] = []
-    for m in _SYN_NUM_RE.finditer(text or ""):
+    # Extraction quirk: "36. 0 million" is one figure, not two.
+    text = re.sub(r"(\d)\.\s+(\d)", r"\1.\2", text or "")
+    for m in _SYN_NUM_RE.finditer(text):
         tok = m.group(0)
         try:
             num = float(re.sub(r"[^0-9.\-+]", "", tok.split()[0]) if tok.split() else "0")
@@ -2364,7 +2474,7 @@ def _syn_currencies(text: Any) -> set[str]:
     if not s:
         return set()
     try:
-        from .firewall import _detect_currencies
+        from .normalize.canonical import _detect_currencies
 
         return {str(c).upper() for c in _detect_currencies(s) if c}
     except Exception:
@@ -2401,12 +2511,24 @@ def _syn_locate_span(span: str, pref_doc_id: Any,
     if pref_doc_id:
         pref = str(pref_doc_id)
         order.sort(key=lambda e: 0 if e[0] == pref else 1)
+    # Punctuation-variant retry: curly quotes, dash variants, and a space
+    # after a decimal point in the quote must not defeat exact location.
+    variant = str(span).translate({0x2018: "'", 0x2019: "'", 0x201C: '"',
+                                   0x201D: '"', 0x2014: "-", 0x2013: "-",
+                                   0x00A0: " "})
+    variant = re.sub(r"(\d)\.\s+(\d)", r"\1.\2", variant)
+    variant = " ".join(variant.split())
+    spaced = " ".join(re.sub(r"(\d)\.(\d)", r"\1. \2", variant).split())
     struck_hit: tuple[Any, int | None] | None = None
     for doc_id, doc, _role in order:
-        try:
-            loc = _grounding.locate(span, doc.pages or [], exact=True)
-        except Exception:
-            loc = None
+        loc = None
+        for cand_span in dict.fromkeys((span, variant, spaced)):
+            try:
+                loc = _grounding.locate(cand_span, doc.pages or [], exact=True)
+            except Exception:
+                loc = None
+            if loc:
+                break
         if not loc:
             continue
         page = loc.get("page_number")
@@ -2433,7 +2555,7 @@ def _syn_const_grounded(value: Any, span_texts: list[str]) -> bool:
             return True
         return any(_syn_close(num, n) for t in span_texts for n in _syn_numbers_in_text(t))
     text = str(value)
-    from .firewall import _l4_claim_value as _l4cv
+    from .normalize.canonical import _l4_claim_value as _l4cv
 
     num, _tol = _l4cv(text)
     norm_text = _syn_norm_ws(text).lower()
@@ -2477,10 +2599,11 @@ def _syn_collect_leaves(compiled: Any) -> list[dict[str, Any]]:
     for cond in getattr(compiled, "conditions", ()) or ():
         _syn_walk_expr(cond.expr, f"conditions.{cond.condition_id}.expr", leaves)
     thr = None
-    try:
-        thr = compiled.predicate.threshold_ast
-    except Exception:
-        thr = None
+    pred = getattr(compiled, "predicate", None)
+    if isinstance(pred, Mapping):
+        thr = pred.get("threshold_ast")
+    elif pred is not None:
+        thr = getattr(pred, "threshold_ast", None)
     if isinstance(thr, dict):
         _syn_walk_expr(thr, "predicate.threshold_ast", leaves)
     return leaves
@@ -2505,7 +2628,7 @@ def _syn_canon_period(text: Any) -> str:
 
 
 def _syn_item_latest(item: Mapping[str, Any]) -> float | None:
-    from .firewall import _l4_num as _num
+    from .normalize.canonical import _l4_num as _num
 
     for key in ("latest_value", "value", "scaled_value"):
         val = _num(item.get(key))
@@ -2539,7 +2662,7 @@ def _syn_typed_fill(item: Mapping[str, Any]) -> Any:
 
 
 def _syn_item_superseded(item: Mapping[str, Any]) -> list[float]:
-    from .firewall import _l4_num as _num
+    from .normalize.canonical import _l4_num as _num
 
     vals: list[float] = []
     for key in ("superseded_values", "superseded"):
@@ -2553,7 +2676,7 @@ def _syn_item_superseded(item: Mapping[str, Any]) -> list[float]:
 
 
 def _syn_candidate(item: Mapping[str, Any], claim_num: float | None, claim_tol: float) -> dict[str, Any]:
-    from .firewall import _l4_close as _close
+    from .normalize.canonical import _l4_close as _close
 
     latest = _syn_item_latest(item)
     superseded_vals = _syn_item_superseded(item)
@@ -2578,8 +2701,8 @@ def _syn_rank_candidates(catalog: list[dict[str, Any]], row_text: str, period_te
                          limit: int = 3) -> list[dict[str, Any]]:
     import difflib as _difflib
 
-    from .firewall import _l4_close as _close
-    from .firewall import _l4_item_basis as _ibasis
+    from .normalize.canonical import _l4_close as _close
+    from .normalize.canonical import _l4_item_basis as _ibasis
 
     want_row = _syn_canon_row(row_text)
     want_period = _syn_canon_period(period_text) if period_text else ""
@@ -2610,7 +2733,7 @@ def _syn_rank_candidates(catalog: list[dict[str, Any]], row_text: str, period_te
 def _syn_table_check(entry_name: str, binding: Mapping[str, Any], row_text: Any, period_text: Any,
                      catalog: list[dict[str, Any]], path: str) -> dict[str, Any] | None:
     """One catalog binding check; diagnostic dict or None when it binds."""
-    from .firewall import _PER_SHARE_RE, _l4_claim_basis, _l4_claim_value, _l4_close, _l4_item_basis, _l4_num, _l4_scale_ratio, _l4_signed
+    from .normalize.canonical import _PER_SHARE_RE, _l4_claim_basis, _l4_claim_value, _l4_close, _l4_item_basis, _l4_num, _l4_scale_ratio, _l4_signed
 
     claim_num, claim_tol = _l4_claim_value(binding.get("value"))
     fake_claim = {"value": binding.get("value"), "field": entry_name,
@@ -2679,6 +2802,33 @@ def _syn_table_check(entry_name: str, binding: Mapping[str, Any], row_text: Any,
                          hint={"candidates": cands, "closest": _syn_candidate(item, claim_num, claim_tol),
                                "latest_value": latest})
     if eff is not None and _l4_close(eff, latest, claim_tol):
+        # Sibling-scaled guard: the same figure may also be the raw digit
+        # string of a scaled duplicate row (scale-1 parse of the same
+        # statement row); binding the raw digits then silently drops
+        # the scale. Force the scaled row explicitly via hint.
+        for _sib in catalog:
+            if _sib is item or _syn_canon_row(_sib.get("row_key")) != want_row:
+                continue
+            _sib_scale = _l4_num(_sib.get("scale_multiplier")) or 1.0
+            if _sib_scale == 1.0:
+                continue
+            if str(_sib.get("unit_kind") or "").lower() in ("per_share", "percent", "ratio"):
+                continue
+            _sib_latest = _syn_item_latest(_sib)
+            _sib_raw = _l4_num(_sib.get("raw_value"))
+            if _sib_raw is None:
+                _sib_raw = _l4_num(_sib.get("numeric_value"))
+            if _sib_raw is not None and _sib_latest is not None \
+                    and _l4_close(eff, _sib_raw, claim_tol) \
+                    and not _l4_close(eff, _sib_latest, claim_tol):
+                cands = _syn_rank_candidates(catalog, str(row_text or ""), period_text, claim_num, claim_tol, claim_basis)
+                return _syn_diag("SCALE_OR_UNIT_DRIFT", path, "L4",
+                                 f"bound value {eff!r} matches the unscaled digits of scaled "
+                                 f"catalog row {_sib.get('row_key')!r} ({_sib.get('period_key')}, "
+                                 f"scale_multiplier={_sib_scale!r}, latest {_sib_latest!r}); "
+                                 f"bind that scaled row explicitly",
+                                 hint={"candidates": cands, "closest": _syn_candidate(_sib, claim_num, claim_tol),
+                                       "latest_value": _sib_latest})
         return None
     if superseded_vals and eff is not None \
             and any(_l4_close(eff, v, claim_tol) for v in superseded_vals):
@@ -2707,7 +2857,7 @@ def _syn_table_check(entry_name: str, binding: Mapping[str, Any], row_text: Any,
                                "latest_value": latest})
     explicit_scale = _l4_num(binding.get("scale_multiplier"))
     if explicit_scale is None and isinstance(binding.get("scale"), str):
-        from .firewall import _l4_scale_word_mult as _swm
+        from .normalize.canonical import _l4_scale_word_mult as _swm
 
         explicit_scale = _swm(binding.get("scale"))
     if explicit_scale is not None and scale and not _l4_close(explicit_scale, scale) \
@@ -2785,11 +2935,21 @@ def _syn_node_content(compiled: Any, clause_spans: dict[tuple[str, str], list[st
 def _syn_verify_round(candidate: dict[str, Any], ctx: dict[str, Any],
                       entries: list[tuple[str, Any, str]], registry: _SynRegistry,
                       eff_as_of: str | None, eff_filed: Any) -> tuple[
-        list[dict[str, Any]], Any, dict[str, Any], list[Any], Any]:
-    """Run one $0 compiler pass. Returns (diags, compiled, facts, items, trace)."""
-    from .firewall import _l4_claim_value as _l4cv
+        list[dict[str, Any]], Any, dict[str, Any], list[Any], Any, Any, Any]:
+    """Run one $0 compiler pass.
 
+    Returns (diags, compiled, facts, items, trace, tables_reconciliation,
+    derived_specs) — the last two are the solver context the trace
+    evaluated with, surfaced on the envelope for downstream solvers.
+    """
+    from .normalize.canonical import _l4_claim_value as _l4cv
+    from .normalize.canonical import _l4_num as _l4num
+
+    _cand_derived = candidate.get("derived_specs")
+    _derived_norm = list(_cand_derived) \
+        if isinstance(_cand_derived, (list, tuple)) else None
     diags: list[dict[str, Any]] = []
+    _query_span_texts = [str(ctx.get("query") or "")] if ctx.get("query") else []
     named, clauses = _syn_norm_bindings(candidate.get("bindings") or {})
     raw_program = candidate.get("rule_program")
     items_raw = candidate.get("items") or []
@@ -2836,16 +2996,16 @@ def _syn_verify_round(candidate: dict[str, Any], ctx: dict[str, Any],
     if not isinstance(raw_program, dict):
         diags.append(_syn_diag("SCHEMA_ERROR", "rule_program", "compile",
                                "candidate rule_program must be a JSON object"))
-        return diags, None, _skeleton_facts(), items, None
+        return diags, None, _skeleton_facts(), items, None, None, _derived_norm
     compiled: Any = None
     try:
-        from .certify.logic import compile_rule_program as _compile_rp
+        from .program import compile_rule_program as _compile_rp
 
         compiled = _compile_rp(raw_program)
     except Exception as exc:
         diags.append(_syn_diag("SCHEMA_ERROR", "rule_program", "compile", str(exc)[:300],
                                kind=str(getattr(exc, "code", "") or "RULE_UNDERSPECIFIED")))
-        return diags, None, _skeleton_facts(), items, None
+        return diags, None, _skeleton_facts(), items, None, None, _derived_norm
 
     # -- tentative facts for evaluation (grounding re-checks below) ----------
     facts: dict[str, Any] = {}
@@ -3034,9 +3194,12 @@ def _syn_verify_round(candidate: dict[str, Any], ctx: dict[str, Any],
         if leaf["kind"] == "field":
             lname = leaf["name"]
             if lname not in named:
+                _cat0 = [dict(it) for it in (ctx.get("catalog") or []) if isinstance(it, dict)]
                 diags.append(_syn_diag("UNGROUNDED_LEAF", str(leaf["path"]), "L1",
                                        f"field leaf {lname!r} has no binding",
-                                       hint={"field": lname}))
+                                       hint={"field": lname,
+                                             "candidates": _syn_rank_candidates(
+                                                 _cat0, lname, None, None, 0.0, "unknown")}))
             else:
                 current_leaves[lname] = {
                     "value": named[lname].get("value"),
@@ -3044,7 +3207,7 @@ def _syn_verify_round(candidate: dict[str, Any], ctx: dict[str, Any],
                     "kind": "field", "path": str(leaf["path"])}
         elif leaf["kind"] == "const":
             const_leaves_now.append(leaf)
-            if not _syn_const_grounded(leaf.get("value"), grounded_texts):
+            if not _syn_const_grounded(leaf.get("value"), grounded_texts + _query_span_texts):
                 diags.append(_syn_diag(
                     "CONST_CHEATING", str(leaf["path"]), "L4",
                     f"constant {leaf.get('value')!r} has no grounded verbatim",
@@ -3189,8 +3352,8 @@ def _syn_verify_round(candidate: dict[str, Any], ctx: dict[str, Any],
             "page_number": item.get("page_number"),
         })
     try:
-        from .certify.logic import ProgramCycleError as _PCE
-        from .certify.logic import evaluate_program as _eval_prog
+        from .program import ProgramCycleError as _PCE
+        from .program import evaluate_program as _eval_prog
 
         _derived_specs = candidate.get("derived_specs")
         trace = _eval_prog(
@@ -3220,8 +3383,181 @@ def _syn_verify_round(candidate: dict[str, Any], ctx: dict[str, Any],
             if not isinstance(entry, dict):
                 continue
             ecode = str(entry.get("code") or "TRACE_ERROR")
+            # A compiled RuleProgram is reusable over future items; no items
+            # supplied at synthesis time is valid for cap-binding / stacking.
+            if ecode == "MISSING_ITEMS" and not items:
+                continue
             node_id = str(entry.get("node_id") or "")
             diags.append(_syn_diag(ecode, node_id, "L4", str(entry.get("reason") or "")[:300]))
+
+    # -- 5b. vacuity gate (structural only) -------------------------------------
+    # Counts over the compiled AST, resolved facts, and the table catalog:
+    # len(facts), len(baskets), len(exceptions), reachable refs, leaf kinds.
+    # A shell that compiles to a trace but binds nothing, references no
+    # basket, or bounds nothing numerically is dead structure, not a program.
+    def _flat_exceptions(nodes: Any) -> list[Any]:
+        out: list[Any] = []
+        for exc in nodes or ():
+            out.append(exc)
+            out.extend(_flat_exceptions(getattr(exc, "exceptions", ()) or ()))
+        return out
+
+    _all_exceptions = _flat_exceptions(getattr(compiled, "exceptions", ()) or ())
+    _declared_baskets = [str(b.basket_id) for b in getattr(compiled, "baskets", ()) or ()]
+    _referenced_baskets = {str(e.basket_id) for e in _all_exceptions
+                           if getattr(e, "basket_id", None)}
+    _reachable_allow = any(str(getattr(e, "effect", "") or "") == "ALLOW"
+                           for e in _all_exceptions)
+    _date_re = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+    def _rec_is_bound(rec: Any) -> bool:
+        if not isinstance(rec, dict):
+            return False
+        if rec.get("row_key") is not None or rec.get("period_key") is not None:
+            return True
+        val = rec.get("value")
+        if isinstance(val, bool):
+            return False
+        if isinstance(val, (int, float)):
+            return True
+        if _l4cv(val)[0] is not None:
+            return True
+        return bool(_date_re.fullmatch(str(val or "").strip()))
+
+    def _leaf_is_active(leaf: Mapping[str, Any]) -> bool:
+        kind = leaf.get("kind")
+        if kind == "field":
+            name = str(leaf.get("name") or "")
+            if not (binding_clean_spans.get(name) or []):
+                return False
+            return _rec_is_bound(facts.get(name))
+        if kind == "table":
+            want_row = _syn_canon_row(leaf.get("row"))
+            for rec in facts.values():
+                if isinstance(rec, dict) and rec.get("grounded") \
+                        and _syn_canon_row(rec.get("row_key")) == want_row \
+                        and _rec_is_bound(rec):
+                    return True
+            return False
+        if kind == "const":
+            return _l4cv(leaf.get("value"))[0] is not None \
+                and _syn_const_grounded(leaf.get("value"), grounded_texts + _query_span_texts)
+        return False
+
+    # Active bound = a basket cap or a condition leaf only. A threshold
+    # tree alone (answer arithmetic over leaves) bounds nothing the
+    # evaluator can execute, so it never counts here.
+    _capcond_leaves: list[dict[str, Any]] = []
+    for _bk in getattr(compiled, "baskets", ()) or ():
+        for _cap in (_bk.per_item_cap, _bk.aggregate_cap):
+            if isinstance(_cap, dict):
+                _syn_walk_expr(_cap, f"baskets.{_bk.basket_id}", _capcond_leaves)
+    for _cd in getattr(compiled, "conditions", ()) or ():
+        if isinstance(_cd.expr, dict):
+            _syn_walk_expr(_cd.expr, f"conditions.{_cd.condition_id}.expr", _capcond_leaves)
+    _active_numeric = any(_leaf_is_active(leaf) for leaf in _capcond_leaves)
+    _solver_shaped = bool(leaves) or bool(_declared_baskets) \
+        or bool(getattr(compiled, "conditions", ()) or ()) or bool(_all_exceptions)
+    _query_text = str(ctx.get("query") or "")
+    _query_solver = any(ch.isdigit() for ch in _query_text) \
+        or "%" in _query_text or "$" in _query_text
+    _bound_count = sum(1 for rec in facts.values() if _rec_is_bound(rec))
+    _first_field_leaf = next((str(l.get("name")) for l in leaves
+                              if l.get("kind") == "field" and l.get("name")), "")
+    _empty_cands = _syn_rank_candidates(
+        catalog, _first_field_leaf or _query_text, None, None, 0.0, "unknown", limit=2) \
+        if catalog else []
+    if not facts:
+        diags.append(_syn_diag(
+            "EMPTY_PROGRAM", "bindings", "compile",
+            "candidate binds no facts (facts is empty); bind a grounded "
+            "numeric, date, or table fact for every leaf",
+            hint={"bound_fact_count": 0, "fact_names": [], "candidates": _empty_cands}))
+    elif _bound_count == 0 and (_solver_shaped or _query_solver):
+        diags.append(_syn_diag(
+            "EMPTY_PROGRAM", "bindings", "compile",
+            "candidate binds zero numeric, date, or table facts; string-only "
+            "values cannot execute a solver program",
+            hint={"bound_fact_count": 0, "fact_names": sorted(facts),
+                  "candidates": _empty_cands}))
+    if _declared_baskets and not (set(_declared_baskets) & _referenced_baskets):
+        for _bid in _declared_baskets:
+            diags.append(_syn_diag(
+                "ORPHAN_BASKET", f"baskets.{_bid}", "compile",
+                f"declared basket {_bid!r} is referenced by no exception; "
+                f"every declared basket must be reachable from an exception",
+                hint={"basket_id": _bid,
+                      "referenced_basket_ids": sorted(_referenced_baskets)}))
+    _base_rule = str(getattr(compiled, "base_rule", "") or "")
+    _empty_shell = not _all_exceptions and not _declared_baskets
+    if (_base_rule == "DENY" or _solver_shaped or _query_solver or _empty_shell) \
+            and not _reachable_allow and not _active_numeric:
+        diags.append(_syn_diag(
+            "NON_EXECUTABLE_SOLVER_PROGRAM", "program", "compile",
+            "program has no reachable ALLOW exception and no active numeric "
+            "bound in any basket cap, condition, or threshold tree; "
+            "an empty exception/basket shell cannot be solved",
+            hint={"base_rule": _base_rule,
+                  "exception_count": len(_all_exceptions),
+                  "basket_count": len(_declared_baskets),
+                  "bound_fact_count": _bound_count}))
+    if catalog and named:
+        for _bname, _binding in named.items():
+            if _binding.get("row_key") is not None \
+                    or _binding.get("period_key") is not None:
+                continue
+            if not binding_grounded.get(_bname):
+                continue
+            _spans = binding_clean_spans.get(_bname) or []
+            if not _spans:
+                continue
+            _claim_num, _claim_tol = _l4cv(_binding.get("value"))
+            if _claim_num is None or _date_re.fullmatch(str(_binding.get("value") or "").strip()):
+                continue
+            _span_text = _syn_norm_ws(" ".join(_spans)).lower()
+            _hits: list[dict[str, Any]] = []
+            for _item in catalog:
+                _scale = _l4num(_item.get("scale_multiplier"))
+                if _scale is None or _scale == 1.0:
+                    continue
+                if str(_item.get("unit_kind") or "").lower() in ("per_share", "percent", "ratio"):
+                    continue
+                _latest = _syn_item_latest(_item)
+                if _latest is None or _syn_close(_claim_num, _latest) \
+                        or abs(_claim_num - _latest) <= _claim_tol:
+                    continue
+                _raw = _l4num(_item.get("raw_value"))
+                if _raw is None:
+                    _raw = _l4num(_item.get("numeric_value"))
+                if _raw is None or not (_syn_close(_claim_num, _raw)
+                                        or abs(_claim_num - _raw) <= _claim_tol):
+                    continue
+                _labels = {_syn_norm_ws(_item.get("row_key") or "").lower(),
+                           _syn_canon_row(_item.get("row_key")),
+                           _syn_norm_ws(_item.get("row_label") or "").lower()}
+                _cat_verb = _syn_norm_ws(_item.get("verbatim") or "").lower()
+                # Bare-number quotes carry no label: the binding name itself
+                # naming the row (token overlap, plural-tolerant) also binds.
+                _name_toks = set(re.findall(r"[a-z0-9]+", str(_bname or "").lower()))
+                _row_toks = set(re.findall(r"[a-z0-9]+", str(_item.get("row_key") or "").lower()))
+                _name_hit = any(t == u or t + "s" == u or u + "s" == t
+                                for t in _name_toks for u in _row_toks)
+                if any(lbl and lbl in _span_text for lbl in _labels) \
+                        or (_cat_verb and _cat_verb in _span_text) or _name_hit:
+                    _hits.append(_item)
+            if _hits:
+                _hits.sort(key=lambda it: str(it.get("period_key") or ""), reverse=True)
+                _hit = _hits[0]
+                diags.append(_syn_diag(
+                    "UNSCALED_TABLE_PROSE_BIND", f"bindings.{_bname}", "L4",
+                    f"prose-bound value {_binding.get('value')!r} is the unscaled "
+                    f"catalog figure; bind through catalog row "
+                    f"{_hit.get('row_key')!r} ({_hit.get('period_key')}) at its "
+                    f"scaled latest value instead",
+                    hint={"row_key": _hit.get("row_key"),
+                          "period_key": _hit.get("period_key"),
+                          "latest_value": _syn_item_latest(_hit),
+                          "scale_multiplier": _hit.get("scale_multiplier")}))
 
     # -- 6. completeness: must-include overrides + anti-cheat registry ----------
     grounded_norm = [_syn_norm_ws(t).lower() for t, _doc in grounded_spans]
@@ -3238,8 +3574,8 @@ def _syn_verify_round(candidate: dict[str, Any], ctx: dict[str, Any],
                 if len(span_norm) >= 40 and span_norm in verb_norm:
                     return True
         try:
-            from .firewall import _section_cores as _cores
-            from .firewall import _sec_match as _smatch
+            from .normalize.canonical import _section_cores as _cores
+            from .normalize.canonical import _sec_match as _smatch
         except Exception:
             return False
         target = str(ov.get("target_section_id") or "")
@@ -3345,7 +3681,8 @@ def _syn_verify_round(candidate: dict[str, Any], ctx: dict[str, Any],
             continue
         seen_keys.add(key)
         deduped.append(diag)
-    return deduped, compiled, facts, items, trace
+    _tables_rec = {"items": public_items} if public_items else None
+    return deduped, compiled, facts, items, trace, _tables_rec, _derived_norm
 
 
 def compile_from_docs(
@@ -3359,6 +3696,7 @@ def compile_from_docs(
     max_rounds: int = DEFAULT_MAX_ROUNDS,
     max_cost_usd: float | None = DEFAULT_MAX_COST_USD,
     model: str | None = None,
+    escalate_model: str | None = None,
 ) -> SynthesizedProgram:
     """Synthesize + repair a RuleProgram from raw documents at $0 verification.
 
@@ -3380,7 +3718,14 @@ def compile_from_docs(
 
     At most ``max_rounds`` proposer calls run (default 4). Spend is
     checked before every call against ``max_cost_usd`` (default 1.0;
-    None disables the cap). The loop aborts fail-closed
+    None disables the cap). Tiered escalation is opt-in: when
+    ``escalate_model`` is set, rounds 1-2 run on ``model`` (the cheap
+    tier) and rounds 3-4 run on ``escalate_model`` (with a bounded
+    8000-char dossier excerpt appended to the repair prompt) provided
+    the tracked spend is still below ``max_cost_usd``; with
+    ``escalate_model=None``
+    (default) every round uses ``model``, so mock-proposer callers see
+    no behavior change. The loop aborts fail-closed
     (``COMPILE_FAILED``) on a repeated diagnostic fingerprint
     ``frozenset((code, path))``, on a two-round plateau with no error
     decrease versus best-so-far, or on cost exhaustion. Repair
@@ -3397,7 +3742,9 @@ def compile_from_docs(
     except Exception:
         cost_cap = DEFAULT_MAX_COST_USD
     question = str(query or "")
-    meta: dict[str, Any] = {"abort_reason": None}
+    meta: dict[str, Any] = {"abort_reason": None,
+                            "escalate_model": escalate_model,
+                            "round_models": []}
     try:
         entries = _syn_entries(docs)
     except Exception as exc:
@@ -3423,6 +3770,8 @@ def compile_from_docs(
     last_items: list[Any] = []
     last_compiled: Any = None
     last_trace: Any = None
+    last_tables: Any = None
+    last_derived: Any = None
     best_count: int | None = None
     stall = 0
     abort_reason: str | None = None
@@ -3433,11 +3782,35 @@ def compile_from_docs(
                                       f"cost_usd {cost_total} reached cap {cost_cap} before round {round_no}")])
             abort_reason = "cost_cap"
             break
-        if round_no == 1 or last_candidate is None:
+        round_model = model
+        _escalating_fresh = False
+        if escalate_model and round_no >= 3 \
+                and (cost_cap is None or cost_total < cost_cap):
+            round_model = escalate_model
+            if round_no == 3 and escalate_model != model:
+                # Fresh-start on model tier escalation: clear cheap-tier
+                # nodes/leaves (keep must_include active overrides) and give
+                # the stronger tier the full dossier instead of patching a
+                # broken cheap-tier draft.
+                registry.nodes.clear()
+                registry.leaves.clear()
+                prev_fp = None
+                stall = 0
+                best_count = None
+                _escalating_fresh = True
+        if round_no == 1 or last_candidate is None or _escalating_fresh:
+            _prior_note = ""
+            if _escalating_fresh and prev_diags:
+                _codes_brief = sorted({str(d.get("code") or "") for d in prev_diags if d.get("code")})
+                _prior_note = (
+                    f"Prior cheap-tier attempt failed with diagnostics: {_codes_brief}. "
+                    "Build a clean, grounded candidate from scratch.\n\n"
+                )
             user = (
                 f"Question: {question}\n\n"
                 f"As of: {eff_as_of or '-'}\n\n"
-                f"DOSSIER:\n{ctx.get('text') or ''}\n\n"
+                + _prior_note
+                + f"DOSSIER:\n{ctx.get('text') or ''}\n\n"
                 "Return the bare candidate JSON object now."
             )
         else:
@@ -3476,8 +3849,10 @@ def compile_from_docs(
             "as_of": eff_as_of,
             "filed_as_of": filed_as_of if isinstance(filed_as_of, str) else None,
         }
+        meta["round_models"].append(round_model)
+        prompt["model"] = round_model
         raw_out, delta, call_error = _syn_call_proposer(
-            proposer_fn, _SYN_SYSTEM, user, _SYN_HINT, prompt, model)
+            proposer_fn, _SYN_SYSTEM, user, _SYN_HINT, prompt, round_model)
         candidate, cost_add, parse_error = _syn_parse_candidate(raw_out, delta)
         cost_total = round(cost_total + float(cost_add or 0.0), 6)
         rounds_done += 1
@@ -3486,6 +3861,10 @@ def compile_from_docs(
             diags = [_syn_diag("PROPOSER_ERROR", "proposer", "compile", reason)]
             history.append(diags)
             prev_diags = diags
+            if escalate_model and round_no in (2, 3) and rounds_cap >= 3 \
+                    and (cost_cap is None or cost_total < cost_cap) \
+                    and (round_no == 2 or round_model == escalate_model):
+                prev_fp, stall = None, 0  # escalated tier gets a fresh guard window
             fp = _syn_fingerprint(diags)
             if fp == prev_fp:
                 abort_reason = "fingerprint_repeat"
@@ -3502,12 +3881,15 @@ def compile_from_docs(
                     break
             last_candidate = None
             continue
-        diags, compiled, facts, items, trace = _syn_verify_round(
-            candidate, ctx, entries, registry, eff_as_of, filed_as_of)
+        diags, compiled, facts, items, trace, tables_rec, derived_norm = \
+            _syn_verify_round(candidate, ctx, entries, registry,
+                              eff_as_of, filed_as_of)
         history.append(diags)
         last_candidate = candidate
         last_facts = facts
         last_items = items
+        last_tables = tables_rec
+        last_derived = derived_norm
         if compiled is not None:
             last_compiled = compiled
         last_trace = trace
@@ -3516,8 +3898,12 @@ def compile_from_docs(
             return SynthesizedProgram(
                 program=compiled, facts=facts, items=items, trace=trace,
                 rounds=rounds_done, diagnostics_history=history,
-                cost_usd=cost_total, status="COMPILED", meta=meta)
+                cost_usd=cost_total, status="COMPILED", meta=meta,
+                tables_reconciliation=tables_rec, derived_specs=derived_norm)
         prev_diags = diags
+        if escalate_model and round_no == 2 and rounds_cap >= 3 \
+                and (cost_cap is None or cost_total < cost_cap):
+            prev_fp, stall = None, 0  # escalated tier gets a fresh guard window
         fp = _syn_fingerprint(diags)
         if fp == prev_fp:
             abort_reason = "fingerprint_repeat"
@@ -3538,7 +3924,8 @@ def compile_from_docs(
     return SynthesizedProgram(
         program=None, facts=last_facts, items=last_items, trace=None,
         rounds=rounds_done, diagnostics_history=history,
-        cost_usd=cost_total, status="COMPILE_FAILED", meta=meta)
+        cost_usd=cost_total, status="COMPILE_FAILED", meta=meta,
+        tables_reconciliation=last_tables, derived_specs=last_derived)
 
 
 __all__ = [

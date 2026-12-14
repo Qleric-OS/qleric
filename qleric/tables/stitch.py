@@ -78,21 +78,33 @@ def _flatten_header_cols(header_rows: list[list[str]]) -> list[str]:
         out.append(" ".join(parts))
     return out
 
+_NORM_HDR_RE = re.compile(r"[^a-z0-9]+")
+
 def _norm_hdr(s: str | None) -> str:
     txt = _STRIP_CONT_HDR_RE.sub("", (s or "").strip())
-    return re.sub(r"[^a-z0-9]+", " ", txt.lower()).strip()
+    return _NORM_HDR_RE.sub(" ", txt.lower()).strip()
 
 def _cell_rect_bbox(tbl: Table) -> tuple[float, float, float, float] | None:
-    rects = [c for row in (tbl.cells or ()) for c in row if len(c) == 4]
+    x0 = y0 = 1e18
+    x1 = y1 = -1e18
+    found = False
+    for row in (tbl.cells or ()):
+        for c in row:
+            if len(c) == 4:
+                found = True
+                if c[0] < x0: x0 = c[0]
+                if c[1] < y0: y0 = c[1]
+                if c[2] > x1: x1 = c[2]
+                if c[3] > y1: y1 = c[3]
     if tbl.header_cells:
-        rects.extend(c for c in tbl.header_cells if len(c) == 4)
-    if not rects: return None
-    return (
-        min(r[0] for r in rects),
-        min(r[1] for r in rects),
-        max(r[2] for r in rects),
-        max(r[3] for r in rects),
-    )
+        for c in tbl.header_cells:
+            if len(c) == 4:
+                found = True
+                if c[0] < x0: x0 = c[0]
+                if c[1] < y0: y0 = c[1]
+                if c[2] > x1: x1 = c[2]
+                if c[3] > y1: y1 = c[3]
+    return (x0, y0, x1, y1) if found else None
 
 def _column_x_bounds(
     header_cells: list[list[list[float]]],
@@ -154,7 +166,7 @@ def _split_header_and_body(
             else: break
     return header_rows, raw_rows[kept:], kept
 
-def _to_part(src_idx: int, tbl: Table) -> _TablePart:
+def _to_part(src_idx: int, tbl: Table, *, need_col_xs: bool = False) -> _TablePart:
     raw_headers = [str(c or "") for c in (tbl.headers or ())]
     raw_rows = [[str(c or "") for c in r] for r in (tbl.rows or ())]
     raw_cells = [list(r) for r in (tbl.cells or ())]
@@ -167,12 +179,15 @@ def _to_part(src_idx: int, tbl: Table) -> _TablePart:
         header_cells.append(raw_cells[i] if i < len(raw_cells) else [])
     body_cells = raw_cells[n_fused:] if raw_headers else raw_cells
 
-    ncol = max(
-        [len(raw_headers)] + [len(r) for r in raw_rows],
-        default=0,
-    )
     bbox = _cell_rect_bbox(tbl)
-    col_xs = _column_x_bounds(header_cells, body_cells, ncol)
+    if need_col_xs:
+        ncol = max(
+            [len(raw_headers)] + [len(r) for r in raw_rows],
+            default=0,
+        )
+        col_xs = _column_x_bounds(header_cells, body_cells, ncol)
+    else:
+        col_xs = []
     return _TablePart(
         src_idx=src_idx,
         raw_table=tbl,
@@ -197,6 +212,12 @@ def _columns_compatible(prev: _TablePart, nxt: _TablePart) -> bool:
 
     if prev.bbox is not None and nxt.bbox is not None:
         horiz_iou = _x_interval_iou((prev.bbox[0], prev.bbox[2]), (nxt.bbox[0], nxt.bbox[2]))
+        if horiz_iou >= 0.70:
+            return True
+        if not prev.col_xs:
+            prev.col_xs = _column_x_bounds(prev.header_cells, prev.body_cells, ncol_a)
+        if not nxt.col_xs:
+            nxt.col_xs = _column_x_bounds(nxt.header_cells, nxt.body_cells, ncol_b)
         deltas: list[float] = []
         for ca, cb in zip(prev.col_xs, nxt.col_xs):
             if ca is not None and cb is not None:
@@ -206,8 +227,9 @@ def _columns_compatible(prev: _TablePart, nxt: _TablePart) -> bool:
         if deltas:
             med_delta = median(deltas)
             max_delta = max(deltas)
-            if horiz_iou < 0.70 and not (med_delta <= 6.0 and max_delta <= 12.0): return False
-        elif horiz_iou < 0.70: return False
+            if not (med_delta <= 6.0 and max_delta <= 12.0): return False
+        else:
+            return False
     return True
 
 def _headers_match(hdr_rows_a: Sequence[Sequence[str]], hdr_rows_b: Sequence[Sequence[str]]) -> int:
@@ -323,7 +345,7 @@ def _has_barrier(
     page_nxt: Page | None,
     prev_boxes: Sequence[tuple[float, float, float, float]],
     nxt_boxes: Sequence[tuple[float, float, float, float]],
-    heading_nodes_by_page: dict[int, list[SectionNode]],
+    heading_nodes_by_page: Any,
     body_fs: float,
 ) -> tuple[bool, str | None]:
     """Return (blocked, continued_caption) across a page boundary between two tables."""
@@ -332,17 +354,9 @@ def _has_barrier(
         page_prev, page_nxt, prev_part, nxt_part, prev_boxes, nxt_boxes, skip
     )
 
-    # 1. Explicit SectionNode headings falling in the gap below prev or above nxt
-    if prev_part.bbox is not None:
-        for hn in heading_nodes_by_page.get(prev_part.page_number, ()):
-            if hn.bbox and hn.bbox[1] >= prev_part.bbox[3] - 1.0 and not _CONT_RE.search(hn.title): return True, cont_cap
-    if nxt_part.bbox is not None:
-        for hn in heading_nodes_by_page.get(nxt_part.page_number, ()):
-            if " ".join(hn.title.split()) in top_repeat: continue
-            if hn.bbox and hn.bbox[3] <= nxt_part.bbox[1] + 1.0 and not _CONT_RE.search(hn.title): return True, cont_cap
-
     # 2. Unclassified prominent heading / new-table caption lines or >= 2 full prose sentences
-    prose_texts: list[str] = []
+    # Check cheap gap-block barriers BEFORE invoking build_tree(doc) lazily.
+    prose_texts: list[tuple[int, str]] = []
     for pg_no, blk in gap:
         txt = " ".join(blk.text.split())
         if _NEW_TABLE_CAPTION_RE.match(txt) and not _CONT_RE.search(txt): return True, cont_cap
@@ -367,7 +381,6 @@ def _has_barrier(
                     if len(s.split()) >= 8 and s.endswith((".", "!", "?")):
                         # Only count when plain-text gap has multiple full sentences not part of cells
                         pass
-        return False, cont_cap
 
     # Group gap lines by page to count prose sentences cleanly
     sentence_count = 0
@@ -377,12 +390,23 @@ def _has_barrier(
         joined = " ".join(pg_lines)
         for seg in _SENTENCE_END_RE.split(joined):
             seg_s = seg.strip()
-            if len(seg_s) >= 35 and len(seg_s.split()) >= 6 and re.search(r"[.!?]$", seg_s):
+            if len(seg_s) >= 35 and seg_s[-1] in ".!?" and len(seg_s.split()) >= 6:
                 sentence_count += 1
         # If no punctuation split caught multi-block trailing period sentences
         if sentence_count == 0 and sum(1 for ln in pg_lines if len(ln.split()) >= 6 and ln.endswith((".", "!", "?"))) >= 2:
             sentence_count += 2
     if sentence_count >= 2: return True, cont_cap
+
+    # 1. Explicit SectionNode headings falling in the gap below prev or above nxt
+    # (lazy: only computed when gap blocks survived the cheap checks above)
+    hmap = heading_nodes_by_page() if callable(heading_nodes_by_page) else heading_nodes_by_page
+    if prev_part.bbox is not None:
+        for hn in hmap.get(prev_part.page_number, ()):
+            if hn.bbox and hn.bbox[1] >= prev_part.bbox[3] - 1.0 and not _CONT_RE.search(hn.title): return True, cont_cap
+    if nxt_part.bbox is not None:
+        for hn in hmap.get(nxt_part.page_number, ()):
+            if " ".join(hn.title.split()) in top_repeat: continue
+            if hn.bbox and hn.bbox[3] <= nxt_part.bbox[1] + 1.0 and not _CONT_RE.search(hn.title): return True, cont_cap
 
     return False, cont_cap
 
@@ -576,19 +600,64 @@ def stitch_tables(
         for i in range(len(active_page_nums) - 1)
     }
 
-    fs_vals = [
-        b.font_size
-        for p in doc.pages
-        for b in p.blocks
-        if len(b.text) >= 25 and b.font_size > 0
-    ]
-    body_fs = sorted(fs_vals)[len(fs_vals) // 2] if fs_vals else 10.0
+    body_fs: float | None = None
+    heading_nodes_by_page: dict[int, list[SectionNode]] | None = None
 
-    tree = section_tree if section_tree is not None else build_tree(doc)
-    heading_nodes_by_page: dict[int, list[SectionNode]] = {}
-    for n in iter_nodes(tree):
-        if n.level == 0: continue
-        heading_nodes_by_page.setdefault(n.page_start, []).append(n)
+    def _get_body_fs() -> float:
+        nonlocal body_fs
+        if body_fs is None:
+            fs_vals = [
+                b.font_size
+                for p in doc.pages
+                for b in p.blocks
+                if len(b.text) >= 25 and b.font_size > 0
+            ]
+            body_fs = sorted(fs_vals)[len(fs_vals) // 2] if fs_vals else 10.0
+        return body_fs
+
+    def _get_headings() -> dict[int, list[SectionNode]]:
+        nonlocal heading_nodes_by_page
+        if heading_nodes_by_page is None:
+            if section_tree is not None:
+                tree = section_tree
+            elif len(doc.pages) > 12:
+                # Only pages participating in consecutive column-compatible
+                # boundaries can ever be queried by _has_barrier; building the
+                # section tree over that slice avoids classifying headings on
+                # 100+ untouched pages of a long document.
+                bp_nums: set[int] = set()
+                for _p in parts:
+                    _plist = parts_by_page.get(_p.page_number, ())
+                    if not _plist or _plist[-1].src_idx != _p.src_idx:
+                        continue
+                    _npg = next_active_page.get(_p.page_number)
+                    if _npg is None or _npg != _p.page_number + 1:
+                        continue
+                    _nlist = parts_by_page.get(_npg, ())
+                    if _nlist and _columns_compatible(_p, _nlist[0]):
+                        bp_nums.add(_p.page_number)
+                        bp_nums.add(_npg)
+                if bp_nums:
+                    sub_doc = Document(
+                        pages=[p for p in doc.pages if p.number in bp_nums],
+                        tables=[t for t in doc.tables if t.page_number in bp_nums],
+                        meta=doc.meta,
+                        format=doc.format,
+                    )
+                    sub_doc.__dict__["_boilerplate_cache"] = doc.boilerplate_lines
+                    tree = build_tree(sub_doc)
+                else:
+                    heading_nodes_by_page = {}
+                    return heading_nodes_by_page
+            else:
+                tree = build_tree(doc)
+            hmap: dict[int, list[SectionNode]] = {}
+            for n in iter_nodes(tree):
+                if n.level == 0:
+                    continue
+                hmap.setdefault(n.page_start, []).append(n)
+            heading_nodes_by_page = hmap
+        return heading_nodes_by_page
 
     parts = [_to_part(i, t) for i, t in enumerate(doc.tables)]
     parts.sort(key=lambda pt: (pt.page_number, pt.bbox[1] if pt.bbox else 0.0, pt.src_idx))
@@ -629,7 +698,9 @@ def stitch_tables(
             if not nxt_list: break
             nxt_cand = nxt_list[0]
             if nxt_cand.src_idx in consumed_src: break
+            if not _columns_compatible(cur_last, nxt_cand): break
 
+            eff_body_fs = _get_body_fs()
             ok, add_rows, add_cells, cap = _attempt_stitch(
                 doc,
                 acc_rows,
@@ -640,8 +711,8 @@ def stitch_tables(
                 nxt_cand,
                 pages_by_num,
                 boxes_by_page,
-                heading_nodes_by_page,
-                body_fs,
+                _get_headings,
+                eff_body_fs,
             )
             if not ok: break
 

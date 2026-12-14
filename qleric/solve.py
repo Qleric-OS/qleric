@@ -1,7 +1,7 @@
 """Counterfactual simulation, sensitivity sweeps & temporal cliffs.
 
 Leg 42.1. Pure-Python, deterministic, $0 wrappers over
-:func:`qleric.certify.logic.evaluate_program`:
+:func:`qleric.program.evaluate_program`:
 
 * :func:`simulate_program` -- evaluate a RuleProgram against facts with
   absolute ``overrides`` and ``deltas`` applied first. Bare numeric
@@ -60,6 +60,7 @@ import datetime as _dt
 import itertools
 import json
 import math
+import re
 import time
 from typing import Any, Mapping, Sequence
 
@@ -71,11 +72,13 @@ from .algebra import (
     evaluate,
     evaluate_derived_fields as _tip_evaluate_derived,
 )
-from .certify.logic import (
+from .program import (
     ProgramCycleError,
     RuleProgram,
+    _doc_map,
     compile_rule_program,
     evaluate_program,
+    validate_program_trace,
 )
 
 SOLVE_VERSION = "1.0"
@@ -92,6 +95,9 @@ __all__ = [
     "find_temporal_cliffs",
     "solve_max_capacity",
     "find_stacking_paths",
+    "GUARD_VERSION",
+    "UNRESOLVED_CLAUSE_DIFF",
+    "guard_program_diff",
 ]
 
 _NUMERIC_KINDS = frozenset({"money", "number", "pct", "dur"})
@@ -108,6 +114,13 @@ class SolveError(ValueError):
 
 def _fail(message: str) -> SolveError:
     return SolveError(message)
+
+
+def _prog_threshold_ast(prog: Any) -> Any:
+    pred = getattr(prog, "predicate", None)
+    if isinstance(pred, Mapping):
+        return pred.get("threshold_ast")
+    return getattr(pred, "threshold_ast", None)
 
 
 def _jsonable(v: Any) -> Any:
@@ -1126,7 +1139,6 @@ def simulate_program(
                 "items": {},
             },
             "trace": None,
-            "trace_sha256": None,
             "cost_usd": 0.0,
         }
 
@@ -1165,7 +1177,6 @@ def simulate_program(
                 "items": items_applied,
             },
             "trace": None,
-            "trace_sha256": None,
             "cost_usd": 0.0,
         }
     payload = trace.payload
@@ -1191,7 +1202,6 @@ def simulate_program(
             "items": items_applied,
         },
         "trace": trace.to_dict(),
-        "trace_sha256": trace.trace_sha256,
         "cost_usd": 0.0,
     }
     if compare_baseline:
@@ -1206,7 +1216,6 @@ def simulate_program(
             "min_headroom_groups": bs["min_headroom_groups"],
             "headrooms": bs["headrooms"],
             "first_trip": _first_trip(bp),
-            "trace_sha256": base_trace.trace_sha256,
         }
         result["delta_vs_baseline"] = {
             "verdict_changed": bp.get("verdict") != payload.get("verdict"),
@@ -1363,7 +1372,7 @@ def sensitivity_sweep(
     enforced before any evaluation. Fast path: base facts probed and
     canonicalized once, shallow per-point perturbations, compiled
     RuleProgram expr cache, and evaluate_program ``summary_only``
-    (identical verdict/outcome/baskets, no replay snapshot) unless
+    (identical verdict/outcome/baskets, no inputs snapshot) unless
     ``include_traces``. The result reports measured ``wall_ms``
     (perf_counter around the point loop) and ``eval_count``.
     """
@@ -1415,7 +1424,6 @@ def sensitivity_sweep(
             "headrooms": {}, "min_headroom": None, "min_headroom_groups": {},
             "perturbation_errors": pert,
             "first_trip": {"kind": "error", "id": code, "code": code, "reason": reason},
-            "trace_sha256": None,
         }
 
     t0 = time.perf_counter()
@@ -1482,8 +1490,6 @@ def sensitivity_sweep(
                     "min_headroom_groups": summary["min_headroom_groups"],
                     "perturbation_errors": [],
                     "first_trip": _first_trip(payload),
-                    # lazy hash: no SHA ceremony unless traces requested
-                    "trace_sha256": trace.trace_sha256 if include_traces else None,
                 }
                 if include_traces:
                     point["trace"] = trace.to_dict()
@@ -1690,7 +1696,6 @@ def _regime_point(date_iso: str, sim: Mapping[str, Any]) -> dict[str, Any]:
         "min_headroom_groups": sim.get("min_headroom_groups"),
         "first_trip": sim.get("first_trip"),
         "temporal": [temporal_seen[k] for k in sorted(temporal_seen)],
-        "trace_sha256": sim.get("trace_sha256"),
     }
 
 
@@ -1705,7 +1710,6 @@ def _error_regime_point(date_iso: str, exc: BaseException) -> dict[str, Any]:
         "min_headroom_groups": {}, "temporal": [],
         "error": str(exc),
         "first_trip": {"kind": "error", "id": code, "code": code, "reason": str(exc)},
-        "trace_sha256": None,
     }
 
 
@@ -1862,6 +1866,7 @@ __all__ += [
     "solve_tipping_point",
     "solve_tipping_points",
     "find_tipping_points",
+    "solve_drawn_tipping_point",
 ]
 
 _TIP_NUMERIC_KINDS = frozenset({"money", "number", "pct", "dur"})
@@ -1949,6 +1954,66 @@ def _tip_cap_amounts(payload: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _tip_item_cap_candidates(prog: RuleProgram, baseline_payload: Mapping[str, Any],
+                             eff_items: Any, matched_idx: Sequence[int],
+                             target: str) -> list[tuple[float, str]]:
+    """Exact cap-vs-drawn roots when the varying target is an item.
+
+    For the matched drawn item: aggregate crossing =
+    ``agg_cap - (agg_total - drawn)`` per routed basket (including
+    sublimit ancestors); per-item crossing = ``per_cap`` for direct
+    routing. Extra candidates are harmless: only roots whose left and
+    right regimes actually differ become cliffs.
+    """
+    out: list[tuple[float, str]] = []
+    if not eff_items or not matched_idx:
+        return out
+    first = eff_items[matched_idx[0]]
+    if not isinstance(first, Mapping):
+        return out
+    raw = first.get(target)
+    if raw is None:
+        return out
+    typed = _typed_of_record(_wrap_record(raw)) if isinstance(raw, Mapping) \
+        and "value" in raw else _typed_of_scalar(raw)
+    if not _tip_is_num(typed.get("value")):
+        return out
+    drawn_amt = float(typed["value"])
+    ibid = str(first["basket_id"]) if first.get("basket_id") is not None else None
+    ancestors: list[str] = []
+    if ibid is not None:
+        seen = {ibid}
+        cur_b = prog.basket_by_id(ibid)
+        cur = getattr(cur_b, "sublimit_of", None) if cur_b else None
+        while cur is not None and str(cur) not in seen:
+            seen.add(str(cur))
+            ancestors.append(str(cur))
+            anc_b = prog.basket_by_id(str(cur))
+            cur = getattr(anc_b, "sublimit_of", None) if anc_b else None
+    routed_bids = ([ibid] + ancestors) if ibid is not None else \
+        [b.basket_id for b in prog.baskets]
+    entries = {str(b.get("basket_id")): b for b in (baseline_payload.get("baskets") or [])
+               if isinstance(b, Mapping)}
+    for rbid in routed_bids:
+        if rbid is None:
+            continue
+        ent = entries.get(str(rbid)) or {}
+        agg = ent.get("aggregate") if isinstance(ent.get("aggregate"), Mapping) else None
+        if agg is not None:
+            acap = agg.get("cap") if isinstance(agg.get("cap"), Mapping) else {}
+            if _tip_is_num(acap.get("value")) and _tip_is_num(agg.get("total")):
+                root = float(acap["value"]) - (float(agg["total"]) - drawn_amt)
+                out.append((float(root), f"basket:{rbid}.aggregate_cap_vs_drawn_item"))
+        if ibid is None or str(rbid) == ibid:
+            per = ent.get("per_item") if isinstance(ent.get("per_item"), Mapping) else None
+            if per is not None:
+                pcap = per.get("cap") if isinstance(per.get("cap"), Mapping) else {}
+                if _tip_is_num(pcap.get("value")):
+                    out.append((float(pcap["value"]),
+                                f"basket:{rbid}.per_item_cap_vs_drawn_item"))
+    return [(v, s) for v, s in out if math.isfinite(v)]
+
+
 def _tip_is_struck(rec: Any) -> bool:
     if not isinstance(rec, Mapping):
         return False
@@ -1967,7 +2032,7 @@ def _tip_all_exprs(prog: RuleProgram, derived_specs: Any, item_expr: Any) -> lis
             exprs.append((f"basket:{basket.basket_id}.per_item_cap", basket.per_item_cap))
         if basket.aggregate_cap is not None:
             exprs.append((f"basket:{basket.basket_id}.aggregate_cap", basket.aggregate_cap))
-    thr = getattr(prog.predicate, "threshold_ast", None)
+    thr = _prog_threshold_ast(prog)
     if thr is not None:
         try:
             exprs.append(("predicate.threshold_ast", _tip_compile_expr(thr)))
@@ -2315,7 +2380,7 @@ class _TipAnalytic:
             if basket.aggregate_cap is not None:
                 exprs.append((f"basket:{basket.basket_id}.aggregate_cap", basket.aggregate_cap))
                 baskets_caps.append((basket.basket_id, "aggregate_cap", basket.aggregate_cap))
-        thr = getattr(self.prog.predicate, "threshold_ast", None)
+        thr = _prog_threshold_ast(self.prog)
         if thr is not None:
             try:
                 exprs.append(("predicate.threshold_ast", _tip_compile_expr(thr)))
@@ -2402,6 +2467,9 @@ def solve_tipping_point(
     struck_spans: Sequence[Any] | None = None,
     docs: Any = None,
     temporal_rules: Sequence[Any] | None = None,
+    drawn_field: str | None = None,
+    item_id: str | None = None,
+    basket_id: str | None = None,
     **_aliases: Any,
 ) -> dict[str, Any]:
     """Exact cliffs of outcome/verdict as ``target_field`` varies, at $0.
@@ -2437,6 +2505,26 @@ def solve_tipping_point(
             if _aliases.get(_k) is not None:
                 target_field = _aliases.pop(_k)
                 break
+    if drawn_field is None:
+        for _k in ("drawn", "drawn_amount_field"):
+            if _aliases.get(_k) is not None:
+                drawn_field = _aliases.pop(_k)
+                break
+    if item_id is None:
+        for _k in ("target_item_id", "drawn_item_id"):
+            if _aliases.get(_k) is not None:
+                item_id = _aliases.pop(_k)
+                break
+    if basket_id is None:
+        for _k in ("target_basket_id", "drawn_basket_id"):
+            if _aliases.get(_k) is not None:
+                basket_id = _aliases.pop(_k)
+                break
+    if target_field is None and drawn_field is not None:
+        target_field = drawn_field
+    if target_field is None and (item_id is not None or basket_id is not None):
+        # Vary the selected item's amount (drawn balance) itself.
+        target_field = "amount"
     if bounds is None:
         for _k in ("search_bounds", "range", "search_range"):
             if _aliases.get(_k) is not None:
@@ -2523,21 +2611,42 @@ def solve_tipping_point(
     kind = str(override_t.get("kind") or "number")
 
     item_keys: set[str] = set()
-    items_target = False
+    matched_idx: list[int] = []
     if eff_items:
-        for it in eff_items:
-            if isinstance(it, Mapping):
-                item_keys.update(str(k) for k in it.keys())
-                if target in it and not (isinstance(it[target], Mapping)
-                                         and ({"field", "op", "table", "const"} & set(it[target]))):
-                    items_target = True
+        for _idx_it, it in enumerate(eff_items):
+            if not isinstance(it, Mapping):
+                continue
+            item_keys.update(str(k) for k in it.keys())
+            if target not in it:
+                continue
+            if isinstance(it[target], Mapping) and (
+                    {"field", "op", "table", "const"} & set(it[target])):
+                continue
+            if item_id is not None and _item_id_of(it, _idx_it) != str(item_id):
+                continue
+            if basket_id is not None:
+                _ibid = it.get("basket_id")
+                if _ibid is not None and str(_ibid) != str(basket_id):
+                    continue
+            matched_idx.append(_idx_it)
+    matched_set = set(matched_idx)
+    items_target = bool(matched_idx)
+    matched_typed: dict[str, Any] | None = None
+    if matched_idx and eff_items is not None:
+        _raw0 = eff_items[matched_idx[0]].get(target)
+        if isinstance(_raw0, Mapping) and "value" in _raw0:
+            matched_typed = _typed_of_record(_wrap_record(_raw0))
+        elif _raw0 is not None:
+            matched_typed = _typed_of_scalar(_raw0)
+        if matched_typed is not None and not _tip_is_num(matched_typed.get("value")):
+            matched_typed = None
 
     def _vary_items(x: float) -> Any:
         if not items_target or eff_items is None:
             return eff_items
         out = copy.deepcopy(eff_items)
-        for it in out:
-            if isinstance(it, Mapping) and target in it:
+        for _idx_it, it in enumerate(out):
+            if _idx_it in matched_set and isinstance(it, Mapping) and target in it:
                 raw = it[target]
                 wrec = _wrap_record(raw)
                 bt = _typed_of_record(wrec) if isinstance(raw, Mapping) and "value" in raw \
@@ -2585,6 +2694,13 @@ def solve_tipping_point(
     if base_t is not None and base_t.get("kind") in _TIP_NUMERIC_KINDS \
             and _tip_is_num(base_t.get("value")):
         v0 = float(base_t["value"])
+    if v0 is None and items_target and matched_typed is not None \
+            and matched_typed.get("kind") in _TIP_NUMERIC_KINDS \
+            and _tip_is_num(matched_typed.get("value")):
+        v0 = float(matched_typed["value"])
+        if base_t is None:
+            override_t = dict(matched_typed)
+            kind = str(matched_typed.get("kind") or kind)
 
     def _abstain(reason: str) -> dict[str, Any]:
         empty: list[Any] = []
@@ -2598,6 +2714,11 @@ def solve_tipping_point(
             "target_field": target,
             "field": target,
             "kind": kind,
+            "drawn_field": target if (drawn_field is not None or item_id is not None
+                                     or basket_id is not None or items_target) else None,
+            "target_item_id": item_id,
+            "target_basket_id": basket_id,
+            "baseline_headroom": baseline_state.get("headroom"),
             "baseline_value": v0,
             "baseline": _tip_public_state(baseline_state),
             "baseline_state": dict(baseline_state),
@@ -2635,6 +2756,10 @@ def solve_tipping_point(
             and base_t.get("kind") not in _TIP_NUMERIC_KINDS:
         return _abstain(f"target_field {target!r} is non-numeric (kind={base_t.get('kind')!r}); "
                         "this solver varies numeric fields only")
+    if base_rec is None and not items_target \
+            and (item_id is not None or basket_id is not None):
+        return _abstain(f"no basket item matches item_id={item_id!r} "
+                        f"basket_id={basket_id!r} with field {target!r}")
     if base_rec is None and not items_target:
         return _abstain(f"target_field {target!r} is unknown: no base fact with that name")
 
@@ -2676,6 +2801,11 @@ def solve_tipping_point(
                             derived_list, prep["tables_reconciliation"],
                             derived_names=derived_names)
     raw_candidates = analytic.collect(cap_amounts) if not budget_hit else []
+    if items_target and not budget_hit and matched_idx:
+        # Varying the drawn item itself: cap-vs-drawn crossings are
+        # affine in the item amount and need no fact perturbation.
+        raw_candidates = list(raw_candidates) + _tip_item_cap_candidates(
+            prog, baseline_payload, eff_items, matched_idx, target)
     # Merge near-duplicate roots (same algebra seen via several paths).
     merged_candidates: list[tuple[float, list[str]]] = []
     for val, src in sorted(raw_candidates, key=lambda t: t[0]):
@@ -3079,6 +3209,11 @@ def solve_tipping_point(
         "target_field": target,
         "field": target,
         "kind": kind,
+        "drawn_field": target if (drawn_field is not None or item_id is not None
+                                  or basket_id is not None or items_target) else None,
+        "target_item_id": item_id,
+        "target_basket_id": basket_id,
+        "baseline_headroom": baseline_state.get("headroom"),
         "currency": override_t.get("currency") if kind == "money" else None,
         "unit": override_t.get("unit") or "",
         "baseline_value": v0,
@@ -3127,10 +3262,53 @@ def find_tipping_points(*args: Any, **kwargs: Any) -> dict[str, Any]:
     """Alias for :func:`solve_tipping_point`."""
     return solve_tipping_point(*args, **kwargs)
 
+def solve_drawn_tipping_point(
+    program: Any,
+    facts: Any = None,
+    *,
+    drawn_field: str | None = "drawn",
+    item_id: str | None = None,
+    basket_id: str | None = None,
+    limit_field: str | None = None,
+    lo: Any = None,
+    hi: Any = None,
+    bounds: Any = None,
+    items: Sequence[Any] | None = None,
+    **kw: Any,
+) -> dict[str, Any]:
+    """Drawn-balance tipping point vs a facility limit, at $0.
+
+    Cross-document form: ``facts`` carry the facility limit (the
+    1-basket program's cap expression reads it, e.g. ``{"field":
+    "limit"}``) while the current drawn balance comes from a
+    periodic filing —
+    either as a fact named by ``drawn_field`` or as a basket item
+    amount/field selected by ``item_id``/``basket_id`` (then
+    ``drawn_field`` names the item field; pass ``drawn_field=None``
+    with an item selector to vary the item ``amount`` itself).
+    Derived headroom guards (``cap - drawn >= 0`` as a condition or
+    derived spec over the drawn fact) tip at the same crossing,
+    because the whole program is re-evaluated per probe. The result
+    is the :func:`solve_tipping_point` dict plus
+    ``target_kind="drawn"``, ``drawn_tipping_point`` (nearest tip to
+    the baseline drawn value, else None) and ``baseline_headroom``.
+    """
+    res = solve_tipping_point(
+        program, facts, drawn_field, lo=lo, hi=hi, bounds=bounds,
+        drawn_field=drawn_field, item_id=item_id, basket_id=basket_id,
+        items=items, **kw)
+    res["target_kind"] = "drawn"
+    if limit_field is not None:
+        res["limit_field"] = limit_field
+    nearest = res.get("nearest_value")
+    res["drawn_tipping_point"] = float(nearest) if _tip_is_num(nearest) else None
+    res["headroom_tipping_point"] = res["drawn_tipping_point"]
+    return res
+
 # ---------------------------------------------------------------------------
 # Leg 42.3: basket stacking & loophole capacity
 # ---------------------------------------------------------------------------
-# Winner-takes-all trap (certify/logic.py): evaluate_program's verdict
+# Winner-takes-all trap (program.py): evaluate_program's verdict
 # and outcome reflect only the LAST active top-level exception (nested
 # children override their parent). A non-winning basket can breach
 # while verdict == COMPLIANT_CERTIFIED. So a path here is claimed
@@ -3451,10 +3629,181 @@ def _stk_component_items(cand: Mapping[str, Any], item_fields: set[str],
     return items
 
 
+def _stk_chain_of(cand: Mapping[str, Any]) -> tuple[str, ...]:
+    if cand.get("basket_id") is None:
+        return ()
+    return (str(cand["basket_id"]),) + tuple(str(a) for a in (cand.get("_ancestors") or ()))
+
+
+def _stk_capped_agg(cand: Mapping[str, Any]) -> float | None:
+    """Own aggregate cap capped by every ancestor pool (None=unbounded)."""
+    vals = [float(v) for v in [cand.get("_aggregate_value")]
+            + list((cand.get("_ancestor_agg") or {}).values())
+            if _tip_is_num(v)]
+    return _round6(min(vals)) if vals else None
+
+
+def _stk_capped_single(cand: Mapping[str, Any]) -> float | None:
+    """Max single transaction routed via ``cand``.
+
+    Sublimit-routed singles also consume ancestor aggregate pools, so
+    an ancestor cap bounds the single; independent candidates keep
+    their own per-item/aggregate single exactly as before.
+    """
+    own = cand.get("_max_single")
+    if not cand.get("_ancestors"):
+        return own
+    vals = [float(v) for v in [own]
+            + list((cand.get("_ancestor_agg") or {}).values())
+            if _tip_is_num(v)]
+    return _round6(min(vals)) if vals else None
+
+
+def _stk_subset_capacity(subset: Sequence[Mapping[str, Any]]) -> float | None:
+    """Max total routed amount over ``subset`` under sublimit pools.
+
+    Laminar pools: a subset node's direct items may fill its own pool,
+    so its subtree capacity is its aggregate cap (None=unbounded),
+    while a virtual (non-subset) ancestor caps the sum of its subtree
+    at its own pool. Returns None when unbounded. Never double-counts
+    a sublimit on top of its parent (parent+sublimit is impossible).
+    """
+    if any(c.get("basket_id") is None for c in subset):
+        return None
+    cands = [c for c in subset if c.get("basket_id") is not None]
+    if not cands:
+        return 0.0
+    pool: dict[str, Any] = {}
+    in_subset: set[str] = set()
+    parent: dict[str, str | None] = {}
+    for cand in cands:
+        bid = str(cand["basket_id"])
+        in_subset.add(bid)
+        own = cand.get("_aggregate_value")
+        pool[bid] = _round6(float(own)) if _tip_is_num(own) else None
+        chain = _stk_chain_of(cand)
+        for i, node in enumerate(chain):
+            parent[node] = chain[i + 1] if i + 1 < len(chain) else None
+            if node not in pool:
+                aval = (cand.get("_ancestor_agg") or {}).get(node)
+                pool[node] = _round6(float(aval)) if _tip_is_num(aval) else None
+    children: dict[str, list[str]] = {node: [] for node in pool}
+    roots: list[str] = []
+    for node, par in parent.items():
+        if par is None or par not in children:
+            roots.append(node)
+        else:
+            children[par].append(node)
+
+    def _cap(node: str, stack: frozenset[str]) -> float | None:
+        if node in stack:  # compile-time validation prevents cycles
+            own_v = pool.get(node)
+            return _round6(float(own_v)) if _tip_is_num(own_v) else None
+        child_vals = [_cap(ch, stack | {node}) for ch in children.get(node, [])]
+        if node in in_subset:
+            own_v = pool.get(node)
+            return _round6(float(own_v)) if _tip_is_num(own_v) else None
+        p = pool.get(node)
+        if any(v is None for v in child_vals):
+            return _round6(float(p)) if _tip_is_num(p) else None
+        total = _round6(sum(float(v) for v in child_vals))
+        return total if not _tip_is_num(p) else _round6(min(float(p), total))
+
+    total_cap = 0.0
+    for root in roots:
+        v = _cap(root, frozenset())
+        if v is None:
+            return None
+        total_cap = _round6(total_cap + float(v))
+    return total_cap
+
+
+def _stk_coupled_items(subset: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Witness items for a sublimit-coupled subset, pool-feasible.
+
+    Deepest baskets are served first within every pool on their chain,
+    then rootward direct fills top the routed total up to the subset
+    capacity; every claimed basket keeps at least one item.
+    """
+    cands = [dict(c) for c in subset if c.get("basket_id") is not None]
+    if not cands:
+        return []
+    pool: dict[str, float | None] = {}
+    for cand in cands:
+        own = cand.get("_aggregate_value")
+        pool[str(cand["basket_id"])] = _round6(float(own)) if _tip_is_num(own) else None
+        for aid, aval in (cand.get("_ancestor_agg") or {}).items():
+            if str(aid) not in pool:
+                pool[str(aid)] = _round6(float(aval)) if _tip_is_num(aval) else None
+    chains = {str(c["basket_id"]): _stk_chain_of(c) for c in cands}
+    alloc: dict[str, float] = {str(c["basket_id"]): 0.0 for c in cands}
+
+    def _usage(node: str) -> float:
+        return _round6(sum(alloc[str(c["basket_id"])] for c in cands
+                           if node in chains[str(c["basket_id"])]))
+
+    def _room(cand: Mapping[str, Any]) -> float:
+        room = math.inf
+        for node in chains[str(cand["basket_id"])]:
+            p = pool.get(node)
+            if p is not None:
+                room = min(room, float(p) - _usage(node))
+        return room
+
+    def _take(cand: Mapping[str, Any], want: float) -> None:
+        if want <= 0:
+            return
+        room = _room(cand)
+        add = want if math.isinf(room) else min(want, room)
+        if add > 0:
+            bid = str(cand["basket_id"])
+            alloc[bid] = _round6(alloc[bid] + add)
+
+    deepest_first = sorted(cands, key=lambda c: len(c.get("_ancestors") or ()),
+                           reverse=True)
+    for cand in deepest_first:  # $1 tokens so every claimed basket routes
+        eff = _stk_capped_agg(cand)
+        if eff is not None:
+            token = min(1.0, float(eff))
+        elif _tip_is_num(cand.get("_per_item_value")):
+            token = min(1.0, float(cand["_per_item_value"]))
+        else:
+            token = 1.0
+        _take(cand, token)
+    for cand in deepest_first:
+        eff = _stk_capped_agg(cand)
+        if eff is not None:
+            want = float(eff) - alloc[str(cand["basket_id"])]
+        elif _tip_is_num(cand.get("_per_item_value")):
+            want = float(cand["_per_item_value"]) - alloc[str(cand["basket_id"])]
+        else:
+            continue
+        _take(cand, want)
+    assign = _stk_subset_capacity(subset)
+    if assign is not None:
+        for cand in sorted(cands, key=lambda c: len(c.get("_ancestors") or ())):
+            current = _round6(sum(alloc.values()))
+            if assign is None or current >= assign - 1e-9:
+                break
+            _take(cand, float(assign) - current)
+    items: list[dict[str, Any]] = []
+    for cand in cands:
+        bid = str(cand["basket_id"])
+        cap = cand.get("_agg_cap") or cand.get("_per_cap")
+        amounts = _stk_chunks(_round6(alloc[bid]), cand.get("_per_item_value"))
+        for i, amt in enumerate(amounts):
+            items.append({
+                "item_id": f"{bid}-{i + 1}",
+                "amount": _stk_format_amount(float(amt), cap),
+                "basket_id": bid,
+            })
+    return items
+
+
 def _stk_public_component(cand: Mapping[str, Any]) -> dict[str, Any]:
     per_v = cand.get("_per_item_value")
     agg_v = cand.get("_aggregate_value")
-    single = cand.get("_max_single")
+    single = _stk_capped_single(cand)
     sig = cand.get("_sig") or (None, None, None)
     uncapped = bool(cand.get("basket_id") is None or agg_v is None)
     return {
@@ -3463,10 +3812,13 @@ def _stk_public_component(cand: Mapping[str, Any]) -> dict[str, Any]:
         "exception_ids": list(cand.get("exception_ids") or []),
         "label": cand.get("label") or "",
         "cycle_mode": cand.get("cycle_mode"),
+        "sublimit_of": cand.get("_sublimit_of"),
+        "sublimit_ancestors": list(cand.get("_ancestors") or ()),
         "per_item_cap": per_v,
         "per_item_cap_value": per_v,
         "aggregate_cap": agg_v,
         "aggregate_cap_value": agg_v,
+        "capped_aggregate_capacity": _stk_capped_agg(cand),
         "per_item_max": single,
         "max_single": single,
         "max_single_transaction": single,
@@ -3575,6 +3927,27 @@ def _stk_probe_candidates(prog: RuleProgram, payload: Mapping[str, Any],
                              "status": "NEEDS_REVIEW", "capacity": None})
             continue
         sig = agg_sig if agg_cap is not None else per_sig
+        # Sublimit lineage: ancestor aggregate pools also bound every
+        # amount routed here, whether or not the ancestor is itself a
+        # stacking candidate in the subset being priced.
+        sub_top = getattr(basket, "sublimit_of", None) if basket else None
+        anc_chain: list[str] = []
+        anc_agg: dict[str, Any] = {}
+        if sub_top is not None:
+            _seen = {str(exc.basket_id)}
+            _cur: Any = sub_top
+            while _cur is not None and str(_cur) not in _seen:
+                _seen.add(str(_cur))
+                anc_chain.append(str(_cur))
+                _aent = basket_entries.get(str(_cur)) or {}
+                _asub = _aent.get("aggregate") if isinstance(
+                    _aent.get("aggregate"), Mapping) else None
+                _acap = _asub.get("cap") if _asub else None
+                _aval = _acap.get("value") if isinstance(_acap, Mapping) else None
+                anc_agg[str(_cur)] = (_round6(float(_aval))
+                                      if _tip_is_num(_aval) else None)
+                _ab = prog.basket_by_id(str(_cur))
+                _cur = getattr(_ab, "sublimit_of", None) if _ab else None
         cand = {
             "exception_id": exc.exception_id, "exception_ids": [exc.exception_id],
             "basket_id": exc.basket_id,
@@ -3587,6 +3960,9 @@ def _stk_probe_candidates(prog: RuleProgram, payload: Mapping[str, Any],
             "_per_expr": basket.per_item_cap if basket else None,
             "_agg_expr": basket.aggregate_cap if basket else None,
             "_sig": sig,
+            "_sublimit_of": sub_top,
+            "_ancestors": tuple(anc_chain),
+            "_ancestor_agg": anc_agg,
         }
         existing = by_basket.get(exc.basket_id)
         if existing is not None:
@@ -3659,12 +4035,12 @@ def _stk_verify(prog: RuleProgram, facts: Any, items: list[dict[str, Any]],
 
 
 def _stk_subset_sort_key(subset: Sequence[Mapping[str, Any]]) -> tuple[Any, ...]:
-    agg_unbounded = any(c.get("_aggregate_value") is None for c in subset)
-    agg_sum = sum(float(c["_aggregate_value"]) for c in subset
-                  if c.get("_aggregate_value") is not None)
-    per_unbounded = any(c.get("_max_single") is None for c in subset)
-    per_max = max((float(c["_max_single"]) for c in subset
-                   if c.get("_max_single") is not None), default=0.0)
+    cap_total = _stk_subset_capacity(subset)
+    agg_unbounded = cap_total is None
+    agg_sum = 0.0 if cap_total is None else float(cap_total)
+    per_unbounded = any(_stk_capped_single(c) is None for c in subset)
+    per_max = max((float(_stk_capped_single(c)) for c in subset
+                   if _tip_is_num(_stk_capped_single(c))), default=0.0)
     ids = tuple(str(c.get("basket_id") or c.get("exception_id")) for c in subset)
     return (1 if agg_unbounded else 0, agg_sum, 1 if per_unbounded else 0,
             per_max, len(subset), ids)
@@ -3683,12 +4059,11 @@ def _stk_make_path(subset: Sequence[Mapping[str, Any]], items: list[dict[str, An
             comp["witness_cap_value"] = det.get("cap_value")
             comp["headroom"] = det.get("headroom")
         components.append(comp)
-    agg_unbounded = any(c.get("_aggregate_value") is None for c in subset)
-    agg_total = None if agg_unbounded else _round6(sum(
-        float(c["_aggregate_value"]) for c in subset if c.get("_aggregate_value") is not None))
-    per_unbounded = any(c.get("_max_single") is None for c in subset)
+    agg_total = _stk_subset_capacity(subset)
+    per_unbounded = any(_stk_capped_single(c) is None for c in subset)
     per_max = None if per_unbounded else _round6(max(
-        float(c["_max_single"]) for c in subset if c.get("_max_single") is not None))
+        float(_stk_capped_single(c)) for c in subset
+        if _tip_is_num(_stk_capped_single(c))))
     sig = subset[0].get("_sig") or (None, None, None) if subset else (None, None, None)
     basket_ids = [c["basket_id"] for c in subset if c.get("basket_id") is not None]
     exception_ids: list[str] = []
@@ -3829,8 +4204,13 @@ def _stk_compute_regime(cfg: Mapping[str, Any], valid_as_of: str | None) -> dict
             break
         verifications += 1
         items: list[dict[str, Any]] = []
-        for cand in subset:
-            items.extend(dict(i) for i in (cand.get("_items") or []))
+        if any(c.get("_ancestors") for c in subset):
+            # Sublimit-coupled witness: full per-basket chunks would
+            # breach the shared ancestor pool and double-count.
+            items = _stk_coupled_items(subset)
+        else:
+            for cand in subset:
+                items.extend(dict(i) for i in (cand.get("_items") or []))
         ok, detail = _stk_verify(prog, facts, items, subset, valid_as_of, filed, eval_kw)
         if not ok:
             if len(rejected) < 8:
@@ -4266,4 +4646,2340 @@ def solve_max_capacity(program, facts=None, *, fields=None, valid_as_of=None,
         "rejected": main.get("rejected") or [],
         "notes": notes,
         "cost_usd": 0.0,
+    }
+# ---------------------------------------------------------------------------
+# Leg 46.3: grounding & symmetry guard for before/after program pairs
+# ---------------------------------------------------------------------------
+# Fail-closed predicate gating any capacity delta between two program
+# versions. Both sides must compile cleanly, every claimed fact verbatim
+# must locate exact (unstuck) in its own side docs with numeric parity
+# on the raw text, witnesses must re-verify through evaluate_program,
+# and every component difference between the sides must be explained by
+# a locator verdict. The guard itself never emits a capacity, delta, or
+# alert value: on success the caller computes deltas; on any failure the
+# result is UNRESOLVED_CLAUSE_DIFF with delta fields None.
+
+GUARD_VERSION = "1.0"
+UNRESOLVED_CLAUSE_DIFF = "UNRESOLVED_CLAUSE_DIFF"
+
+_GUARD_VERDICT_RANK = {"deleted": 4, "added": 3, "mutated": 2, "unchanged": 1}
+_GUARD_KIND_ALIASES = {
+    "modified": "mutated", "mutated": "mutated", "changed": "mutated",
+    "updated": "mutated", "added": "added", "new": "added", "created": "added",
+    "deleted": "deleted", "removed": "deleted",
+    "unchanged": "unchanged", "cosmetic": "unchanged", "noop": "unchanged",
+    "no-op": "unchanged", "none": "unchanged",
+}
+_GUARD_ID_KEYS = ("basket_id", "component_id", "section_id", "id")
+_GUARD_KIND_KEYS = ("kind", "verdict", "status", "change")
+_GUARD_OLD_KEYS = ("old_verbatim", "verbatim_old", "old_text", "before_text",
+                   "previous_verbatim")
+_GUARD_NEW_KEYS = ("new_verbatim", "verbatim_new", "new_text", "after_text",
+                   "current_verbatim")
+_GUARD_STRUCK_OLD_KEYS = ("struck_old_verbatim", "redline_old_verbatim",
+                          "old_struck_verbatim")
+_GUARD_INSERTED_NEW_KEYS = ("inserted_new_verbatim", "redline_new_verbatim",
+                            "new_inserted_verbatim")
+_GUARD_TEXT_FIELDS = ("prompt", "user", "input", "text", "content", "system",
+                      "messages", "call_text", "clause_text")
+_GUARD_CHUNK_MIN = 12
+_GUARD_NUM_TOKEN_RE = re.compile(
+    r"\$?\s*\d[\d,]*(?:\.\d+)?\s*(?:%|(?i:thousand|million|billion|trillion)"
+    r"|[MBK](?![A-Za-z]))?")
+_GUARD_ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _guard_reason(code: str, side: str, detail: str) -> dict[str, Any]:
+    return {"code": code, "side": side, "detail": str(detail)[:300]}
+
+
+def _guard_norm_text(value: Any) -> str:
+    return " ".join(str(value or "").split()).lower()
+
+
+def _guard_unwrap(side: Any, facts_kw: Any, items_kw: Any) -> dict[str, Any]:
+    """Normalize one side to {program, facts, items, status, hist, envelope}."""
+    out: dict[str, Any] = {"program": None, "facts": {}, "items": [],
+                           "status": None, "hist": None, "envelope": False,
+                           "tables_reconciliation": None, "derived_specs": None}
+    program: Any = None
+    facts: Any = {}
+    items: Any = []
+    if isinstance(side, RuleProgram):
+        program = side
+    elif hasattr(side, "program") and hasattr(side, "status") \
+            and hasattr(side, "facts"):
+        program = getattr(side, "program", None)
+        facts = getattr(side, "facts", None) or {}
+        items = getattr(side, "items", None) or []
+        out["status"] = getattr(side, "status", None)
+        out["hist"] = getattr(side, "diagnostics_history", None)
+        out["envelope"] = True
+        out["tables_reconciliation"] = getattr(
+            side, "tables_reconciliation", None)
+        out["derived_specs"] = getattr(side, "derived_specs", None)
+    elif isinstance(side, Mapping):
+        keys = set(side)
+        if "program" in side and not ({"program_id", "base_rule"} & keys):
+            program = side.get("program")
+            facts = side.get("facts") or {}
+            items = side.get("items") or []
+            out["status"] = side.get("status")
+            out["hist"] = side.get("diagnostics_history")
+            out["envelope"] = True
+            out["tables_reconciliation"] = side.get("tables_reconciliation")
+            out["derived_specs"] = side.get("derived_specs")
+        else:
+            program = side
+    elif isinstance(side, (tuple, list)) and side:
+        program = side[0]
+        if len(side) > 1 and isinstance(side[1], Mapping):
+            facts = side[1]
+        if len(side) > 2:
+            items = side[2]
+    else:
+        program = side
+    if facts_kw is not None:
+        facts = facts_kw
+    if items_kw is not None:
+        items = items_kw
+    if isinstance(facts, Mapping) and "value" not in facts \
+            and isinstance(facts.get("fields"), Mapping) \
+            and set(facts) <= {"fields", "items", "tables_reconciliation", "item_expr"}:
+        facts = facts["fields"]
+    out["program"] = program
+    out["facts"] = dict(facts) if isinstance(facts, Mapping) else {}
+    if isinstance(items, Mapping) and ("amount" in items or "value" in items):
+        items = [items]
+    out["items"] = list(items) if isinstance(items, (list, tuple)) else []
+    return out
+
+
+def _guard_doc_map(docs: Any) -> dict[str, Any]:
+    if docs is None:
+        return {}
+    try:
+        return _doc_map(docs) or {}
+    except Exception:
+        return {}
+
+
+def _guard_is_struck(doc: Any, verbatim: str) -> bool:
+    try:
+        from .struck import _span_is_struck
+    except Exception:
+        return False
+    try:
+        return bool(_span_is_struck(doc, str(verbatim)))
+    except Exception:
+        return False
+
+
+def _guard_locate_ok(verbatim: Any, doc_id: Any, doc_map: Mapping[str, Any]) -> bool:
+    """Exact, unstuck locate of a claimed verbatim in the side docs."""
+    text = str(verbatim or "")
+    if not text.strip() or not doc_map:
+        return False
+    try:
+        from .grounding import locate
+    except Exception:
+        return False
+    if doc_id:
+        doc = doc_map.get(str(doc_id))
+        if doc is None:
+            return False
+        candidates = [doc]
+    else:
+        candidates = list(doc_map.values())
+    for doc in candidates:
+        pages = getattr(doc, "pages", None) or []
+        if not pages:
+            continue
+        try:
+            hit = locate(text, pages, exact=True)
+        except Exception:
+            hit = None
+        if hit and not _guard_is_struck(doc, text):
+            return True
+    return False
+
+
+def _guard_text_match(a: Any, b: Any) -> bool:
+    """Normalized equality or containment (shorter side >= 4 chars)."""
+    na, nb = _guard_norm_text(a), _guard_norm_text(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    short, lng = (na, nb) if len(na) <= len(nb) else (nb, na)
+    return len(short) >= 4 and short in lng
+
+
+def _guard_ingest_struck_entries(doc: Any) -> list[dict[str, Any]]:
+    """Shape-valid struck entries from an ingest-produced doc only.
+
+    Provenance: meta["ingest"] mapping must be present (both HTML and
+    PDF ingest emit it); caller-hand-built meta cannot self-attest.
+    """
+    meta = getattr(doc, "meta", None)
+    ingest = meta.get("ingest") if isinstance(meta, Mapping) else None
+    # Plausible prov shape, not mere key presence: ingest producers emit
+    # format HTML/PDF plus Provenance.as_dict (parser str, version 1).
+    if getattr(doc, "format", None) not in ("HTML", "PDF") \
+            or not isinstance(ingest, Mapping) \
+            or not isinstance(ingest.get("parser"), str) \
+            or not ingest.get("parser") \
+            or ingest.get("version") != 1 \
+            or isinstance(ingest.get("version"), bool):
+        return []
+    spans = meta.get("struck_spans")
+    if not isinstance(spans, (list, tuple)):
+        return []
+    try:
+        from .struck import _struck_span_substantive
+    except Exception:  # pragma: no cover - struck is stdlib-only
+        def _struck_span_substantive(text: str) -> bool:
+            s = text or ""
+            return any(c.isdigit() for c in s) or sum(c.isalnum() for c in s) >= 4
+    out: list[dict[str, Any]] = []
+    for entry in spans:
+        if not isinstance(entry, Mapping):
+            continue
+        pno = entry.get("page_number")
+        if isinstance(pno, bool) or not isinstance(pno, int) or pno <= 0:
+            continue
+        bb = entry.get("bbox")
+        if bb is not None and not (isinstance(bb, (list, tuple)) and len(bb) == 4):
+            continue
+        cov = entry.get("coverage")
+        if cov is not None and (isinstance(cov, bool)
+                                or not isinstance(cov, (int, float))
+                                or not (0 < float(cov) <= 1.0)):
+            continue
+        if isinstance(entry.get("text"), str) and entry["text"].strip():
+            text = entry["text"]
+            if not any(c.isalnum() for c in text):
+                continue  # punctuation-only fragments never attest a redline
+            if bb is None and not _struck_span_substantive(text):
+                continue  # bbox=None ","/"or" fragments must not validate
+            out.append(entry)
+    return out
+
+
+def _guard_redline_pair_valid(struck_old: Any, inserted_new: Any,
+                              doc_map: Mapping[str, Any]) -> bool:
+    """Redline pair provenance in the after docs: the struck-old text
+    matches an ingest meta struck span and locates in that doc, and
+    the inserted-new text locates unstruck in the same doc. Spans may
+    be bare amounts; inserted may share its string with a struck run
+    elsewhere only when an unstruck exact occurrence exists."""
+    s_text, i_text = str(struck_old or ""), str(inserted_new or "")
+    if not s_text.strip() or not i_text.strip() or not doc_map:
+        return False
+    try:
+        from .grounding import locate
+    except Exception:
+        return False
+    for doc_id, doc in doc_map.items():
+        entries = _guard_ingest_struck_entries(doc)
+        if not entries:
+            continue
+        pages = getattr(doc, "pages", None) or []
+        if not pages:
+            continue
+        try:
+            if not locate(s_text, pages, exact=True):
+                continue
+        except Exception:
+            continue
+        if not any(_guard_text_match(s_text, e.get("text")) for e in entries):
+            continue
+        single = {str(doc_id): doc}
+        if _guard_locate_ok(i_text, str(doc_id), single):
+            return True
+        try:
+            hit = locate(i_text, pages, exact=True)
+        except Exception:
+            hit = None
+        if hit and not any(_guard_text_match(i_text, e.get("text"))
+                           for e in entries):
+            return True
+    return False
+
+
+def _guard_dates_in_text(text: Any) -> set[str]:
+    raw = str(text or "")
+    found = set(_GUARD_ISO_DATE_RE.findall(raw))
+    try:
+        from .temporal import _scan_dates
+
+        for entry in _scan_dates(raw) or ():
+            if entry and isinstance(entry[0], str):
+                found.add(entry[0])
+    except Exception:
+        pass
+    return found
+
+
+def _guard_numbers_in_text(text: Any) -> list[float]:
+    out: list[float] = []
+    for m in _GUARD_NUM_TOKEN_RE.finditer(str(text or "")):
+        token = m.group(0).strip()
+        if not any(ch.isdigit() for ch in token):
+            continue
+        try:
+            typed = _typed_value(token)
+        except Exception:
+            continue
+        val = typed.get("num", typed.get("value")) \
+            if isinstance(typed, Mapping) else None
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            out.append(float(val))
+    return out
+
+
+def _guard_parity_ok(rec: Mapping[str, Any], verbatim: str) -> bool | None:
+    """Numeric/date parity of a bound value against its raw verbatim.
+
+    Comparison is scale-normalized with half-ULP printed-precision
+    tolerance; grounding itself is checked on the raw text by caller.
+    Returns None when parity does not apply (table rows, non-numeric
+    claims, no numbers in the span).
+    """
+    if rec.get("row_key") is not None:
+        return None
+    value = rec.get("value")
+    if isinstance(value, str) and _GUARD_ISO_DATE_RE.fullmatch(value.strip()):
+        return value.strip() in _guard_dates_in_text(verbatim)
+    claim_num: float | None = None
+    claim_tol = 0.0
+    try:
+        from .normalize.canonical import _l4_claim_value
+
+        claim_num, claim_tol = _l4_claim_value(value)
+    except Exception:
+        claim_num = None
+    if claim_num is None:
+        return None
+    nums = _guard_numbers_in_text(verbatim)
+    if not nums:
+        return None
+    return any(abs(claim_num - n) <= claim_tol
+               or abs(claim_num - n) <= max(1e-9, abs(claim_num) * 1e-9)
+               for n in nums)
+
+
+def _guard_components(prog: RuleProgram) -> dict[tuple[str, str], dict[str, Any]]:
+    comps: dict[tuple[str, str], dict[str, Any]] = {}
+    for b in prog.baskets:
+        comps[("basket", str(b.basket_id))] = b.to_dict()
+    for c in prog.conditions:
+        comps[("condition", str(c.condition_id))] = c.to_dict()
+    for w in prog.temporal_windows:
+        comps[("window", str(w.window_id))] = w.to_dict()
+    for _depth, exc in prog.iter_exceptions():
+        defn = exc.to_dict()
+        defn["exceptions"] = [str(e.exception_id) for e in exc.exceptions]
+        comps[("exception", str(exc.exception_id))] = defn
+    return comps
+
+
+def _guard_bare_id(raw: Any) -> str:
+    text = str(raw or "")
+    m = re.match(r"^(?:basket|condition|exception|window):(.+)$", text)
+    return m.group(1) if m else text
+
+
+def _guard_first_str(rec: Mapping[str, Any], keys: Sequence[str]) -> Any:
+    for key in keys:
+        val = rec.get(key)
+        if isinstance(val, str) and val.strip():
+            return val
+    return None
+
+
+def _guard_parse_locator(locator: Any, all_bare: set[str],
+                         section_components: Any, enforce_resolution: bool,
+                         reasons: list[dict[str, Any]]) -> tuple[
+        dict[str, str], set[str], list[str], list[str]]:
+    """Resolve locator verdicts to program component ids.
+
+    Returns (verdicts by bare id, cosmetic ids, allowed texts, forbidden
+    texts). Malformed records and unmapped ids append PARTITION_MISMATCH
+    reasons (unmapped only when enforce_resolution)."""
+    verdicts: dict[str, str] = {}
+    cosmetic_raw: set[str] = set()
+    allowed: list[str] = []
+    forbidden: list[str] = []
+    _guard_groups: dict[str, dict[str, bool]] = {}
+    _guard_pending_text: list[tuple[str, str, str, str]] = []
+    pair_raw: list[tuple[list[str], str, str]] = []
+    if isinstance(locator, Mapping):
+        for key in ("dropped_ungrounded", "false_grounds"):
+            val = locator.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+                reasons.append(_guard_reason(
+                    "PARTITION_MISMATCH", "diff",
+                    f"locator reports {key}={val}; pair is not certifiable"))
+    records: list[Any] = []
+    entries: list[tuple[list[str], str]] = []
+    partition_raw: set[str] = set()
+
+    def _add_partition(part: Mapping[str, Any]) -> None:
+        for key, verdict in (("modified", "mutated"), ("mutated", "mutated"),
+                             ("added", "added"), ("deleted", "deleted"),
+                             ("unchanged", "unchanged"), ("cosmetic", "unchanged")):
+            vals = part.get(key)
+            if isinstance(vals, (list, tuple)):
+                for v in vals:
+                    if isinstance(v, str) and v.strip():
+                        entries.append(([v.strip()], verdict))
+                        partition_raw.add(v.strip())
+                        if key == "cosmetic":
+                            cosmetic_raw.add(_guard_bare_id(v.strip().split("#")[-1])
+                                             if "#" not in v.strip()
+                                             else v.strip())
+
+    if isinstance(locator, Mapping):
+        if isinstance(locator.get("partition"), Mapping):
+            _add_partition(locator["partition"])
+        elif any(k in locator for k in ("modified", "mutated", "added", "deleted",
+                                        "unchanged", "cosmetic")) \
+                and "deltas" not in locator:
+            _add_partition(locator)
+        if isinstance(locator.get("deltas"), (list, tuple)):
+            records.extend(locator["deltas"])
+        if isinstance(locator.get("records"), (list, tuple)):
+            records.extend(locator["records"])
+        if isinstance(locator.get("unchanged_section_ids"), (list, tuple)):
+            for v in locator["unchanged_section_ids"]:
+                if isinstance(v, str) and v.strip():
+                    entries.append(([v.strip()], "unchanged"))
+                    partition_raw.add(v.strip())
+        if isinstance(locator.get("unchanged_sections"), (list, tuple)):
+            for e in locator["unchanged_sections"]:
+                if isinstance(e, Mapping):
+                    sec = e.get("section_id") or e.get("id")
+                    if isinstance(sec, str) and sec.strip():
+                        doc = e.get("doc_id")
+                        full = f"{doc}#{sec}" if doc else sec
+                        entries.append(([full], "unchanged"))
+                elif isinstance(e, str) and e.strip():
+                    entries.append(([e.strip()], "unchanged"))
+        if any(k in locator for k in _GUARD_ID_KEYS) and "deltas" not in locator \
+                and "partition" not in locator:
+            records.append(locator)
+    elif isinstance(locator, (list, tuple)):
+        records.extend(locator)
+    else:
+        reasons.append(_guard_reason(
+            "PARTITION_MISMATCH", "diff",
+            f"locator must be a mapping or a record list, got {type(locator).__name__}"))
+        return verdicts, cosmetic_raw, allowed, forbidden, []
+
+    for rec in records:
+        if not isinstance(rec, Mapping):
+            reasons.append(_guard_reason(
+                "PARTITION_MISMATCH", "diff", "locator record is not an object"))
+            continue
+        raw_id = _guard_first_str(rec, _GUARD_ID_KEYS)
+        if raw_id is None:
+            reasons.append(_guard_reason(
+                "PARTITION_MISMATCH", "diff", "locator record carries no id"))
+            continue
+        kind_raw = None
+        for key in _GUARD_KIND_KEYS:
+            if rec.get(key) is not None:
+                kind_raw = rec.get(key)
+                break
+        verdict = _GUARD_KIND_ALIASES.get(str(kind_raw).strip().lower()) \
+            if isinstance(kind_raw, str) else None
+        if verdict is None:
+            reasons.append(_guard_reason(
+                "PARTITION_MISMATCH", "diff",
+                f"locator record {raw_id!r} kind {kind_raw!r} missing or unknown"))
+            continue
+        old_text = _guard_first_str(rec, _GUARD_OLD_KEYS)
+        new_text = _guard_first_str(rec, _GUARD_NEW_KEYS)
+        # Canonical lineage id wins: partition_id is the initial/birth
+        # doc#section, while doc_id/section_id on a delta are new-side.
+        # When present it is the ONLY join candidate (exact lineage
+        # match); new-side recomputations must not rescue a bad lineage.
+        # Deltas are per-hop: several records can share one partition_id.
+        # Text presence is judged per lineage group below, never 1:1.
+        partition_id = rec.get("partition_id")
+        group_key = partition_id.strip() \
+            if isinstance(partition_id, str) and partition_id.strip() else raw_id
+        group = _guard_groups.setdefault(
+            group_key, {"has_old": False, "has_new": False})
+        group["has_old"] = group["has_old"] or old_text is not None
+        group["has_new"] = group["has_new"] or new_text is not None
+        missing_text = None
+        if verdict == "mutated" and (old_text is None or new_text is None):
+            missing_text = "old/new verbatim"
+        elif verdict == "added" and new_text is None:
+            missing_text = "new verbatim"
+        elif verdict == "deleted" and old_text is None:
+            missing_text = "old verbatim"
+        if missing_text is not None:
+            _guard_pending_text.append((group_key, verdict, raw_id, missing_text))
+        sec = raw_id.split("#")[-1]
+        if isinstance(partition_id, str) and partition_id.strip():
+            candidates = [partition_id.strip()]
+            partition_raw.add(partition_id.strip())
+        else:
+            candidates = [raw_id]
+            for dkey, skey in (("old_doc_id", "old_section_id"),
+                               ("new_doc_id", "new_section_id")):
+                doc = rec.get(dkey)
+                ssec = rec.get(skey)
+                if isinstance(doc, str) and doc.strip() \
+                        and isinstance(ssec, str) and ssec.strip():
+                    candidates.append(f"{doc.strip()}#{ssec.strip()}")
+            for dkey in ("old_doc_id", "new_doc_id", "doc_id"):
+                doc = rec.get(dkey)
+                if isinstance(doc, str) and doc.strip():
+                    candidates.append(f"{doc.strip()}#{sec}")
+            candidates.append(sec)
+        entries.append((candidates, verdict))
+        if verdict == "mutated":
+            if old_text:
+                allowed.append(old_text)
+            if new_text:
+                allowed.append(new_text)
+        elif verdict == "added" and new_text:
+            allowed.append(new_text)
+        elif verdict == "deleted" and old_text:
+            forbidden.append(old_text)
+        nd_list = rec.get("numeric_deltas")
+        if isinstance(nd_list, (list, tuple)):
+            for nd in nd_list:
+                if not isinstance(nd, Mapping):
+                    continue
+                nd_old = _guard_first_str(nd, _GUARD_OLD_KEYS)
+                nd_new = _guard_first_str(nd, _GUARD_NEW_KEYS)
+                if verdict in ("mutated", "added") and nd_new:
+                    allowed.append(nd_new)
+                if verdict == "mutated" and nd_old:
+                    allowed.append(nd_old)
+                if verdict == "deleted" and nd_old:
+                    forbidden.append(nd_old)
+        if verdict == "mutated":
+            pair_old = _guard_first_str(rec, _GUARD_STRUCK_OLD_KEYS)
+            pair_new = _guard_first_str(rec, _GUARD_INSERTED_NEW_KEYS)
+            if not (pair_old and pair_new) \
+                    and isinstance(nd_list, (list, tuple)):
+                for nd in nd_list:
+                    if isinstance(nd, Mapping) \
+                            and str(nd.get("provenance") or "") == "redline":
+                        pair_old = pair_old or _guard_first_str(
+                            nd, (*_GUARD_STRUCK_OLD_KEYS, *_GUARD_OLD_KEYS))
+                        pair_new = pair_new or _guard_first_str(
+                            nd, (*_GUARD_INSERTED_NEW_KEYS, *_GUARD_NEW_KEYS))
+                        if pair_old and pair_new:
+                            break
+            if pair_old and pair_new:
+                pair_raw.append((list(candidates), pair_old, pair_new))
+        if verdict == "unchanged":
+            cosmetic_raw.add(sec)
+
+    _text_failed_groups: set[str] = set()
+    for group_key, verdict, raw_id, missing_text in _guard_pending_text:
+        grp = _guard_groups.get(group_key) or {"has_old": False, "has_new": False}
+        satisfied = (grp["has_old"] and grp["has_new"]) if verdict == "mutated" \
+            else grp["has_new"] if verdict == "added" else grp["has_old"]
+        if satisfied or group_key in _text_failed_groups:
+            continue
+        _text_failed_groups.add(group_key)
+        reasons.append(_guard_reason(
+            "PARTITION_MISMATCH", "diff",
+            f"locator {verdict} lineage {group_key!r} lacks {missing_text} "
+            f"(record {raw_id!r})"))
+
+    if isinstance(locator, Mapping) \
+            and isinstance(locator.get("partition"), Mapping):
+        dropped_raw = {str(x) for x in (locator.get("dropped_section_ids") or ())
+                       if isinstance(x, str)}
+        checked_raw = locator.get("checked_section_ids")
+        if isinstance(checked_raw, (list, tuple)):
+            checked_set = {str(x) for x in checked_raw if isinstance(x, str)}
+            if checked_set != (partition_raw | dropped_raw) \
+                    or (partition_raw & dropped_raw):
+                reasons.append(_guard_reason(
+                    "PARTITION_MISMATCH", "diff",
+                    "locator accounting violated: checked_section_ids != "
+                    "partition union dropped_section_ids (disjoint)"))
+        du_val = locator.get("dropped_ungrounded")
+        ud_val = locator.get("ungrounded_dropped")
+        if isinstance(du_val, (int, float)) and isinstance(ud_val, (int, float)) \
+                and not isinstance(du_val, bool) and not isinstance(ud_val, bool) \
+                and du_val != ud_val:
+            reasons.append(_guard_reason(
+                "PARTITION_MISMATCH", "diff",
+                f"locator dropped_ungrounded={du_val} != "
+                f"ungrounded_dropped={ud_val}"))
+
+    smap: Mapping[str, Any] = section_components if isinstance(
+        section_components, Mapping) else {}
+
+    def _resolve(candidates: Sequence[str]) -> list[str]:
+        for cand in candidates:
+            sec = cand.split("#")[-1]
+            for key in (cand, sec):
+                mapped = smap.get(key)
+                if isinstance(mapped, (list, tuple)):
+                    return [_guard_bare_id(x) for x in mapped
+                            if isinstance(x, str) and x.strip()]
+                if isinstance(mapped, str) and mapped.strip():
+                    return [_guard_bare_id(mapped)]
+                if isinstance(mapped, Mapping):
+                    return [_guard_bare_id(str(x)) for x in mapped]
+        for cand in candidates:
+            bare = _guard_bare_id(cand)
+            sec = bare.split("#")[-1]
+            if bare in all_bare:
+                return [bare]
+            if sec in all_bare:
+                return [sec]
+        return []
+
+    for candidates, verdict in entries:
+        targets = _resolve(candidates)
+        if not targets:
+            if enforce_resolution:
+                reasons.append(_guard_reason(
+                    "PARTITION_MISMATCH", "diff",
+                    f"locator id {candidates[0]!r} maps to no program component"))
+            continue
+        for bare in targets:
+            prev = verdicts.get(bare)
+            if prev is None or _GUARD_VERDICT_RANK[verdict] > _GUARD_VERDICT_RANK[prev]:
+                verdicts[bare] = verdict
+    cosmetic = {b for b in cosmetic_raw
+                if verdicts.get(_guard_bare_id(b)) == "unchanged"
+                or verdicts.get(b) == "unchanged"}
+    redline_pairs: list[dict[str, Any]] = []
+    for pcands, pair_old, pair_new in pair_raw:
+        comps = set(_resolve(pcands))
+        if comps:
+            redline_pairs.append({"components": comps,
+                                  "struck_old": pair_old,
+                                  "inserted_new": pair_new})
+    return verdicts, cosmetic, allowed, forbidden, redline_pairs
+
+
+def _guard_collect_field_refs(node: Any, out: set[str]) -> None:
+    if isinstance(node, Mapping):
+        ref = node.get("field")
+        if isinstance(ref, str) and ref.strip():
+            out.add(ref.strip())
+        for val in node.values():
+            _guard_collect_field_refs(val, out)
+    elif isinstance(node, (list, tuple)):
+        for val in node:
+            _guard_collect_field_refs(val, out)
+
+
+def _guard_eval(prog: RuleProgram, facts: Mapping[str, Any], items: Any,
+                docs_obj: Any, valid_as_of: Any, filed_as_of: Any,
+                derived_specs: Any, tables_reconciliation: Any,
+                item_expr: Any, temporal_rules: Any) -> dict[str, Any]:
+    trace = evaluate_program(
+        prog, dict(facts), items=list(items) if items else None,
+        docs=docs_obj, valid_as_of=valid_as_of, filed_as_of=filed_as_of,
+        derived_specs=derived_specs,
+        tables_reconciliation=tables_reconciliation,
+        item_expr=item_expr, temporal_rules=temporal_rules)
+    return trace.to_dict()
+
+
+def _guard_side_checks(label: str, unwrapped: Mapping[str, Any], docs_obj: Any,
+                       witness: Any, *, valid_as_of: Any, filed_as_of: Any,
+                       require_witness: bool, derived_specs: Any,
+                       tables_reconciliation: Any, item_expr: Any,
+                       temporal_rules: Any,
+                       union_doc_map: Any = None,
+                       union_eligible: Any = None,
+                       redline_doc_map: Any = None,
+                       redline_eligible: Any = None) -> tuple[
+        dict[str, Any], list[dict[str, Any]], Any, dict[tuple[str, str], dict[str, Any]]]:
+    report: dict[str, Any] = {
+        "program_id": None, "compile_ok": False, "grounded": False,
+        "witness_verified": False, "witness_mode": "none",
+        "envelope_status": unwrapped.get("status"),
+        "basket_ids": [], "condition_ids": [], "exception_ids": [],
+        "window_ids": [], "fact_names": [], "caller_asserted_facts": 0,
+        "ungrounded_count": 0, "unbounded_baskets": [],
+        "evaluated_verdict": None, "evaluated_outcome": None,
+        "union_grounded_facts": [], "union_grounded_count": 0,
+        "redline_grounded_before_facts": [],
+        "redline_grounded_before_count": 0,
+    }
+    reasons: list[dict[str, Any]] = []
+    facts: dict[str, Any] = dict(unwrapped.get("facts") or {})
+    items: list[Any] = list(unwrapped.get("items") or [])
+    report["fact_names"] = sorted(str(k) for k in facts)
+    if unwrapped.get("envelope"):
+        status = unwrapped.get("status")
+        if status is not None and status != "COMPILED":
+            reasons.append(_guard_reason(
+                "COMPILE_NOT_CLEAN", label,
+                f"synthesis status {status!r} is not COMPILED"))
+        hist = unwrapped.get("hist")
+        if isinstance(hist, (list, tuple)) and hist and hist[-1]:
+            reasons.append(_guard_reason(
+                "COMPILE_NOT_CLEAN", label,
+                "last synthesis round carries diagnostics"))
+    program_raw = unwrapped.get("program")
+    if program_raw is None:
+        reasons.append(_guard_reason(
+            "COMPILE_NOT_CLEAN", label, "program is missing"))
+        return report, reasons, None, {}
+    try:
+        prog = compile_rule_program(program_raw)
+    except Exception as exc:
+        reasons.append(_guard_reason(
+            "COMPILE_NOT_CLEAN", label, f"program does not compile: {exc}"))
+        return report, reasons, None, {}
+    report["program_id"] = prog.program_id
+    report["compile_ok"] = not any(
+        r["code"] == "COMPILE_NOT_CLEAN" for r in reasons)
+    comps = _guard_components(prog)
+    report["basket_ids"] = sorted(i for (k, i) in comps if k == "basket")
+    report["condition_ids"] = sorted(i for (k, i) in comps if k == "condition")
+    report["exception_ids"] = sorted(i for (k, i) in comps if k == "exception")
+    report["window_ids"] = sorted(i for (k, i) in comps if k == "window")
+    if not prog.baskets and not prog.exceptions:
+        reasons.append(_guard_reason(
+            "VACUOUS_PROGRAM", label, "program declares no baskets or exceptions"))
+    elif not prog.baskets and not prog.conditions:
+        reasons.append(_guard_reason(
+            "VACUOUS_PROGRAM", label,
+            "program declares no baskets or conditions; capacity undefined"))
+
+    doc_map = _guard_doc_map(docs_obj)
+    ungrounded = 0
+    caller_asserted = 0
+    union_grounded: list[str] = []
+    union_ok_names = union_eligible if isinstance(union_eligible, (set, frozenset)) \
+        else set()
+    union_map = union_doc_map if isinstance(union_doc_map, Mapping) else {}
+    redline_grounded: list[str] = []
+    redline_ok_names = redline_eligible \
+        if isinstance(redline_eligible, (set, frozenset)) else set()
+    redline_map = redline_doc_map if isinstance(redline_doc_map, Mapping) else {}
+    for name, rec in facts.items():
+        if not isinstance(rec, Mapping) or "value" not in rec:
+            caller_asserted += 1
+            continue
+        verb = rec.get("verbatim")
+        derived = bool(rec.get("derived")) \
+            or isinstance(rec.get("derivation"), Mapping)
+        if derived and not (isinstance(verb, str) and verb.strip()):
+            continue
+        if not (isinstance(verb, str) and verb.strip()):
+            reasons.append(_guard_reason(
+                "UNGROUNDED_VERBATIM", label,
+                f"fact {name!r} carries no verbatim"))
+            ungrounded += 1
+            continue
+        if rec.get("grounded") is False:
+            reasons.append(_guard_reason(
+                "UNGROUNDED_VERBATIM", label,
+                f"fact {name!r} is marked ungrounded"))
+            ungrounded += 1
+            continue
+        if doc_map and not _guard_locate_ok(verb, rec.get("doc_id"), doc_map):
+            # Attested inherited facts may ground in the union corpus
+            # (after docs else before docs); counted when only the
+            # before side grounds them. Eligibility (attestation +
+            # unchanged referencing components) decided by the caller.
+            if str(name) in union_ok_names and union_map \
+                    and _guard_locate_ok(verb, rec.get("doc_id"), union_map):
+                union_grounded.append(str(name))
+            elif str(name) in redline_ok_names and redline_map:
+                # Pair provenance (ingest struck span + inserted sibling)
+                # was validated by the caller; fact-to-pair match too.
+                redline_grounded.append(str(name))
+            else:
+                reasons.append(_guard_reason(
+                    "UNGROUNDED_VERBATIM", label,
+                    f"fact {name!r} verbatim does not locate exact in side docs"))
+                ungrounded += 1
+                continue
+        elif not doc_map and ((union_map and str(name) in union_ok_names)
+                              or (redline_map and str(name) in redline_ok_names)):
+            if str(name) in redline_ok_names and redline_map \
+                    and str(name) not in union_ok_names:
+                redline_grounded.append(str(name))
+            elif union_map and _guard_locate_ok(verb, rec.get("doc_id"), union_map):
+                union_grounded.append(str(name))
+            else:
+                reasons.append(_guard_reason(
+                    "UNGROUNDED_VERBATIM", label,
+                    f"fact {name!r} verbatim does not locate exact in side docs"))
+                ungrounded += 1
+                continue
+        if _guard_parity_ok(rec, verb) is False:
+            reasons.append(_guard_reason(
+                "UNGROUNDED_VERBATIM", label,
+                f"fact {name!r} value does not appear in its verbatim"))
+            ungrounded += 1
+    for idx, item in enumerate(items):
+        if not isinstance(item, Mapping):
+            continue
+        verb = item.get("verbatim")
+        if isinstance(verb, str) and verb.strip() and doc_map:
+            iid = str(item.get("item_id") or item.get("id") or idx)
+            if not _guard_locate_ok(verb, item.get("doc_id"), doc_map):
+                reasons.append(_guard_reason(
+                    "UNGROUNDED_VERBATIM", label,
+                    f"item {iid!r} verbatim does not locate exact in side docs"))
+                ungrounded += 1
+    for b in prog.baskets:
+        if b.per_item_cap is not None and b.aggregate_cap is None:
+            report["unbounded_baskets"].append(str(b.basket_id))
+            lbl = b.label or ""
+            if not lbl.strip():
+                reasons.append(_guard_reason(
+                    "UNGROUNDED_VERBATIM", label,
+                    f"uncapped basket {b.basket_id!r} carries no presence label"))
+                ungrounded += 1
+            elif doc_map and not _guard_locate_ok(lbl, None, doc_map):
+                reasons.append(_guard_reason(
+                    "UNGROUNDED_VERBATIM", label,
+                    f"uncapped basket {b.basket_id!r} label does not locate exact"))
+                ungrounded += 1
+    for w in prog.temporal_windows:
+        field = w.field if isinstance(w.field, Mapping) else {}
+        wverb = field.get("verbatim")
+        if isinstance(wverb, str) and wverb.strip():
+            if doc_map and not _guard_locate_ok(wverb, field.get("doc_id"), doc_map):
+                reasons.append(_guard_reason(
+                    "UNGROUNDED_VERBATIM", label,
+                    f"window {w.window_id!r} verbatim does not locate exact"))
+                ungrounded += 1
+                continue
+            dates = _guard_dates_in_text(wverb)
+            spec_dates = {d for d in (w.valid_from, w.valid_to, w.as_of,
+                                      w.filed_as_of) if d}
+            if dates and not dates <= spec_dates:
+                reasons.append(_guard_reason(
+                    "UNGROUNDED_VERBATIM", label,
+                    f"window {w.window_id!r} verbatim dates "
+                    f"{sorted(dates - spec_dates)} match no spec date"))
+                ungrounded += 1
+    report["union_grounded_facts"] = sorted(union_grounded)
+    report["union_grounded_count"] = len(union_grounded)
+    report["redline_grounded_before_facts"] = sorted(redline_grounded)
+    report["redline_grounded_before_count"] = len(redline_grounded)
+    report["caller_asserted_facts"] = caller_asserted
+    report["ungrounded_count"] = ungrounded
+    report["grounded"] = ungrounded == 0
+
+    # Witness verification through a fresh evaluate_program run.
+    solve_dict: Any = None
+    wit_items: list[Any] | None = None
+    explicit = False
+    mode = "none"
+    if isinstance(witness, Mapping) and ("witness_items" in witness or "witness" in witness):
+        solve_dict = witness
+        wit_items = list(witness.get("witness_items") or witness.get("witness") or [])
+        explicit = True
+        mode = "solve_witness"
+    elif isinstance(witness, (list, tuple)):
+        wit_items = list(witness)
+        explicit = True
+        mode = "explicit_witness"
+    elif witness is not None:
+        reasons.append(_guard_reason(
+            "WITNESS_UNVERIFIED", label,
+            "witness must be a solve result mapping or an item list"))
+        wit_items = []
+        explicit = True
+        mode = "explicit_witness"
+    else:
+        wit_items = list(items)
+        mode = "items" if wit_items else "none"
+    report["witness_mode"] = mode
+
+    # Redline-grounded before facts are guard-located in after docs;
+    # evaluate prescan on before docs would flag them ungrounded.
+    eval_docs = None if (label == "before" and redline_grounded) else docs_obj
+    # Envelope fallback: solver context surfaced by synthesis wins only
+    # when the caller supplied none (explicit caller values prevail).
+    side_derived = derived_specs if derived_specs is not None \
+        else unwrapped.get("derived_specs")
+    side_tables = tables_reconciliation \
+        if tables_reconciliation is not None \
+        else unwrapped.get("tables_reconciliation")
+
+    def _eval_items(eval_items: Any) -> tuple[dict[str, Any] | None, str | None]:
+        try:
+            payload = _guard_eval(prog, facts, eval_items, eval_docs, valid_as_of,
+                                  filed_as_of, side_derived,
+                                  side_tables, item_expr, temporal_rules)
+        except Exception as exc:
+            return None, str(exc)[:200]
+        report["evaluated_verdict"] = payload.get("verdict")
+        report["evaluated_outcome"] = payload.get("outcome")
+        return payload, None
+
+    def _filtered_errors(payload: Mapping[str, Any], eval_items: Any) -> list[Any]:
+        wit_baskets = {str(it.get("basket_id")) for it in (eval_items or [])
+                       if isinstance(it, Mapping) and it.get("basket_id")}
+        return [e for e in (payload.get("errors") or [])
+                if not (isinstance(e, Mapping)
+                        and str(e.get("code")) == "MISSING_ITEMS"
+                        and str(e.get("node_id")) not in wit_baskets)]
+
+    evaluated_zero = False
+    if solve_dict is not None:
+        notes = solve_dict.get("notes") or []
+        truncated = any("truncat" in str(n).lower() for n in notes)
+        if truncated:
+            reasons.append(_guard_reason(
+                "SOLVE_UNVERIFIED", label,
+                "solve search truncated; capacity claim is a lower bound"))
+        solve_status = str(solve_dict.get("status") or "")
+        if (solve_dict.get("ok") is False or solve_status == "NEEDS_REVIEW"
+                or str(solve_dict.get("capacity_status") or "") == "NEEDS_REVIEW") \
+                and not truncated:
+            if solve_status == "NO_ALLOW_PATH":
+                evaluated_zero = True
+            elif label == "before" and redline_grounded:
+                pass  # defer to guard eval below (docs-free prescan)
+            else:
+                reasons.append(_guard_reason(
+                    "SOLVE_UNVERIFIED", label,
+                    f"solve status {solve_status!r} is not verified"))
+    if evaluated_zero:
+        payload, err = _eval_items([])
+        if payload is None:
+            reasons.append(_guard_reason(
+                "SOLVE_UNVERIFIED", label, f"zero-capacity eval raised: {err}"))
+        else:
+            problems: list[str] = []
+            if _filtered_errors(payload, []):
+                problems.append("zero-capacity eval carries errors")
+            if payload.get("breached_any"):
+                problems.append("zero-capacity eval breaches a basket")
+            if any(str(b.get("status")) == "needs_review"
+                   for b in (payload.get("baskets") or []) if isinstance(b, Mapping)):
+                problems.append("zero-capacity eval leaves a basket needs_review")
+            if problems:
+                reasons.append(_guard_reason(
+                    "SOLVE_UNVERIFIED", label, "; ".join(problems)))
+            else:
+                report["witness_verified"] = True
+                report["witness_mode"] = "evaluated_zero"
+    elif explicit:
+        payload, err = _eval_items(wit_items)
+        if payload is None:
+            reasons.append(_guard_reason(
+                "WITNESS_UNVERIFIED", label,
+                f"witness evaluation raised: {err}"))
+        else:
+            problems = []
+            filtered = _filtered_errors(payload, wit_items)
+            if filtered:
+                codes = sorted({str(e.get("code")) for e in filtered
+                                if isinstance(e, Mapping)})
+                problems.append(f"witness trace errors {codes}")
+            if str(payload.get("verdict")) != "COMPLIANT_CERTIFIED":
+                problems.append(f"witness verdict {payload.get('verdict')!r}")
+            if str(payload.get("outcome")) != "ALLOW":
+                problems.append(f"witness outcome {payload.get('outcome')!r}")
+            if payload.get("breached_any"):
+                problems.append("witness breaches a basket")
+            wit_baskets = {str(it.get("basket_id")) for it in (wit_items or [])
+                           if isinstance(it, Mapping) and it.get("basket_id")}
+            for b in payload.get("baskets") or ():
+                if isinstance(b, Mapping) and str(b.get("basket_id")) in wit_baskets \
+                        and str(b.get("status")) == "needs_review":
+                    problems.append(
+                        f"witness basket {b.get('basket_id')!r} needs_review")
+            trace_errors = validate_program_trace(
+                payload if isinstance(payload, Mapping) else {})
+            if trace_errors:
+                problems.append(f"trace invalid: {trace_errors[:2]}")
+            eval_date = valid_as_of if isinstance(valid_as_of, str) \
+                and _GUARD_ISO_DATE_RE.fullmatch(valid_as_of.strip()) else None
+            if eval_date:
+                for it in wit_items or ():
+                    if not isinstance(it, Mapping):
+                        continue
+                    basket = prog.basket_by_id(str(it.get("basket_id") or ""))
+                    win_id = getattr(basket, "temporal_window_id", None) if basket else None
+                    if not win_id:
+                        continue
+                    win = prog.window_by_id(str(win_id))
+                    if win is None:
+                        continue
+                    day = eval_date.strip()
+                    if (win.valid_from and day < win.valid_from) \
+                            or (win.valid_to and day > win.valid_to):
+                        problems.append(
+                            f"witness basket {basket.basket_id!r} window "
+                            f"{win.window_id!r} inactive at {day}")
+                        break
+            if problems:
+                # A solve-derived claim that fails re-verification is a
+                # solve problem; a caller-supplied list is a witness problem.
+                code = "SOLVE_UNVERIFIED" if solve_dict is not None \
+                    else "WITNESS_UNVERIFIED"
+                reasons.append(_guard_reason(code, label, "; ".join(problems)))
+            else:
+                report["witness_verified"] = True
+    elif mode == "items":
+        payload, err = _eval_items(wit_items)
+        if payload is None:
+            reasons.append(_guard_reason(
+                "WITNESS_UNVERIFIED", label,
+                f"item evaluation raised: {err}"))
+        else:
+            filtered = _filtered_errors(payload, wit_items)
+            non_missing = [e for e in filtered
+                           if str((e or {}).get("code")) != "MISSING_ITEMS"]
+            trace_errors = validate_program_trace(
+                payload if isinstance(payload, Mapping) else {})
+            if non_missing or (filtered and str(payload.get("verdict")) == "NEEDS_REVIEW") \
+                    or trace_errors:
+                reasons.append(_guard_reason(
+                    "WITNESS_UNVERIFIED", label,
+                    "side items do not evaluate cleanly"))
+            else:
+                report["witness_verified"] = True
+    else:
+        if require_witness:
+            reasons.append(_guard_reason(
+                "WITNESS_UNVERIFIED", label,
+                "no witness or side items supplied for verification"))
+    return report, reasons, prog, comps
+
+
+def _guard_input_texts(entry: Any) -> list[str] | None:
+    if isinstance(entry, str):
+        return [entry]
+    if isinstance(entry, Mapping):
+        out: list[str] = []
+        for key in _GUARD_TEXT_FIELDS:
+            val = entry.get(key)
+            if isinstance(val, str) and val.strip():
+                out.append(val)
+            elif key == "messages" and isinstance(val, (list, tuple)):
+                for msg in val:
+                    if isinstance(msg, Mapping):
+                        for mk in ("content", "text"):
+                            if isinstance(msg.get(mk), str) and msg[mk].strip():
+                                out.append(msg[mk])
+                    elif isinstance(msg, str) and msg.strip():
+                        out.append(msg)
+        return out or None
+    if isinstance(entry, (list, tuple)):
+        out = []
+        for sub in entry:
+            texts = _guard_input_texts(sub)
+            if texts:
+                out.extend(texts)
+        return out or None
+    return None
+
+
+def guard_program_diff(before: Any, after: Any, *, locator: Any = None,
+                       section_components: Any = None,
+                       facts_before: Any = None, facts_after: Any = None,
+                       items_before: Any = None, items_after: Any = None,
+                       docs: Any = None, docs_before: Any = None,
+                       docs_after: Any = None,
+                       witness_before: Any = None, witness_after: Any = None,
+                       proposer_inputs: Any = None, call_log: Any = None,
+                       mutated_texts: Any = None, unchanged_texts: Any = None,
+                       attested_inherited_facts: Any = None,
+                       valid_as_of: Any = None, filed_as_of: Any = None,
+                       require_witness: bool = True,
+                       derived_specs: Any = None,
+                       tables_reconciliation: Any = None,
+                       item_expr: Any = None,
+                       temporal_rules: Any = None) -> dict[str, Any]:
+    """Fail-closed grounding & symmetry gate for a before/after pair.
+
+    ``before``/``after`` each accept a SynthesizedProgram (or its
+    ``to_dict()`` envelope), a RuleProgram, a raw program dict, or a
+    ``(program, facts[, items])`` tuple; explicit facts/items kwargs
+    override envelope values. ``locator`` is required: the canonical
+    mapping with ``partition``/``deltas``/``unchanged_section_ids`` (or a
+    bare partition mapping, or a delta record list). Ids are section
+    ids (``doc#sec``); ``section_components`` maps a section key to the
+    program component ids compiled from it (identity by bare id is the
+    fallback). ``witness_before``/``witness_after`` accept
+    solve_max_capacity result mappings (their witness_items are
+    re-verified) or explicit item lists; with neither, side items are
+    evaluated and clean evaluation is required. ``docs_before`` /
+    ``docs_after`` (or shared ``docs``) ground verbatims per side.
+    ``valid_as_of``/``filed_as_of`` are shared by both sides.
+    ``proposer_inputs`` (alias ``call_log``) with ``mutated_texts`` /
+    ``unchanged_texts`` enables the $0 cost audit: every textual call
+    input must carry mutated clause text and no unchanged clause text.
+    ``attested_inherited_facts`` names facts_after entries the caller
+    attests were inherited unchanged from the before side; only those
+    facts, and only when every referencing component (basket caps and
+    conditions in the after program) carries an unchanged locator
+    verdict (or no verdict with identical definition), may ground in
+    the union corpus (after docs else before docs). Union-grounded
+    facts are listed in the after report and mirrored top-level.
+    Before-side facts may alternatively ground via a locator redline
+    pair (``struck_old_verbatim`` + ``inserted_new_verbatim`` on a
+    modified delta): the struck-old text must match an ingest-produced
+    struck span in the after docs and the inserted sibling must locate
+    unstruck there; relied-on facts are listed in the before report
+    and mirrored top-level as ``redline_grounded_before_facts``.
+
+    Returns {ok, status VERIFIED|UNRESOLVED_CLAUSE_DIFF, code, reasons,
+    before, after, partition, cost_audit, capacity_before/after and
+    delta_usd/delta_pct (always None here), cost_usd 0.0}. Reason codes:
+    LOCATOR_REQUIRED, PARTITION_MISMATCH, ASYMMETRIC_COMPILATION,
+    COMPILE_NOT_CLEAN, VACUOUS_PROGRAM, UNGROUNDED_VERBATIM,
+    FACT_KIND_DRIFT, WITNESS_UNVERIFIED, SOLVE_UNVERIFIED, COST_LEAK.
+    """
+    eval_opts = {"valid_as_of": valid_as_of, "filed_as_of": filed_as_of,
+                 "require_witness": bool(require_witness),
+                 "derived_specs": derived_specs,
+                 "tables_reconciliation": tables_reconciliation,
+                 "item_expr": item_expr, "temporal_rules": temporal_rules}
+    unw_b = _guard_unwrap(before, facts_before, items_before)
+    unw_a = _guard_unwrap(after, facts_after, items_after)
+    docs_b_obj = docs_before if docs_before is not None else docs
+    docs_a_obj = docs_after if docs_after is not None else docs
+
+    def _precompile(unw: Mapping[str, Any]) -> tuple[Any, dict[tuple[str, str], Any]]:
+        raw_prog = unw.get("program")
+        if raw_prog is None:
+            return None, {}
+        try:
+            compiled0 = compile_rule_program(raw_prog)
+        except Exception:
+            return None, {}
+        return compiled0, _guard_components(compiled0)
+
+    prog_b0, comps_b0 = _precompile(unw_b)
+    prog_a0, comps_a0 = _precompile(unw_a)
+    both0 = prog_b0 is not None and prog_a0 is not None
+    all_bare0 = {i for (_k, i) in comps_b0} | {i for (_k, i) in comps_a0}
+    diff_reasons: list[dict[str, Any]] = []
+    verdicts: dict[str, str] = {}
+    cosmetic_ids: set[str] = set()
+    derived_allowed: list[str] = []
+    derived_forbidden: list[str] = []
+    redline_pairs: list[dict[str, Any]] = []
+    if locator is None:
+        diff_reasons.append(_guard_reason(
+            "LOCATOR_REQUIRED", "diff",
+            "locator verdicts are required; inferred partitions are refused"))
+    else:
+        verdicts, cosmetic_ids, derived_allowed, derived_forbidden, \
+            redline_pairs = _guard_parse_locator(
+                locator, all_bare0, section_components, both0, diff_reasons)
+    # Union-grounding eligibility for attested inherited facts (after
+    # side only): attested name + every referencing component unchanged
+    # (or verdict-less with identical definition). A referencing
+    # component with a mutated/added/deleted verdict rejects outright.
+    union_eligible: set[str] = set()
+    union_doc_map: dict[str, Any] = {}
+    attested_names = {str(x) for x in (attested_inherited_facts or ())
+                      if isinstance(x, str)}
+    if attested_names and prog_a0 is not None:
+        facts_a_map = unw_a.get("facts") or {}
+        referencing: dict[str, set[str]] = {}
+        for bspec in prog_a0.baskets:
+            fnames: set[str] = set()
+            _guard_collect_field_refs(bspec.per_item_cap, fnames)
+            _guard_collect_field_refs(bspec.aggregate_cap, fnames)
+            for fname in fnames:
+                referencing.setdefault(fname, set()).add(str(bspec.basket_id))
+        for cspec in prog_a0.conditions:
+            fnames = set()
+            _guard_collect_field_refs(cspec.expr, fnames)
+            for fname in fnames:
+                referencing.setdefault(fname, set()).add(str(cspec.condition_id))
+        identical_map: dict[str, bool] = {}
+        for bare0 in all_bare0:
+            ent_b0 = {k: v for (k, i), v in comps_b0.items() if i == bare0}
+            ent_a0 = {k: v for (k, i), v in comps_a0.items() if i == bare0}
+            identical_map[bare0] = bool(ent_b0) and ent_b0 == ent_a0
+        for fname in sorted(attested_names & set(facts_a_map)):
+            comp_refs = referencing.get(fname) or set()
+            if not comp_refs:
+                continue
+            bad = sorted(c for c in comp_refs
+                         if verdicts.get(c) in ("mutated", "added", "deleted"))
+            if bad:
+                diff_reasons.append(_guard_reason(
+                    "PARTITION_MISMATCH", "after",
+                    f"attested inherited fact {fname!r} references "
+                    f"locator-{verdicts[bad[0]]} component {bad[0]!r}; "
+                    "attestation/locator mismatch"))
+                continue
+            if all(verdicts.get(c) == "unchanged"
+                   or (c not in verdicts and identical_map.get(c, False))
+                   for c in comp_refs):
+                union_eligible.add(fname)
+        if union_eligible:
+            union_doc_map = _guard_doc_map(docs_b_obj)
+    # Redline eligibility (before side only): valid pair (ingest struck
+    # span for struck-old + inserted sibling unstruck in same after
+    # doc) + fact field-refed by a component the pair resolves to with
+    # mutated verdict + fact verbatim matches struck-old text.
+    redline_eligible: set[str] = set()
+    redline_doc_map: dict[str, Any] = {}
+    if redline_pairs and prog_b0 is not None:
+        docs_a_map0 = _guard_doc_map(docs_a_obj)
+        valid_pairs = [p for p in redline_pairs
+                       if _guard_redline_pair_valid(
+                           p.get("struck_old"), p.get("inserted_new"),
+                           docs_a_map0)]
+        if valid_pairs:
+            refs_b: dict[str, set[str]] = {}
+            for bspec in prog_b0.baskets:
+                fnames = set()
+                _guard_collect_field_refs(bspec.per_item_cap, fnames)
+                _guard_collect_field_refs(bspec.aggregate_cap, fnames)
+                for fname in fnames:
+                    refs_b.setdefault(fname, set()).add(str(bspec.basket_id))
+            for cspec in prog_b0.conditions:
+                fnames = set()
+                _guard_collect_field_refs(cspec.expr, fnames)
+                for fname in fnames:
+                    refs_b.setdefault(fname, set()).add(str(cspec.condition_id))
+            facts_b_map0 = unw_b.get("facts") or {}
+            for fname, comp_refs in refs_b.items():
+                rec_b0 = facts_b_map0.get(fname)
+                if not isinstance(rec_b0, Mapping):
+                    continue
+                verb_b0 = rec_b0.get("verbatim")
+                if not (isinstance(verb_b0, str) and verb_b0.strip()):
+                    continue
+                for pair in valid_pairs:
+                    inter = comp_refs & set(pair.get("components") or ())
+                    if not inter:
+                        continue
+                    if not any(verdicts.get(c) == "mutated" for c in inter):
+                        continue
+                    if _guard_text_match(verb_b0, pair.get("struck_old")):
+                        redline_eligible.add(fname)
+                        break
+            if redline_eligible:
+                redline_doc_map = docs_a_map0
+    rep_b, rea_b, prog_b, comps_b = _guard_side_checks(
+        "before", unw_b, docs_b_obj, witness_before,
+        redline_doc_map=redline_doc_map, redline_eligible=redline_eligible,
+        **eval_opts)
+    rep_a, rea_a, prog_a, comps_a = _guard_side_checks(
+        "after", unw_a, docs_a_obj, witness_after,
+        union_doc_map=union_doc_map, union_eligible=union_eligible,
+        **eval_opts)
+    both_compiled = prog_b is not None and prog_a is not None
+    all_bare = {i for (_k, i) in comps_b} | {i for (_k, i) in comps_a}
+    changed: list[str] = []
+    if both_compiled and locator is not None:
+        grouped: dict[str, dict[str, dict[str, Any]]] = {}
+        for bare in sorted(all_bare):
+            ent_b = {k: v for (k, i), v in comps_b.items() if i == bare}
+            ent_a = {k: v for (k, i), v in comps_a.items() if i == bare}
+            same = ent_b == ent_a
+            if ent_b and ent_a and not same:
+                changed.append(bare)
+            verdict = verdicts.get(bare)
+            if verdict == "unchanged":
+                if not ent_b or not ent_a:
+                    diff_reasons.append(_guard_reason(
+                        "ASYMMETRIC_COMPILATION", "diff",
+                        f"unchanged component {bare!r} missing on one side"))
+                elif not same:
+                    diff_reasons.append(_guard_reason(
+                        "ASYMMETRIC_COMPILATION", "diff",
+                        f"unchanged component {bare!r} definitions differ"))
+            elif verdict == "mutated":
+                if not ent_b or not ent_a:
+                    diff_reasons.append(_guard_reason(
+                        "PARTITION_MISMATCH", "diff",
+                        f"locator-modified component {bare!r} missing on one side"))
+            elif verdict == "added":
+                if ent_b or not ent_a:
+                    diff_reasons.append(_guard_reason(
+                        "PARTITION_MISMATCH", "diff",
+                        f"locator-added component {bare!r} is not after-only"))
+            elif verdict == "deleted":
+                if ent_a or not ent_b:
+                    diff_reasons.append(_guard_reason(
+                        "PARTITION_MISMATCH", "diff",
+                        f"locator-deleted component {bare!r} is not before-only"))
+            else:
+                if ent_b and ent_a:
+                    if not same:
+                        diff_reasons.append(_guard_reason(
+                            "ASYMMETRIC_COMPILATION", "diff",
+                            f"component {bare!r} differs with no locator verdict"))
+                elif ent_b or ent_a:
+                    side = "before" if ent_b else "after"
+                    diff_reasons.append(_guard_reason(
+                        "ASYMMETRIC_COMPILATION", "diff",
+                        f"component {bare!r} present only in {side} "
+                        "with no locator verdict"))
+        # Kind/currency/unit drift on caps of unchanged baskets.
+        facts_b = dict(unw_b.get("facts") or {})
+        facts_a = dict(unw_a.get("facts") or {})
+        for bare in sorted(all_bare):
+            if verdicts.get(bare) != "unchanged":
+                continue
+            def_b = comps_b.get(("basket", bare))
+            def_a = comps_a.get(("basket", bare))
+            if def_b is None or def_a is None:
+                continue
+            names: set[str] = set()
+            for defn in (def_b, def_a):
+                _guard_collect_field_refs(defn.get("per_item_cap"), names)
+                _guard_collect_field_refs(defn.get("aggregate_cap"), names)
+            for name in sorted(names):
+                rec_b = facts_b.get(name)
+                rec_a = facts_a.get(name)
+                if rec_b is None or rec_a is None:
+                    continue
+                wrap_b = rec_b if isinstance(rec_b, Mapping) else {"value": rec_b}
+                wrap_a = rec_a if isinstance(rec_a, Mapping) else {"value": rec_a}
+                try:
+                    type_b = _typed_of_record(wrap_b)
+                    type_a = _typed_of_record(wrap_a)
+                except Exception:
+                    continue
+                drift = False
+                if type_b.get("kind") in _NUMERIC_KINDS \
+                        and type_a.get("kind") in _NUMERIC_KINDS:
+                    try:
+                        _check_commensurate(type_b, type_a, f"fact {name!r}")
+                        _check_commensurate(type_a, type_b, f"fact {name!r}")
+                    except Exception:
+                        drift = True
+                elif type_b.get("kind") and type_a.get("kind") \
+                        and type_b.get("kind") != type_a.get("kind"):
+                    drift = True
+                if drift:
+                    diff_reasons.append(_guard_reason(
+                        "FACT_KIND_DRIFT", "diff",
+                        f"unchanged basket {bare!r} cap fact {name!r} kind/"
+                        "currency/unit drift between sides"))
+    # $0 cost audit over proposer call inputs.
+    cost_audit = {"audited": False, "calls": 0, "leaks": 0, "unverifiable": 0}
+    cost_reasons: list[dict[str, Any]] = []
+    inputs = proposer_inputs if proposer_inputs is not None else call_log
+    if inputs is not None:
+        cost_audit["audited"] = True
+        allowed_src = mutated_texts if mutated_texts is not None else derived_allowed
+        forbidden_src = unchanged_texts if unchanged_texts is not None \
+            else derived_forbidden
+        allowed_chunks = [_guard_norm_text(t) for t in (allowed_src or [])
+                          if len(_guard_norm_text(t)) >= _GUARD_CHUNK_MIN]
+        forbidden_chunks = [_guard_norm_text(t) for t in (forbidden_src or [])
+                            if len(_guard_norm_text(t)) >= _GUARD_CHUNK_MIN]
+        entries = list(inputs) if isinstance(inputs, (list, tuple)) else [inputs]
+        for entry in entries:
+            texts = _guard_input_texts(entry)
+            if texts is None:
+                cost_audit["unverifiable"] += 1
+                continue
+            cost_audit["calls"] += 1
+            leaked = False
+            for text in texts:
+                tn = _guard_norm_text(text)
+                if len(tn) < _GUARD_CHUNK_MIN:
+                    continue
+                if any(fc in tn for fc in forbidden_chunks):
+                    leaked = True
+                    break
+                if not any(ac in tn or tn in ac for ac in allowed_chunks):
+                    leaked = True
+                    break
+            if leaked:
+                cost_audit["leaks"] += 1
+                cost_reasons.append(_guard_reason(
+                    "COST_LEAK", "cost",
+                    "proposer input carries unchanged text or no mutated "
+                    f"text: {str(texts[0] if texts else '')[:120]!r}"))
+    reasons = rea_b + rea_a + diff_reasons + cost_reasons
+    ok = not reasons
+    partition = {
+        "unchanged": sorted(b for b, v in verdicts.items() if v == "unchanged"),
+        "mutated": sorted(b for b, v in verdicts.items() if v == "mutated"),
+        "added": sorted(b for b, v in verdicts.items() if v == "added"),
+        "deleted": sorted(b for b, v in verdicts.items() if v == "deleted"),
+        "cosmetic": sorted(cosmetic_ids),
+        "changed": sorted(changed),
+    }
+    return {
+        "ok": ok,
+        "status": "VERIFIED" if ok else UNRESOLVED_CLAUSE_DIFF,
+        "code": "OK" if ok else reasons[0]["code"],
+        "reasons": reasons,
+        "before": rep_b,
+        "after": rep_a,
+        "partition": partition,
+        "union_grounded_facts": list(rep_a.get("union_grounded_facts") or []),
+        "redline_grounded_before_facts": list(
+            rep_b.get("redline_grounded_before_facts") or []),
+        "cost_audit": cost_audit,
+        "capacity_before": None,
+        "capacity_after": None,
+        "delta_usd": None,
+        "delta_pct": None,
+        "cost_usd": 0.0,
+        "guard_version": GUARD_VERSION,
+    }
+# ---------------------------------------------------------------------------
+# Leg 46.2: before/after economic diff (diff_program_capacity)
+#
+# $0 structured diff over two compiled programs: solve_max_capacity on
+# both sides under one shared date context, solve_tipping_point when a
+# numeric target is resolvable, find_temporal_cliffs when temporal
+# windows exist. Sign convention: every delta is POST minus PRE
+# (after - before). Deltas are numeric only when both sides are finite
+# (both_finite rule); UNBOUNDED / NEEDS_REVIEW are never coerced to 0.
+#
+# GUARD: guard_program_diff (slice 46.3, same module) is the sole
+# symmetry/grounding predicate; this section delegates to it via
+# globals() lookup and emits deltas only on its VERIFIED verdict. On
+# UNRESOLVED_CLAUSE_DIFF the guard's status/code/reasons/partition are
+# surfaced verbatim and all delta/capacity/alert fields are None/empty.
+# ---------------------------------------------------------------------------
+
+DIFF_CAPACITY_VERSION = "1.0"
+_DPC_UNRESOLVED = "UNRESOLVED_CLAUSE_DIFF"
+_DPC_SIGN = "delta = after - before (post minus pre)"
+
+__all__ += ["DIFF_CAPACITY_VERSION", "diff_program_capacity"]
+
+
+def _dpc_unwrap(obj: Any) -> tuple[Any, dict[str, Any], Any, Any, Any]:
+    """(program, facts, items, tables_reconciliation, derived_specs)."""
+    if isinstance(obj, RuleProgram) or isinstance(obj, dict) and \
+            ("program_id" in obj or "baskets" in obj or "exceptions" in obj
+             or "predicate" in obj):
+        return obj, {}, None, None, None
+    prog = getattr(obj, "program", None)
+    if prog is not None and hasattr(obj, "status"):
+        facts = getattr(obj, "facts", None) or {}
+        return prog, dict(facts) if isinstance(facts, Mapping) else {}, \
+            getattr(obj, "items", None), \
+            getattr(obj, "tables_reconciliation", None), \
+            getattr(obj, "derived_specs", None)
+    if isinstance(obj, Mapping) and "program" in obj:
+        facts = obj.get("facts") or {}
+        return obj.get("program"), dict(facts) if isinstance(facts, Mapping) \
+            else {}, obj.get("items"), obj.get("tables_reconciliation"), \
+            obj.get("derived_specs")
+    return obj, {}, None, None, None
+
+
+def _dpc_num(v: Any) -> float | None:
+    return float(v) if _tip_is_num(v) else None
+
+
+def _dpc_cap_value(res: Mapping[str, Any]) -> Any:
+    v = res.get("capacity")
+    if v is None and "max_capacity" in res:
+        v = res.get("max_capacity")
+    if _tip_is_num(v):
+        return _round6(float(v))
+    if v == "UNBOUNDED":
+        return "UNBOUNDED"
+    return None
+
+
+def _dpc_side_caps(res: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for comp in list(res.get("candidates") or []) + list(res.get("components") or []):
+        if not isinstance(comp, Mapping):
+            continue
+        bid = comp.get("basket_id")
+        key = str(bid) if bid is not None else "__basketless__"
+        out[key] = dict(comp)
+    return out
+
+
+def _dpc_components(prog: RuleProgram) -> dict[str, dict[str, Any]]:
+    """Id -> spec maps per component group, for partition/asymmetry checks."""
+    baskets = {str(b.basket_id): b for b in prog.baskets}
+    exceptions = {str(e.exception_id): e for e in prog.exceptions}
+    conditions = {str(c.condition_id): c for c in prog.conditions}
+    windows = {str(w.window_id): w for w in prog.temporal_windows}
+    return {"baskets": baskets, "exceptions": exceptions,
+            "conditions": conditions, "windows": windows}
+
+
+def _dpc_spec_dict(spec: Any) -> Any:
+    try:
+        return spec.to_dict()
+    except Exception:
+        return {"id": str(getattr(spec, "basket_id", None)
+                          or getattr(spec, "exception_id", None)
+                          or getattr(spec, "condition_id", None)
+                          or getattr(spec, "window_id", None))}
+
+
+def _dpc_locator_sets(locator: Any,
+                      section_components: Any) -> dict[str, set[str]]:
+    """Component-id grounding sets extracted from a locator verdict.
+
+    Accepts a partition dict, a record list, or a locator envelope with
+    deltas/partition keys. Record/partition entries containing '#'
+    are section keys resolved through ``section_components``; bare
+    entries are component ids. Kinds normalize to
+    mutated/added/deleted/unchanged.
+    """
+    sets: dict[str, set[str]] = {"mutated": set(), "added": set(),
+                                 "deleted": set(), "unchanged": set()}
+    sections: dict[str, set[str]] = {"mutated": set(), "added": set(),
+                                     "deleted": set(), "unchanged": set()}
+    kind_alias = {"modified": "mutated", "mutated": "mutated",
+                  "changed": "mutated", "mutation": "mutated",
+                  "added": "added", "new": "added",
+                  "deleted": "deleted", "removed": "deleted",
+                  "unchanged": "unchanged"}
+
+    def _add(kind: str, entry: Any) -> None:
+        if not isinstance(entry, str) or not entry:
+            return
+        if "#" in entry:
+            sections[kind].add(entry)
+            sections[kind].add(entry.split("#", 1)[-1])
+        else:
+            sets[kind].add(entry)
+
+    def _record(rec: Any) -> None:
+        if isinstance(rec, str):
+            _add("mutated", rec)
+            return
+        if not isinstance(rec, Mapping):
+            return
+        kind_raw = str(rec.get("kind") or rec.get("verdict")
+                       or rec.get("change") or rec.get("type") or "").lower()
+        kind = kind_alias.get(kind_raw)
+        if kind is None:
+            kind = "mutated"
+        for key in ("basket_id", "component_id", "condition_id",
+                    "exception_id", "window_id", "id"):
+            v = rec.get(key)
+            if isinstance(v, str) and v:
+                sets[kind].add(v)
+        for key in ("basket_ids", "component_ids", "component_ids_by_section"):
+            v = rec.get(key)
+            if isinstance(v, (list, tuple)):
+                for x in v:
+                    if isinstance(x, str):
+                        sets[kind].add(x)
+        sec = rec.get("section_id")
+        doc = rec.get("doc_id") or rec.get("old_doc_id") or rec.get("new_doc_id")
+        if sec:
+            _add(kind, f"{doc}#{sec}" if doc else str(sec))
+        sk = rec.get("section_key") or rec.get("clause_id")
+        if isinstance(sk, str) and sk:
+            _add(kind, sk)
+
+    def _partition(part: Any) -> None:
+        if not isinstance(part, Mapping):
+            return
+        for key, kind in (("modified", "mutated"), ("mutated", "mutated"),
+                          ("changed", "mutated"), ("added", "added"),
+                          ("deleted", "deleted"), ("unchanged", "unchanged")):
+            vals = part.get(key)
+            if isinstance(vals, (list, tuple)):
+                for x in vals:
+                    if isinstance(x, Mapping):
+                        _record({**x, "kind": x.get("kind") or key})
+                    else:
+                        _add(kind, x)
+
+    if isinstance(locator, Mapping):
+        for key in ("deltas", "records", "mutations", "clauses"):
+            vals = locator.get(key)
+            if isinstance(vals, (list, tuple)):
+                for r in vals:
+                    _record(r)
+        _partition(locator.get("partition"))
+        _partition({k: locator.get(k) for k in
+                    ("modified", "mutated", "changed", "added", "deleted",
+                     "unchanged") if k in locator})
+        unc = locator.get("unchanged_section_ids")
+        if isinstance(unc, (list, tuple)):
+            for x in unc:
+                if isinstance(x, str):
+                    _add("unchanged", x)
+    elif isinstance(locator, (list, tuple)):
+        for r in locator:
+            _record(r)
+    if isinstance(section_components, Mapping):
+        for kind in ("mutated", "added", "deleted", "unchanged"):
+            for sec in sections[kind]:
+                vals = section_components.get(sec)
+                if vals is None:
+                    continue
+                if isinstance(vals, str):
+                    sets[kind].add(vals)
+                elif isinstance(vals, (list, tuple, set)):
+                    for x in vals:
+                        if isinstance(x, str):
+                            sets[kind].add(x)
+                        else:
+                            for attr in ("basket_id", "exception_id",
+                                         "condition_id", "window_id"):
+                                v = getattr(x, attr, None)
+                                if isinstance(v, str):
+                                    sets[kind].add(v)
+                                elif isinstance(x, Mapping) and x.get(attr):
+                                    sets[kind].add(str(x.get(attr)))
+    return sets
+
+
+def _dpc_partition(b_comp: Mapping[str, Any], a_comp: Mapping[str, Any],
+                   grounded: Mapping[str, set[str]]) -> dict[str, Any]:
+    baskets_b = b_comp.get("baskets") or {}
+    baskets_a = a_comp.get("baskets") or {}
+    changed: list[str] = []
+    unchanged: list[str] = []
+    for bid in sorted(set(baskets_b) & set(baskets_a)):
+        if _dpc_spec_dict(baskets_b[bid]) == _dpc_spec_dict(baskets_a[bid]):
+            unchanged.append(bid)
+        else:
+            changed.append(bid)
+    mutated = sorted(set(grounded.get("mutated") or ()) & set(baskets_b)
+                     & set(baskets_a))
+    return {
+        "unchanged": unchanged,
+        "mutated": mutated,
+        "added": sorted(set(baskets_a) - set(baskets_b)),
+        "deleted": sorted(set(baskets_b) - set(baskets_a)),
+        "changed": changed,
+    }
+
+
+def _dpc_side_summary(prog: RuleProgram | None, res: Mapping[str, Any],
+                      facts: Any, *, fail_closed: bool) -> dict[str, Any]:
+    comp = _dpc_components(prog) if prog is not None else {}
+    out: dict[str, Any] = {
+        "program_id": prog.program_id if prog is not None else res.get("program_id"),
+        "status": res.get("status"),
+        "compile_ok": prog is not None,
+        "basket_ids": sorted((comp.get("baskets") or {}).keys()),
+        "exception_ids": sorted((comp.get("exception_ids") or comp.get("exceptions") or {}).keys())
+        if comp else list(res.get("baskets") or []),
+        "condition_ids": sorted((comp.get("conditions") or {}).keys()),
+        "window_ids": sorted((comp.get("windows") or {}).keys()),
+        "fact_names": list(facts.keys())[:64] if isinstance(facts, Mapping) else [],
+    }
+    if not fail_closed:
+        out["capacity"] = _dpc_cap_value(res)
+        out["max_capacity"] = res.get("max_capacity")
+        out["capacity_status"] = res.get("capacity_status")
+        out["unbounded"] = bool(res.get("unbounded"))
+        out["ok"] = bool(res.get("ok"))
+        out["baskets"] = list(res.get("baskets") or [])
+        out["per_item_max"] = res.get("per_item_max")
+    return out
+
+
+def _dpc_fail(*, code: str, reasons: list[dict[str, Any]], partition: Any,
+              side_b: dict[str, Any], side_a: dict[str, Any],
+              prog_id_b: Any, prog_id_a: Any,
+              guard_result: Any = None, notes: Sequence[str] = ()) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "ok": False,
+        "verified": False,
+        "status": _DPC_UNRESOLVED,
+        "decision": "NEEDS_REVIEW",
+        "code": code,
+        "reasons": reasons,
+        "partition": partition,
+        "before": side_b,
+        "after": side_a,
+        "program_id_before": prog_id_b,
+        "program_id_after": prog_id_a,
+        "capacity_before": None,
+        "capacity_after": None,
+        "max_capacity_before": None,
+        "max_capacity_after": None,
+        "delta_usd": None,
+        "delta_pct": None,
+        "capacity_delta": None,
+        "delta": None,
+        "tipping_point_before": None,
+        "tipping_point_after": None,
+        "tipping_delta": None,
+        "tipping_delta_pct": None,
+        "direction": None,
+        "new_unbounded_loopholes": [],
+        "closed_unbounded_loopholes": [],
+        "new_temporal_arbitrage": [],
+        "closed_temporal_arbitrage": [],
+        "per_basket": [],
+        "basket_diffs": [],
+        "sign_convention": _DPC_SIGN,
+        "solve_version": SOLVE_VERSION,
+        "diff_version": DIFF_CAPACITY_VERSION,
+        "cost_usd": 0.0,
+        "notes": [str(n) for n in notes],
+    }
+    if guard_result is not None:
+        out["guard"] = guard_result
+    return out
+
+
+def _dpc_safe_solve(prog_raw: Any, facts: Any, kw: Mapping[str, Any]) -> dict[str, Any]:
+    try:
+        return solve_max_capacity(prog_raw, facts, **dict(kw))
+    except Exception as exc:  # fail-closed stub; guard decides final status
+        return {
+            "ok": False, "status": "NEEDS_REVIEW", "verified": False,
+            "capacity": None, "capacity_status": "NEEDS_REVIEW",
+            "max_capacity": None, "aggregate_capacity": None,
+            "unbounded": False, "uncapped": False, "per_item_max": None,
+            "baskets": [], "basket_ids": [], "components": [],
+            "candidates": [], "excluded": [], "rejected": [],
+            "witness_items": [], "temporal_alerts": [],
+            "loophole_alerts": [], "alerts": [], "paths": [],
+            "notes": [f"solve_max_capacity failed: {type(exc).__name__}: {exc}"],
+            "error": f"{type(exc).__name__}: {exc}",
+            "cost_usd": 0.0,
+        }
+
+
+def _dpc_ref_fields(prog: RuleProgram) -> list[str]:
+    out: list[str] = []
+
+    def _walk(v: Any) -> None:
+        if isinstance(v, Mapping):
+            f = v.get("field")
+            if isinstance(f, str) and f and f not in out:
+                out.append(f)
+            for x in v.values():
+                _walk(x)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                _walk(x)
+
+    try:
+        _walk(prog.to_dict())
+    except Exception:
+        pass
+    return out
+
+
+def _dpc_numeric_kind(v: Any) -> str | None:
+    try:
+        if isinstance(v, Mapping) and "value" in v:
+            t = _typed_of_record(v)
+        else:
+            t = _typed_of_scalar(v)
+    except Exception:
+        return None
+    kind = str(t.get("kind") or "")
+    return kind if kind in _TIP_NUMERIC_KINDS and _tip_is_num(t.get("value")) else None
+
+
+def _dpc_infer_target(progs: Sequence[RuleProgram],
+                      fact_sets: Sequence[Any]) -> str | None:
+    refs: list[str] = []
+    for p in progs:
+        for f in _dpc_ref_fields(p):
+            if f not in refs:
+                refs.append(f)
+    numeric: list[str] = []
+    for facts in fact_sets:
+        if not isinstance(facts, Mapping):
+            continue
+        for name, v in facts.items():
+            if isinstance(name, str) and _dpc_numeric_kind(v) and name not in numeric:
+                numeric.append(name)
+
+    def _rank(name: str, order: int) -> tuple[int, int]:
+        low = name.lower()
+        score = 0
+        if "ebitda" in low:
+            score -= 4
+        if "metric" in low:
+            score -= 2
+        if "amount" in low:
+            score -= 1
+        return (score, order)
+
+    ref_numeric = [n for n in refs if n in numeric]
+    if ref_numeric:
+        return min(ref_numeric, key=lambda n: _rank(n, refs.index(n)))
+    if numeric:
+        return min(numeric, key=lambda n: _rank(n, numeric.index(n)))
+    return None
+
+
+def _dpc_tipping_value(res: Mapping[str, Any]) -> float | None:
+    v = _dpc_num(res.get("nearest_value"))
+    if v is not None:
+        return _round6(v)
+    for c in (res.get("certified_tipping_points") or []):
+        if isinstance(c, Mapping) and _tip_is_num(c.get("value")):
+            return _round6(float(c["value"]))
+    for c in (res.get("tipping_points") or []):
+        if isinstance(c, Mapping) and _tip_is_num(c.get("value")):
+            return _round6(float(c["value"]))
+    return None
+
+
+def _dpc_tipping(prog: Any, facts: Any, target: str,
+                 shared: Mapping[str, Any],
+                 eval_kw: Mapping[str, Any]) -> dict[str, Any]:
+    kw: dict[str, Any] = {}
+    for key in ("valid_as_of", "as_of", "filed_as_of"):
+        if shared.get(key) is not None:
+            kw[key] = shared[key]
+    for key in ("items", "item_expr", "derived_specs",
+                "tables_reconciliation", "holes", "struck_spans", "docs",
+                "temporal_rules"):
+        if key in eval_kw:
+            kw[key] = eval_kw[key]
+    try:
+        res = solve_tipping_point(prog, facts, target, **kw)
+    except Exception as exc:
+        return {"target_field": target, "ok": False, "status": "needs_review",
+                "value": None, "nearest_value": None, "baseline_value": None,
+                "certified_values": [], "cliff_count": 0,
+                "error": f"{type(exc).__name__}: {exc}"}
+    return {
+        "target_field": target,
+        "ok": bool(res.get("ok")),
+        "status": res.get("status"),
+        "value": _dpc_tipping_value(res),
+        "nearest_value": _dpc_num(res.get("nearest_value")),
+        "baseline_value": _dpc_num(res.get("baseline_value")),
+        "certified_values": [_round6(float(c["value"]))
+                            for c in (res.get("certified_tipping_points") or [])
+                            if isinstance(c, Mapping) and _tip_is_num(c.get("value"))],
+        "cliff_count": int(res.get("cliff_count") or 0),
+    }
+
+
+def _dpc_cliffs(prog: RuleProgram, facts: Any, shared: Mapping[str, Any],
+                eval_kw: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+    if not prog.temporal_windows and not eval_kw.get("temporal_rules"):
+        return None
+    kw: dict[str, Any] = {}
+    for key in ("valid_as_of", "filed_as_of", "items", "item_expr",
+                "derived_specs", "tables_reconciliation", "holes",
+                "temporal_rules", "track_filed_as_of"):
+        if key in eval_kw:
+            kw[key] = eval_kw[key]
+    for key in ("valid_as_of", "filed_as_of"):
+        if shared.get(key) is not None:
+            kw[key] = shared[key]
+    try:
+        res = find_temporal_cliffs(prog, facts, shared.get("date_range"), **kw)
+    except Exception:
+        return []
+    out: list[dict[str, Any]] = []
+    for c in res.get("cliffs") or []:
+        if isinstance(c, Mapping):
+            out.append({
+                "date": c.get("date"),
+                "previous_date": c.get("previous_date"),
+                "changed_fields": [str(x.get("field")) for x in (c.get("changes") or [])
+                                   if isinstance(x, Mapping)],
+            })
+    return out
+
+
+def diff_program_capacity(
+    before_program: Any,
+    after_program: Any,
+    facts: Any = None,
+    *,
+    facts_before: Any = None,
+    facts_after: Any = None,
+    fields: Any = None,
+    locator: Any = None,
+    section_components: Any = None,
+    deleted_component_ids: Any = None,
+    added_component_ids: Any = None,
+    mutated_component_ids: Any = None,
+    docs_before: Any = None,
+    docs_after: Any = None,
+    docs: Any = None,
+    items_before: Any = None,
+    items_after: Any = None,
+    target_field: str | None = None,
+    valid_as_of: str | None = None,
+    as_of: str | None = None,
+    filed_as_of: str | None = None,
+    dates: Any = None,
+    date_range: Any = None,
+    temporal_rules: Any = None,
+    include_tipping: bool = True,
+    include_temporal_cliffs: bool = True,
+    max_paths: int = 64,
+    proposer_inputs: Any = None,
+    mutated_texts: Any = None,
+    unchanged_texts: Any = None,
+    attested_inherited_facts: Any = None,
+    guard: bool = True,
+    **eval_kw: Any,
+) -> dict[str, Any]:
+    """Before/after economic diff of two compiled programs, at $0.
+
+    Sign convention: deltas are POST minus PRE (after - before).
+    ``locator`` is REQUIRED (partition dict, locator records, or a
+    locator envelope): without a locator verdict no delta is emitted
+    (fail-closed UNRESOLVED_CLAUSE_DIFF / LOCATOR_REQUIRED) because
+    program asymmetry alone cannot distinguish a real mutation from a
+    compiler omission. ``section_components`` joins locator section
+    ids to component ids. Both sides solve under one shared date
+    context via :func:`solve_max_capacity`; deltas are numeric only
+    when both capacities are finite. Result carries the Economic
+    Impact Card fields ``capacity_before``/``capacity_after``
+    (``delta_usd``, ``delta_pct``), ``tipping_point_before`` /
+    ``tipping_point_after``, ``new_unbounded_loopholes`` and
+    ``new_temporal_arbitrage``. On any guard failure those fields are
+    None/empty and ``status``/``code``/``reasons`` mirror the guard.
+    """
+    for _alias in ("deltas", "flagged", "partition"):
+        if locator is None and _alias in eval_kw:
+            locator = eval_kw.pop(_alias)
+        else:
+            eval_kw.pop(_alias, None)
+    if target_field is None:
+        for _alias in ("tipping_field", "tipping_point_field"):
+            if eval_kw.get(_alias) is not None:
+                target_field = str(eval_kw.pop(_alias))
+                break
+    else:
+        eval_kw.pop("tipping_field", None)
+        eval_kw.pop("tipping_point_field", None)
+    if class_facts := fields:
+        if facts is None:
+            facts = class_facts
+    shared_dates = {"valid_as_of": valid_as_of, "as_of": as_of,
+                    "filed_as_of": filed_as_of, "dates": dates,
+                    "date_range": date_range}
+    # Same shared context on BOTH sides (symmetry), never per-side dates.
+    solve_shared: dict[str, Any] = {"max_paths": max_paths}
+    for k in ("valid_as_of", "as_of", "filed_as_of", "dates"):
+        if shared_dates.get(k) is not None:
+            solve_shared[k] = shared_dates[k]
+
+    raw_b, env_facts_b, env_items_b, env_tables_b, env_derived_b = \
+        _dpc_unwrap(before_program)
+    raw_a, env_facts_a, env_items_a, env_tables_a, env_derived_a = \
+        _dpc_unwrap(after_program)
+
+    def _facts_for(env: Mapping[str, Any], side: Any) -> Any:
+        merged: dict[str, Any] = dict(env)
+        for src in (facts, side):
+            if isinstance(src, Mapping):
+                merged.update(src)
+        return merged if merged else None
+
+    facts_b = _facts_for(env_facts_b, facts_before) \
+        if (facts_before is not None or env_facts_b or facts is not None) else None
+    facts_a = _facts_for(env_facts_a, facts_after) \
+        if (facts_after is not None or env_facts_a or facts is not None) else None
+    items_b = items_before if items_before is not None else env_items_b
+    items_a = items_after if items_after is not None else env_items_a
+
+    prog_b: RuleProgram | None = None
+    prog_a: RuleProgram | None = None
+    compile_reasons: list[dict[str, Any]] = []
+    for side, raw in (("before", raw_b), ("after", raw_a)):
+        try:
+            compiled = raw if isinstance(raw, RuleProgram) \
+                else compile_rule_program(raw)
+        except Exception as exc:
+            compile_reasons.append({
+                "code": "COMPILE_NOT_CLEAN", "side": side,
+                "detail": f"{type(exc).__name__}: {exc}"})
+            continue
+        if side == "before":
+            prog_b = compiled
+        else:
+            prog_a = compiled
+    if compile_reasons or prog_b is None or prog_a is None:
+        empty_comp = {"baskets": {}, "exceptions": {}, "conditions": {},
+                      "windows": {}}
+        part = _dpc_partition(empty_comp, empty_comp,
+                              {"mutated": set(), "added": set(),
+                               "deleted": set(), "unchanged": set()})
+        return _dpc_fail(
+            code="COMPILE_NOT_CLEAN", reasons=compile_reasons, partition=part,
+            side_b=_dpc_side_summary(prog_b, {}, facts_b, fail_closed=True),
+            side_a=_dpc_side_summary(prog_a, {}, facts_a, fail_closed=True),
+            prog_id_b=prog_b.program_id if prog_b else None,
+            prog_id_a=prog_a.program_id if prog_a else None,
+            notes=["program failed to compile; no economic delta emitted"])
+
+    kw_b = dict(solve_shared)
+    kw_a = dict(solve_shared)
+    if "docs" not in eval_kw:
+        if docs_before is not None:
+            kw_b["docs"] = docs_before
+        if docs_after is not None:
+            kw_a["docs"] = docs_after
+        if docs is not None:
+            kw_b.setdefault("docs", docs)
+            kw_a.setdefault("docs", docs)
+    if temporal_rules is not None:
+        eval_kw.setdefault("temporal_rules", temporal_rules)
+    # Envelope solver context (synthesis-surfaced) fills per-side solve
+    # kwargs only when the caller supplied none (eval_kw wins below).
+    if env_tables_b is not None and "tables_reconciliation" not in eval_kw:
+        kw_b.setdefault("tables_reconciliation", env_tables_b)
+    if env_tables_a is not None and "tables_reconciliation" not in eval_kw:
+        kw_a.setdefault("tables_reconciliation", env_tables_a)
+    if env_derived_b is not None and "derived_specs" not in eval_kw:
+        kw_b.setdefault("derived_specs", env_derived_b)
+    if env_derived_a is not None and "derived_specs" not in eval_kw:
+        kw_a.setdefault("derived_specs", env_derived_a)
+    # NOTE: items are never forwarded into solve_max_capacity (it builds
+    # a fresh routed witness and rejects items=); envelope/caller items
+    # ride only to the guard's witness re-verification + tipping/cliffs.
+    solve_kw = {k: v for k, v in eval_kw.items() if k != "items"}
+    cap_b = _dpc_safe_solve(raw_b, facts_b, {**kw_b, **solve_kw})
+    cap_a = _dpc_safe_solve(raw_a, facts_a, {**kw_a, **solve_kw})
+
+    comp_b = _dpc_components(prog_b)
+    comp_a = _dpc_components(prog_a)
+    grounded = _dpc_locator_sets(locator, section_components)
+    for extra, kind in ((deleted_component_ids, "deleted"),
+                        (added_component_ids, "added"),
+                        (mutated_component_ids, "mutated")):
+        if isinstance(extra, (list, tuple, set)):
+            grounded[kind] |= {str(x) for x in extra if x is not None}
+    partition = _dpc_partition(comp_b, comp_a, grounded)
+
+    guard_result: dict[str, Any] | None = None
+    # Sole predicate: guard_program_diff (46.3). The interim mirror that
+    # lived here was deleted when the guard landed; `guard=False` is
+    # accepted for call-shape compatibility but never bypasses it.
+    guard_fn = globals().get("guard_program_diff")
+    if callable(guard_fn):
+        import inspect as _inspect
+        gkw: dict[str, Any] = {
+            "locator": locator, "section_components": section_components,
+            "facts_before": facts_b, "facts_after": facts_a,
+            "items_before": items_b, "items_after": items_a,
+            "docs": docs,
+            "docs_before": docs_before, "docs_after": docs_after,
+            "witness_before": cap_b, "witness_after": cap_a,
+            "proposer_inputs": proposer_inputs,
+            "mutated_texts": mutated_texts,
+            "unchanged_texts": unchanged_texts,
+            "attested_inherited_facts": attested_inherited_facts,
+            "valid_as_of": valid_as_of, "filed_as_of": filed_as_of,
+        }
+        try:
+            params = _inspect.signature(guard_fn).parameters
+            if not any(p.kind == _inspect.Parameter.VAR_KEYWORD
+                       for p in params.values()):
+                gkw = {k: v for k, v in gkw.items() if k in params}
+            guard_result = guard_fn(before_program, after_program, **gkw)
+        except Exception as exc:
+            guard_result = {
+                "ok": False, "status": _DPC_UNRESOLVED, "code": "GUARD_ERROR",
+                "reasons": [{"code": "GUARD_ERROR", "side": "diff",
+                             "detail": f"{type(exc).__name__}: {exc}"}],
+            }
+        if guard_result is not None and not guard_result.get("ok"):
+            g_reasons = [dict(r) for r in (guard_result.get("reasons") or [])
+                         if isinstance(r, Mapping)] or [
+                {"code": str(guard_result.get("code") or "ASYMMETRIC_COMPILATION"),
+                 "side": "diff", "detail": "guard rejected the diff"}]
+            return _dpc_fail(
+                code=str(guard_result.get("code") or g_reasons[0].get("code")
+                         or "ASYMMETRIC_COMPILATION"),
+                reasons=g_reasons,
+                partition=guard_result.get("partition") or partition,
+                side_b=guard_result.get("before")
+                or _dpc_side_summary(prog_b, cap_b, facts_b, fail_closed=True),
+                side_a=guard_result.get("after")
+                or _dpc_side_summary(prog_a, cap_a, facts_a, fail_closed=True),
+                prog_id_b=prog_b.program_id, prog_id_a=prog_a.program_id,
+                guard_result=guard_result,
+                notes=["guard rejected the diff; no economic delta emitted"])
+    else:
+        # Sole-predicate invariant: never emit deltas without the guard.
+        return _dpc_fail(
+            code="GUARD_ERROR",
+            reasons=[{"code": "GUARD_ERROR", "side": "diff",
+                      "detail": "guard_program_diff unavailable; refusing to emit deltas"}],
+            partition=partition,
+            side_b=_dpc_side_summary(prog_b, cap_b, facts_b, fail_closed=True),
+            side_a=_dpc_side_summary(prog_a, cap_a, facts_a, fail_closed=True),
+            prog_id_b=prog_b.program_id, prog_id_a=prog_a.program_id,
+            notes=["guard unavailable; no economic delta emitted"])
+
+    # ---- verified economic diff (post minus pre) ----
+    cap_before = _dpc_cap_value(cap_b)
+    cap_after = _dpc_cap_value(cap_a)
+    num_b, num_a = _dpc_num(cap_before), _dpc_num(cap_after)
+    notes: list[str] = []
+    if num_b is not None and num_a is not None:
+        delta_usd: float | None = _round6(num_a - num_b)
+        if num_b != 0:
+            delta_pct: float | None = _round6(delta_usd / num_b * 100.0)
+        else:
+            delta_pct = 0.0 if delta_usd == 0 else None
+    else:
+        delta_usd = None
+        delta_pct = None
+        notes.append("delta_usd None: capacity not finite on both sides (both-finite rule)")
+
+    caps_b = _dpc_side_caps(cap_b)
+    caps_a = _dpc_side_caps(cap_a)
+    bid_set = sorted({k for k in set(caps_b) | set(caps_a)
+                      if k != "__basketless__"})
+    prog_bid_set = sorted(set(comp_b["baskets"]) | set(comp_a["baskets"]))
+    for bid in prog_bid_set:
+        if bid not in bid_set:
+            bid_set.append(bid)
+    per_basket: list[dict[str, Any]] = []
+    new_loopholes: list[dict[str, Any]] = []
+    closed_loopholes: list[dict[str, Any]] = []
+    for bid in sorted(set(bid_set)):
+        cb = caps_b.get(bid) or {}
+        ca = caps_a.get(bid) or {}
+        agg_b = _dpc_num(cb.get("aggregate_cap_value"))
+        agg_a = _dpc_num(ca.get("aggregate_cap_value"))
+        per_b = _dpc_num(cb.get("per_item_cap_value"))
+        per_a = _dpc_num(ca.get("per_item_cap_value"))
+        unb_b = bool(cb.get("unbounded")) if cb else None
+        unb_a = bool(ca.get("unbounded")) if ca else None
+        # Phantom filter: no cap evidence on either side (e.g. temporal
+        # uniquified __added ids absent from solve caps) — emit nothing.
+        if agg_b is None and agg_a is None and per_b is None and per_a is None \
+                and unb_b is not True and unb_a is not True:
+            continue
+        in_b = bid in comp_b["baskets"]
+        in_a = bid in comp_a["baskets"]
+        if agg_b is not None and agg_a is not None:
+            bdelta: float | None = _round6(agg_a - agg_b)
+            bpct: float | None = _round6(bdelta / agg_b * 100.0) if agg_b != 0 else (
+                0.0 if bdelta == 0 else None)
+        else:
+            bdelta, bpct = None, None
+        if not in_b and in_a:
+            change = "ADDED"
+        elif in_b and not in_a:
+            change = "REMOVED"
+        elif unb_a and not unb_b:
+            change = "NEW_UNBOUNDED"
+        elif unb_b and not unb_a:
+            change = "CLOSED_UNBOUNDED"
+        elif bdelta is not None and bdelta > 0:
+            change = "WIDENED"
+        elif bdelta is not None and bdelta < 0:
+            change = "NARROWED"
+        elif cb.get("per_item_cap_value") != ca.get("per_item_cap_value"):
+            change = "CHANGED"
+        else:
+            change = "UNCHANGED"
+        exc_ids = sorted(set(cb.get("exception_ids") or [])
+                         | set(ca.get("exception_ids") or []))
+        entry = {
+            "basket_id": bid,
+            "change": change,
+            "before_aggregate_cap_value": agg_b,
+            "after_aggregate_cap_value": agg_a,
+            "before_per_item_cap_value": per_b,
+            "after_per_item_cap_value": per_a,
+            "delta_usd": bdelta,
+            "delta_pct": bpct,
+            "before_unbounded": unb_b,
+            "after_unbounded": unb_a,
+            "before_capacity_status": cb.get("capacity_status"),
+            "after_capacity_status": ca.get("capacity_status"),
+            "exception_ids": exc_ids,
+            "label": ca.get("label") or cb.get("label") or "",
+        }
+        per_basket.append(entry)
+        if unb_a and not unb_b:
+            new_loopholes.append({
+                "basket_id": bid, "exception_ids": exc_ids,
+                "label": entry["label"], "change": "NEW_UNBOUNDED",
+                "kind": "unbounded_loophole",
+                "before_aggregate_cap_value": agg_b,
+                "after_aggregate_cap_value": None,
+                "before_unbounded": unb_b, "after_unbounded": True,
+                "unbounded": True, "capacity_status": "UNBOUNDED",
+            })
+        elif unb_b and not unb_a:
+            closed_loopholes.append({
+                "basket_id": bid, "exception_ids": exc_ids,
+                "label": entry["label"], "change": "CLOSED_UNBOUNDED",
+                "kind": "unbounded_loophole_closed",
+                "before_aggregate_cap_value": None,
+                "after_aggregate_cap_value": agg_a,
+                "before_unbounded": True, "after_unbounded": False,
+                "unbounded": False, "capacity_status": "FINITE",
+            })
+    if cap_a.get("unbounded") and not cap_b.get("unbounded") \
+            and not new_loopholes and "__basketless__" not in {
+                e["basket_id"] for e in new_loopholes}:
+        bc = caps_a.get("__basketless__") or {}
+        if bc.get("basket_id") is None and (bc.get("unbounded") or cap_a.get("baskets") == []):
+            new_loopholes.append({
+                "basket_id": None, "basketless": True,
+                "exception_ids": sorted(set(bc.get("exception_ids") or [])),
+                "label": bc.get("label") or "basketless_allow",
+                "change": "NEW_UNBOUNDED", "kind": "unbounded_loophole",
+                "before_aggregate_cap_value": num_b,
+                "after_aggregate_cap_value": None,
+                "before_unbounded": False, "after_unbounded": True,
+                "unbounded": True, "capacity_status": "UNBOUNDED",
+            })
+
+    def _arb(alerts_b: Sequence[Any], alerts_a: Sequence[Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        by_b: dict[str, dict[str, Any]] = {}
+        for a in alerts_b:
+            if isinstance(a, Mapping) and a.get("window_id"):
+                by_b[str(a["window_id"])] = dict(a)
+        new_out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for a in alerts_a:
+            if not isinstance(a, Mapping) or not a.get("window_id"):
+                continue
+            wid = str(a["window_id"])
+            seen.add(wid)
+            entry = dict(a)
+            prev = by_b.get(wid)
+            if prev is None:
+                entry["change"] = "NEW"
+            else:
+                in_b_num, in_a_num = _dpc_num(prev.get("capacity_in_window")), \
+                    _dpc_num(a.get("capacity_in_window"))
+                if in_b_num is not None and in_a_num is not None and in_a_num <= in_b_num:
+                    continue
+                if in_b_num is not None and in_a_num is not None:
+                    entry["change"] = "ENLARGED"
+                elif in_a_num is None and in_b_num is not None:
+                    entry["change"] = "ENLARGED"
+                else:
+                    continue
+                entry["before_capacity_in_window"] = prev.get("capacity_in_window")
+            new_out.append(entry)
+        closed_out = [{**v, "change": "CLOSED"} for k, v in by_b.items()
+                      if k not in seen]
+        return new_out, closed_out
+
+    new_arb, closed_arb = _arb([a for a in (cap_b.get("temporal_alerts") or [])],
+                               [a for a in (cap_a.get("temporal_alerts") or [])])
+
+    cliffs_b = _dpc_cliffs(prog_b, facts_b, shared_dates, eval_kw) \
+        if include_temporal_cliffs else None
+    cliffs_a = _dpc_cliffs(prog_a, facts_a, shared_dates, eval_kw) \
+        if include_temporal_cliffs else None
+    dates_b = {c["date"] for c in (cliffs_b or [])}
+    new_cliffs = [c for c in (cliffs_a or []) if c["date"] not in dates_b]
+
+    tip_b = tip_a = None
+    tip_val_b = tip_val_a = None
+    tip_target = target_field
+    if include_tipping:
+        if tip_target is None:
+            tip_target = _dpc_infer_target((prog_b, prog_a), (facts_b, facts_a))
+        if tip_target is not None:
+            tip_b = _dpc_tipping(raw_b, facts_b, str(tip_target), shared_dates, eval_kw)
+            tip_a = _dpc_tipping(raw_a, facts_a, str(tip_target), shared_dates, eval_kw)
+            tip_val_b, tip_val_a = tip_b.get("value"), tip_a.get("value")
+        else:
+            notes.append("tipping point skipped: no numeric target field resolvable")
+    tip_delta = tip_delta_pct = None
+    if tip_val_b is not None and tip_val_a is not None:
+        tip_delta = _round6(float(tip_val_a) - float(tip_val_b))
+        if float(tip_val_b) != 0:
+            tip_delta_pct = _round6(tip_delta / float(tip_val_b) * 100.0)
+
+    loosened = bool(new_loopholes) or bool(new_arb) or (
+        delta_usd is not None and delta_usd > 0) or (
+        cap_after == "UNBOUNDED" and _dpc_num(cap_before) is not None)
+    tightened = bool(closed_loopholes) or bool(closed_arb) or (
+        delta_usd is not None and delta_usd < 0) or (
+        cap_before == "UNBOUNDED" and _dpc_num(cap_after) is not None)
+    if loosened and tightened:
+        direction = "MIXED"
+    elif loosened:
+        direction = "LOOSENED"
+    elif tightened:
+        direction = "TIGHTENED"
+    else:
+        direction = "UNCHANGED"
+
+    card = {
+        "capacity_before": cap_before,
+        "capacity_after": cap_after,
+        "delta_usd": delta_usd,
+        "delta_pct": delta_pct,
+        "tipping_point_before": tip_val_b,
+        "tipping_point_after": tip_val_a,
+        "tipping_delta": tip_delta,
+        "tipping_delta_pct": tip_delta_pct,
+        "new_unbounded_loopholes": new_loopholes,
+        "new_temporal_arbitrage": new_arb,
+        "direction": direction,
+        "status": "VERIFIED",
+    }
+    return {
+        "ok": True,
+        "verified": True,
+        "status": "VERIFIED",
+        "decision": "VERIFIED",
+        "code": (guard_result or {}).get("code") or "OK",
+        "reasons": (guard_result or {}).get("reasons") or [],
+        "partition": (guard_result or {}).get("partition") or partition,
+        "direction": direction,
+        "capacity_before": cap_before,
+        "capacity_after": cap_after,
+        "max_capacity_before": cap_b.get("max_capacity"),
+        "max_capacity_after": cap_a.get("max_capacity"),
+        "capacity_status_before": cap_b.get("capacity_status"),
+        "capacity_status_after": cap_a.get("capacity_status"),
+        "unbounded_before": bool(cap_b.get("unbounded")),
+        "unbounded_after": bool(cap_a.get("unbounded")),
+        "delta_usd": delta_usd,
+        "delta_pct": delta_pct,
+        "capacity_delta": delta_usd,
+        "delta": delta_usd,
+        "tipping_point_before": tip_val_b,
+        "tipping_point_after": tip_val_a,
+        "tipping_delta": tip_delta,
+        "tipping_delta_pct": tip_delta_pct,
+        "tipping_target_field": str(tip_target) if tip_target else None,
+        "tipping": ({"before": tip_b, "after": tip_a,
+                     "target_field": str(tip_target),
+                     "delta": tip_delta, "delta_pct": tip_delta_pct}
+                    if tip_target else None),
+        "new_unbounded_loopholes": new_loopholes,
+        "closed_unbounded_loopholes": closed_loopholes,
+        "new_temporal_arbitrage": new_arb,
+        "closed_temporal_arbitrage": closed_arb,
+        "temporal_cliffs_before": cliffs_b,
+        "temporal_cliffs_after": cliffs_a,
+        "new_temporal_cliffs": new_cliffs,
+        "per_basket": per_basket,
+        "basket_diffs": per_basket,
+        "before": _dpc_side_summary(prog_b, cap_b, facts_b, fail_closed=False),
+        "after": _dpc_side_summary(prog_a, cap_a, facts_a, fail_closed=False),
+        "solve_before": cap_b,
+        "solve_after": cap_a,
+        "economic_impact_card": card,
+        "program_id_before": prog_b.program_id,
+        "program_id_after": prog_a.program_id,
+        "valid_as_of": cap_b.get("valid_as_of"),
+        "sign_convention": _DPC_SIGN,
+        "solve_version": SOLVE_VERSION,
+        "diff_version": DIFF_CAPACITY_VERSION,
+        "guard": guard_result,
+        "cost_usd": 0.0,
+        "notes": notes,
     }

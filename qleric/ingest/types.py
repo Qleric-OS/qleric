@@ -83,7 +83,7 @@ def _boilerplate(doc: Document, min_pages: int = 3) -> set[str]:
             if len(s) > 4:
                 counts[s] += 1
     repeated = {s for s, n in counts.items() if n >= 3}
-    if len(doc.pages) >= min_pages:
+    if min_pages < 3 and len(doc.pages) >= min_pages:
         pageseen: dict[str, set[int]] = {}
         for p in doc.pages:
             for ln in p.text.splitlines():

@@ -8,6 +8,7 @@ verbatim strings already grounded in both sources.
 """
 from __future__ import annotations
 
+import functools as _functools
 import math as _math
 import re as _re
 from typing import Any, Callable, Sequence
@@ -19,7 +20,25 @@ _QUAL_STRIP_RES = (
     _re.compile(r"(?i)\b(?:amended\s+and\s+restated|as\s+restated|as\s+revised|restated|revised)\b"),
     _re.compile(r"(?i)\b(?:unaudited|audited)\b"),
 )
-_FN_TRAIL_RE = _re.compile(r"(?:\s*(?:\(\s*[1-9a-h*]+\)|\[\s*[1-9a-h*]+\]|[*]+))+$")
+_FN_TRAIL_RE = _re.compile(r"(?:\s*(?:\(\s*[1-9a-h*†‡]\d?\s*\)|\[\s*[1-9a-h*†‡]\d?\s*\]|[*†‡¹²³⁴⁵⁶⁷⁸⁹]+))+$")
+_WRAP_HYPHEN_RE = _re.compile(r"([A-Za-z])-\s+([a-z])")
+
+@_functools.lru_cache(maxsize=8192)
+def clean_wrapped_label(label: str) -> str:
+    """Undo HTML cell wrapping in one stub label.
+
+    Soft hyphens (``Accumu­lated``) vanish instead of splitting the token;
+    a letter-hyphen space lowercase break (``defi- cit``) rejoins; runs of
+    whitespace (incl. NBSP and ``<br>`` joins) collapse to one space.
+    """
+    s = label or ""
+    if "\u00ad" not in s and "-" not in s and "\n" not in s and "\t" not in s and "\xa0" not in s and "  " not in s:
+        return s.strip()
+    if "\u00ad" in s:
+        s = s.replace("\u00ad", "")
+    if "-" in s:
+        s = _WRAP_HYPHEN_RE.sub(r"\1\2", s)
+    return " ".join(s.split())
 _STOP_TOKS = frozenset({"and", "the", "of", "for", "with", "from", "into", "over", "under"})
 
 
@@ -28,6 +47,7 @@ _NON_GAAP_RE = _re.compile(
 _GAAP_RE = _re.compile(r"(?i)\bgaap\b")
 
 
+@_functools.lru_cache(maxsize=4096)
 def detect_basis(label: str) -> str:
     """Return gaap|non_gaap|unknown for one stub label (Leg 40 E5).
 
@@ -55,7 +75,7 @@ def basis_compatible(basis_a: str, basis_b: str) -> bool:
     return {a, b} <= {"gaap", "unknown"} and "unknown" in (a, b)
 
 def _canon_label(label: str) -> str:
-    s = " ".join((label or "").split()).strip()
+    s = clean_wrapped_label(label)
     s = _FN_TRAIL_RE.sub("", s).strip()
     for rx in _QUAL_STRIP_RES:
         s = rx.sub(" ", s)
@@ -82,7 +102,7 @@ def _stem_tok(tok: str) -> str:
 
 def normalize_stems(label: str) -> set[str]:
     """Lowercase alphanumeric stems for one stub label (generic suffix fold)."""
-    toks = _TOKEN_RE.findall((label or "").lower())
+    toks = _TOKEN_RE.findall(clean_wrapped_label(label).lower())
     out: set[str] = set()
     for tok in toks:
         if len(tok) < 3 or tok in _STOP_TOKS or tok.isdigit():
