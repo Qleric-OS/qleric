@@ -1,0 +1,217 @@
+{
+  "gate": "REAL_MULTI_TURN_WORKFLOWS (47.3)",
+  "ok": true,
+  "n": 3,
+  "passed": 3,
+  "wall_s": 1.655,
+  "cost_usd": 0.0,
+  "workflows": [
+    {
+      "id": "RW-01",
+      "mechanism": "COVENANT_CAPACITY_DELTA",
+      "issuer": "TALOS ENERGY INC.  (TALO)  (CIK 0001724965)",
+      "package_id": "edgar-credit-package-01",
+      "accessions": [
+        "0001193125-24-271535",
+        "0001193125-25-174507"
+      ],
+      "turns": {
+        "turn1_discover": {
+          "capacity_before": 1725000000.0,
+          "capacity_after": 1500000000.0,
+          "delta_usd": -225000000.0,
+          "direction": "TIGHTENED"
+        },
+        "turn2_causal": {
+          "before": {
+            "verdict": "COMPLIANT_CERTIFIED",
+            "headroom_usd": 0.0
+          },
+          "after": {
+            "verdict": "BREACHED",
+            "headroom_usd": -225000000.0
+          }
+        },
+        "turn3_counterfactual": {
+          "kind": "cap_tipping",
+          "field": "cap1",
+          "tipping_point_usd": 925000000.0
+        },
+        "turn4_capacity": {
+          "before": {
+            "max_capacity_usd": 1725000000.0,
+            "witness_verified": true,
+            "witness_items": [
+              {
+                "item_id": "B1-1",
+                "amount": "USD 925000000",
+                "basket_id": "B1"
+              },
+              {
+                "item_id": "B2-1",
+                "amount": "USD 800000000",
+                "basket_id": "B2"
+              }
+            ]
+          },
+          "after": {
+            "max_capacity_usd": 1500000000.0,
+            "witness_verified": true,
+            "witness_items": [
+              {
+                "item_id": "B1-1",
+                "amount": "USD 700000000",
+                "basket_id": "B1"
+              },
+              {
+                "item_id": "B2-1",
+                "amount": "USD 800000000",
+                "basket_id": "B2"
+              }
+            ]
+          }
+        }
+      },
+      "passed": true,
+      "errors": []
+    },
+    {
+      "id": "RW-02",
+      "mechanism": "COVENANT_CAPACITY_DELTA",
+      "issuer": "EQT Corp  (EQT)  (CIK 0000033213)",
+      "package_id": "edgar-credit-package-02",
+      "accessions": [
+        "0001104659-24-004320",
+        "0001104659-24-081501"
+      ],
+      "turns": {
+        "turn1_discover": {
+          "capacity_before": 875000000.0,
+          "capacity_after": 1000000000.0,
+          "delta_usd": 125000000.0,
+          "direction": "LOOSENED"
+        },
+        "turn2_causal": {
+          "before": {
+            "verdict": "BREACHED",
+            "headroom_usd": -25000000.0
+          },
+          "after": {
+            "verdict": "COMPLIANT_CERTIFIED",
+            "headroom_usd": 0.0
+          }
+        },
+        "turn3_counterfactual": {
+          "kind": "cap_tipping",
+          "field": "cap_post_delta1",
+          "tipping_point_usd": 200000000.0
+        },
+        "turn4_capacity": {
+          "before": {
+            "max_capacity_usd": 875000000.0,
+            "witness_verified": true,
+            "witness_items": [
+              {
+                "item_id": "BD1-1",
+                "amount": "USD 175000000",
+                "basket_id": "BD1"
+              },
+              {
+                "item_id": "BD2-1",
+                "amount": "USD 175000000",
+                "basket_id": "BD2"
+              },
+              {
+                "item_id": "BD3-1",
+                "amount": "USD 175000000",
+                "basket_id": "BD3"
+              },
+              {
+                "item_id": "BD4-1",
+                "amount": "USD 175000000",
+                "basket_id": "BD4"
+              },
+              {
+                "item_id": "BD5-1",
+                "amount": "USD 175000000",
+                "basket_id": "BD5"
+              }
+            ]
+          },
+          "after": {
+            "max_capacity_usd": 1000000000.0,
+            "witness_verified": true,
+            "witness_items": [
+              {
+                "item_id": "BD1-1",
+                "amount": "USD 200000000",
+                "basket_id": "BD1"
+              },
+              {
+                "item_id": "BD2-1",
+                "amount": "USD 200000000",
+                "basket_id": "BD2"
+              },
+              {
+                "item_id": "BD3-1",
+                "amount": "USD 200000000",
+                "basket_id": "BD3"
+              },
+              {
+                "item_id": "BD4-1",
+                "amount": "USD 200000000",
+                "basket_id": "BD4"
+              },
+              {
+                "item_id": "BD5-1",
+                "amount": "USD 200000000",
+                "basket_id": "BD5"
+              }
+            ]
+          }
+        }
+      },
+      "passed": true,
+      "errors": []
+    },
+    {
+      "id": "RW-03",
+      "mechanism": "EXPLAINED_RESTATEMENT_REAL",
+      "issuer": "AXON ENTERPRISE, INC.",
+      "accessions": [
+        "0001069183-25-000019",
+        "0001069183-25-000075"
+      ],
+      "turns": {
+        "turn1_discover": {
+          "kind": "ADDED_ADJUSTMENT",
+          "rank": 1,
+          "new_value": 680289000.0,
+          "component_label": "Current portion of convertible notes, net"
+        },
+        "turn2_causal": {
+          "applied": {
+            "verdict": "COMPLIANT_CERTIFIED",
+            "headroom_usd": 18028900.0
+          },
+          "stripped": {
+            "verdict": "BREACHED",
+            "headroom_usd": -49000000.0
+          }
+        },
+        "turn3_counterfactual": {
+          "kind": "tipping",
+          "tipping_point_usd": 500000000.0,
+          "additional_drop_usd": 180289000.0
+        },
+        "turn4_capacity": {
+          "max_capacity_usd": 74641900.0,
+          "witness_verified": true,
+          "assumption": "10% basket pct is analyst-set; all $ inputs are filing values"
+        }
+      },
+      "passed": true,
+      "errors": []
+    }
+  ]
+}

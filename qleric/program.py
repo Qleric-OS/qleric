@@ -1744,6 +1744,14 @@ def _eval_basket(ctx: _Ctx, basket: BasketSpec, items_all: list[dict[str, Any]],
     return entry
 
 
+def _assigned_breached(by_id: dict[str, Any], items_in: list[Any]) -> bool:
+    # Explicit item->basket assignment asserts the operative pool; its
+    # breach flips the verdict even if exception routing wins elsewhere.
+    ids = {str(it.get("basket_id")) for it in items_in
+           if isinstance(it, dict) and it.get("basket_id")}
+    return any(bool(by_id.get(x, {}).get("breached")) for x in ids)
+
+
 def evaluate_program(
     program: Any,
     facts: Any = None,
@@ -1950,13 +1958,14 @@ def evaluate_program(
                    + list(ctx.sublimit_ancestors.get(winning_basket, ()))
                    if winning_basket else [])
     winning_breached = any(bool(by_id.get(x, {}).get("breached")) for x in lineage_ids)
+    assigned_breached = _assigned_breached(by_id, items_in or [])
     breached_any = any(b.get("breached") for b in ctx.basket_results)
     winning_status = (by_id.get(winning_basket, {}) or {}).get("status") if winning_basket else None
     winning_bad = bool(winning_basket) and (
         winning_status not in ("ok", "breached")
         or any(str(by_id.get(x, {}).get("status") or "") == "needs_review"
                for x in lineage_ids[1:]))
-    if winning_breached or winning_bad:
+    if winning_breached or winning_bad or assigned_breached:
         outcome = prog.base_rule
     if winning_bad and not winning_breached and not ctx.errors:
         ctx.error("WINNING_BASKET_NOT_OK",
@@ -1964,7 +1973,7 @@ def evaluate_program(
                   winning_basket)
     if ctx.errors:
         verdict = "NEEDS_REVIEW"
-    elif winning_breached:
+    elif winning_breached or assigned_breached:
         verdict = "BREACHED"
     elif winning_bad:
         verdict = "NEEDS_REVIEW"

@@ -1,0 +1,1081 @@
+{
+ "source": "47.2 discoveries.json",
+ "precision_strict": 0.16,
+ "mechanical_precision": 0.96,
+ "counts": {
+  "TP": 4,
+  "FP": 21,
+  "UNVERIFIABLE": 0
+ },
+ "verdicts": [
+  {
+   "kind": "SILENT_DRIFT",
+   "accession_old": "0001783879-26-000023",
+   "accession_new": "0001783879-26-000029",
+   "row_label": "technology and development",
+   "period_key": "2025",
+   "claimed_impact_usd": 738000000.0,
+   "recomputed_impact_usd": 738000000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "897"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "159"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "analyst_verdict": "FP",
+   "analyst_reason": "CROSS_TABLE_COLLISION:total technology opex FY25 $897M vs SBC-by-function subset $159M",
+   "fingerprint": "hood|silent_drift||897|159",
+   "rank": 1,
+   "lane": "drift",
+   "issuer": {
+    "ticker": "HOOD",
+    "name": "Robinhood Markets, Inc.",
+    "cik": "0001783879"
+   },
+   "score": 0.843585
+  },
+  {
+   "kind": "SILENT_DRIFT",
+   "accession_old": "0001628280-25-033777",
+   "accession_new": "0001628280-26-003870",
+   "row_label": "homebuilding",
+   "period_key": "2024-11-30",
+   "claimed_impact_usd": 656602000.0,
+   "recomputed_impact_usd": 656602000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "802,901"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "146,299"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "analyst_verdict": "FP",
+   "analyst_reason": "CROSS_TABLE_COLLISION:VIE max-exposure Homebuilding 802,901 vs deferred-tax-assets Homebuilding FY24 146,299",
+   "fingerprint": "len|silent_drift||802,901|146,299",
+   "rank": 2,
+   "lane": "drift",
+   "issuer": {
+    "ticker": "LEN",
+    "name": "LENNAR CORP /NEW/",
+    "cik": "0000920760"
+   },
+   "score": 0.8435
+  },
+  {
+   "kind": "SILENT_DRIFT",
+   "accession_old": "0001783879-26-000023",
+   "accession_new": "0001783879-26-000029",
+   "row_label": "general and administrative",
+   "period_key": "2025",
+   "claimed_impact_usd": 506000000.0,
+   "recomputed_impact_usd": 506000000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "628"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "122"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "analyst_verdict": "FP",
+   "analyst_reason": "CROSS_TABLE_COLLISION:total G&A FY25 $628M vs SBC subset $122M",
+   "fingerprint": "hood|silent_drift||628|122",
+   "rank": 3,
+   "lane": "drift",
+   "issuer": {
+    "ticker": "HOOD",
+    "name": "Robinhood Markets, Inc.",
+    "cik": "0001783879"
+   },
+   "score": 0.843241
+  },
+  {
+   "kind": "SILENT_DRIFT",
+   "accession_old": "0001783879-26-000023",
+   "accession_new": "0001783879-26-000029",
+   "row_label": "brokerage and transaction",
+   "period_key": "2025",
+   "claimed_impact_usd": 201000000.0,
+   "recomputed_impact_usd": 201000000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "211"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "10"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "analyst_verdict": "FP",
+   "analyst_reason": "CROSS_TABLE_COLLISION:brokerage opex FY25 $211M vs SBC subset $10M",
+   "fingerprint": "hood|silent_drift||211|10",
+   "rank": 4,
+   "lane": "drift",
+   "issuer": {
+    "ticker": "HOOD",
+    "name": "Robinhood Markets, Inc.",
+    "cik": "0001783879"
+   },
+   "score": 0.843093
+  },
+  {
+   "kind": "SILENT_DRIFT",
+   "accession_old": "0001783879-26-000023",
+   "accession_new": "0001783879-26-000029",
+   "row_label": "technology and development",
+   "period_key": "2024",
+   "claimed_impact_usd": 626000000.0,
+   "recomputed_impact_usd": 626000000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "818"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "192"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "analyst_verdict": "FP",
+   "analyst_reason": "CROSS_TABLE_COLLISION:technology opex FY24 $818M vs SBC subset $192M",
+   "fingerprint": "hood|silent_drift||818|192",
+   "rank": 5,
+   "lane": "drift",
+   "issuer": {
+    "ticker": "HOOD",
+    "name": "Robinhood Markets, Inc.",
+    "cik": "0001783879"
+   },
+   "score": 0.843064
+  },
+  {
+   "kind": "SILENT_DRIFT",
+   "accession_old": "0001783879-26-000023",
+   "accession_new": "0001783879-26-000029",
+   "row_label": "general and administrative",
+   "period_key": "2024",
+   "claimed_impact_usd": 367000000.0,
+   "recomputed_impact_usd": 367000000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "455"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "88"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "analyst_verdict": "FP",
+   "analyst_reason": "CROSS_TABLE_COLLISION:G&A FY24 $455M vs SBC subset $88M",
+   "fingerprint": "hood|silent_drift||455|88",
+   "rank": 6,
+   "lane": "drift",
+   "issuer": {
+    "ticker": "HOOD",
+    "name": "Robinhood Markets, Inc.",
+    "cik": "0001783879"
+   },
+   "score": 0.842981
+  },
+  {
+   "kind": "SILENT_DRIFT",
+   "accession_old": "0000796343-25-000004",
+   "accession_new": "0000796343-26-000003",
+   "row_label": "other non cash items",
+   "period_key": "2023-12-01",
+   "claimed_impact_usd": 62000000.0,
+   "recomputed_impact_usd": 62000000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "3"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "65"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "analyst_verdict": "TP",
+   "analyst_reason": "genuine comparative revision: FY2023 other non-cash items 3 (FY24 10-K) \u2192 65 (FY25 10-K comparative column); same line/period, verified in both filings' cash-flow statements",
+   "fingerprint": "adbe|silent_drift||3|65",
+   "rank": 7,
+   "lane": "drift",
+   "issuer": {
+    "ticker": "ADBE",
+    "name": "ADOBE INC.",
+    "cik": "0000796343"
+   },
+   "score": 0.839138
+  },
+  {
+   "kind": "SILENT_DRIFT",
+   "accession_old": "0001786352-22-000017",
+   "accession_new": "0001786352-23-000037",
+   "row_label": "certificates of deposit",
+   "period_key": "2022-06-30",
+   "claimed_impact_usd": 37757467.0,
+   "recomputed_impact_usd": null,
+   "verdict": "UNVERIFIABLE",
+   "reason": "SCALE_AMBIGUOUS:old printed scale x1.0 vs new x1000.0",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "397,533"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "38,155"
+     }
+    ],
+    "numeric_tokens_ok": true
+   },
+   "scale_old": 1.0,
+   "scale_new": 1000.0,
+   "analyst_verdict": "FP",
+   "analyst_reason": "COLUMN_IDENTITY_UNESTABLISHED:CDs comparative pairing unverifiable (scale ambiguous x1 vs x1000 between claims; column dates not established from record)",
+   "fingerprint": "bill|silent_drift||397,533|38,155",
+   "rank": 8,
+   "lane": "drift",
+   "issuer": {
+    "ticker": "BILL",
+    "name": "BILL Holdings, Inc.",
+    "cik": "0001786352"
+   },
+   "score": 0.836017
+  },
+  {
+   "kind": "SILENT_DRIFT",
+   "accession_old": "0000796343-25-000004",
+   "accession_new": "0000796343-26-000003",
+   "row_label": "other non cash items",
+   "period_key": "2024-11-29",
+   "claimed_impact_usd": 42000000.0,
+   "recomputed_impact_usd": 42000000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "10"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "52"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "analyst_verdict": "TP",
+   "analyst_reason": "genuine comparative revision: FY2024 other non-cash items 10 (FY24 10-K) \u2192 52 (FY25 10-K comparative); same line/period verified in both cash-flow statements",
+   "fingerprint": "adbe|silent_drift||10|52",
+   "rank": 9,
+   "lane": "drift",
+   "issuer": {
+    "ticker": "ADBE",
+    "name": "ADOBE INC.",
+    "cik": "0000796343"
+   },
+   "score": 0.835482
+  },
+  {
+   "kind": "SILENT_DRIFT",
+   "accession_old": "0000813672-21-000009",
+   "accession_new": "0000813672-21-000021",
+   "row_label": "net income",
+   "period_key": "2019",
+   "claimed_impact_usd": 329304000.0,
+   "recomputed_impact_usd": 329304000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "988,979"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "659,675"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "analyst_verdict": "FP",
+   "analyst_reason": "COLUMN_SHIFT_PERIOD_MISMATCH:annual FY2019 net income 988,979 paired with a quarterly-data table cell 659,675 in the amended filing",
+   "fingerprint": "cdns|silent_drift||988,979|659,675",
+   "rank": 10,
+   "lane": "drift",
+   "issuer": {
+    "ticker": "CDNS",
+    "name": "CADENCE DESIGN SYSTEMS INC",
+    "cik": "0000813672"
+   },
+   "score": 0.834775
+  },
+  {
+   "kind": "SUBTOTAL_MATH_BREAK",
+   "accession_old": "0001111711-23-000041",
+   "accession_new": "0001111711-23-000041",
+   "row_label": "Total NiSource Stockholders\u2019 Equity",
+   "period_key": "2022",
+   "claimed_impact_usd": 1550700000.0,
+   "recomputed_impact_usd": 1550699999.9999988,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": false,
+      "mode": "missing",
+      "verbatim": "Total NiSource Stockholders\u2019 Equity 7,212.4 7,212.4 7,575.4 7,575.4"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": false,
+      "mode": "missing",
+      "verbatim": "Treasury stock (99.9); Additional paid-in capital 7,375.3; Retained deficit (1,213.6); Accumulated other comprehensive loss (37.1)"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 7.687450154819195e-16
+   },
+   "printed_total_raw": "7,575.4",
+   "printed_children_sum_raw": 6024.700000000001,
+   "analyst_verdict": "FP",
+   "analyst_reason": "INCOMPLETE_CHILDREN:equity components sum 6,024.7 vs claimed total column 7,575.4 \u2014 claimed column's block incomplete/misaligned",
+   "fingerprint": "ni|subtotal_math_break|total nisource stockholders\u2019 equity|7,575.4|sum(children)",
+   "rank": 11,
+   "lane": "breaks",
+   "issuer": {
+    "ticker": "NI",
+    "name": "NISOURCE INC.  (NI)  (CIK 0001111711)",
+    "cik": "0001111711"
+   },
+   "score": 0.827519
+  },
+  {
+   "kind": "SILENT_DRIFT",
+   "accession_old": "0001783879-26-000029",
+   "accession_new": "0001783879-26-000062",
+   "row_label": "purchase commitments",
+   "period_key": "2026",
+   "claimed_impact_usd": 98000000.0,
+   "recomputed_impact_usd": 98000000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "398"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "300"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "analyst_verdict": "FP",
+   "analyst_reason": "BUCKET_REDEFINITION:purchase commitments full-2026 $398M (Dec-25 10-K) vs remainder-of-2026 $300M (Mar-26 10-Q)",
+   "fingerprint": "hood|silent_drift||398|300",
+   "rank": 12,
+   "lane": "drift",
+   "issuer": {
+    "ticker": "HOOD",
+    "name": "Robinhood Markets, Inc.",
+    "cik": "0001783879"
+   },
+   "score": 0.827469
+  },
+  {
+   "kind": "SUBTOTAL_MATH_BREAK",
+   "accession_old": "0001111711-23-000041",
+   "accession_new": "0001111711-23-000041",
+   "row_label": "Total Equity",
+   "period_key": "2022",
+   "claimed_impact_usd": 1550700000.0,
+   "recomputed_impact_usd": 1550699999.9999998,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": false,
+      "mode": "missing",
+      "verbatim": "Total Equity 7,769.3 7,769.3 7,901.8 7,901.8"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": false,
+      "mode": "missing",
+      "verbatim": "Treasury stock (99.9); Additional paid-in capital 7,375.3; Retained deficit (1,213.6); Accumulated other comprehensive loss (37.1); Noncontrolling interest in consolidated subsidiaries 326.4"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 1.537490030963839e-16
+   },
+   "printed_total_raw": "7,901.8",
+   "printed_children_sum_raw": 6351.1,
+   "analyst_verdict": "FP",
+   "analyst_reason": "INCOMPLETE_CHILDREN:equity components incl. NCI sum 6,351.1 vs total equity 7,901.8",
+   "fingerprint": "ni|subtotal_math_break|total equity|7,901.8|sum(children)",
+   "rank": 13,
+   "lane": "breaks",
+   "issuer": {
+    "ticker": "NI",
+    "name": "NISOURCE INC.  (NI)  (CIK 0001111711)",
+    "cik": "0001111711"
+   },
+   "score": 0.826649
+  },
+  {
+   "kind": "FOOTNOTE_ROLLUP_BREAK",
+   "accession_old": "0001628280-25-016792",
+   "accession_new": "0001628280-25-016792",
+   "row_label": "Total liabilities",
+   "period_key": "2024-11-30",
+   "claimed_impact_usd": 2428347000.0,
+   "recomputed_impact_usd": 2428347000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "tokens",
+      "verbatim": "Total liabilities 12,118,759 12,118,759 13,291,556"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "components",
+      "verbatim": "Senior notes and other debt payable, net 2,258,283; Liabilities related to consolidated inventory not owned 3,563,934; Accounts payable and other liabilities 5,040,992"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "printed_total_raw": "13,291,556",
+   "printed_children_sum_raw": 10863209.0,
+   "analyst_verdict": "FP",
+   "analyst_reason": "INCOMPLETE_CHILDREN:note breakdown components sum 10,863,209 vs total liabilities 13,291,556 \u2014 breakdown omits ~2.43B of liability lines",
+   "fingerprint": "len|footnote_rollup_break|total liabilities|13,291,556|sum(children)",
+   "rank": 14,
+   "lane": "breaks",
+   "issuer": {
+    "ticker": "LEN",
+    "name": "LENNAR CORP /NEW/",
+    "cik": "0000920760"
+   },
+   "score": 0.825189
+  },
+  {
+   "kind": "FOOTNOTE_ROLLUP_BREAK",
+   "accession_old": "0001628280-25-033777",
+   "accession_new": "0001628280-25-033777",
+   "row_label": "Total liabilities",
+   "period_key": "2024-11-30",
+   "claimed_impact_usd": 2428347000.0,
+   "recomputed_impact_usd": 2428347000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "tokens",
+      "verbatim": "Total liabilities 11,642,664 11,642,664 13,291,556"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "components",
+      "verbatim": "Senior notes and other debt payable, net 2,258,283; Liabilities related to consolidated inventory not owned 3,563,934; Accounts payable and other liabilities 5,040,992"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "printed_total_raw": "13,291,556",
+   "printed_children_sum_raw": 10863209.0,
+   "analyst_verdict": "FP",
+   "analyst_reason": "INCOMPLETE_CHILDREN:note breakdown components sum 10,863,209 vs total liabilities 13,291,556 \u2014 breakdown omits ~2.43B of liability lines",
+   "fingerprint": "len|footnote_rollup_break|total liabilities|13,291,556|sum(children)",
+   "rank": 15,
+   "lane": "breaks",
+   "issuer": {
+    "ticker": "LEN",
+    "name": "LENNAR CORP /NEW/",
+    "cik": "0000920760"
+   },
+   "score": 0.825189
+  },
+  {
+   "kind": "SUBTOTAL_MATH_BREAK",
+   "accession_old": "0001111711-23-000041",
+   "accession_new": "0001111711-23-000041",
+   "row_label": "Total NiSource Stockholders\u2019 Equity",
+   "period_key": "2023-09-30",
+   "claimed_impact_usd": 1156800000.0,
+   "recomputed_impact_usd": 1156799999.9999993,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": false,
+      "mode": "missing",
+      "verbatim": "Total NiSource Stockholders\u2019 Equity 7,212.4 7,212.4 7,575.4 7,575.4"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "components",
+      "verbatim": "Treasury stock (99.9); Additional paid-in capital 7,393.0; Retained deficit (1,200.6); Accumulated other comprehensive loss (36.9)"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 6.183054437281185e-16
+   },
+   "printed_total_raw": "7,212.4",
+   "printed_children_sum_raw": 6055.6,
+   "analyst_verdict": "FP",
+   "analyst_reason": "INCOMPLETE_CHILDREN:components sum 6,055.6 vs claimed total column 7,212.4",
+   "fingerprint": "ni|subtotal_math_break|total nisource stockholders\u2019 equity|7,212.4|sum(children)",
+   "rank": 16,
+   "lane": "breaks",
+   "issuer": {
+    "ticker": "NI",
+    "name": "NISOURCE INC.  (NI)  (CIK 0001111711)",
+    "cik": "0001111711"
+   },
+   "score": 0.821975
+  },
+  {
+   "kind": "SUBTOTAL_MATH_BREAK",
+   "accession_old": "0001111711-23-000041",
+   "accession_new": "0001111711-23-000041",
+   "row_label": "Total Equity",
+   "period_key": "2023-09-30",
+   "claimed_impact_usd": 1156800000.0,
+   "recomputed_impact_usd": 1156800000.0000002,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": false,
+      "mode": "missing",
+      "verbatim": "Total Equity 7,769.3 7,769.3 7,901.8 7,901.8"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "components",
+      "verbatim": "Treasury stock (99.9); Additional paid-in capital 7,393.0; Retained deficit (1,200.6); Accumulated other comprehensive loss (36.9); Noncontrolling interest in consolidated subsidiaries 556.9"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 2.061018145760395e-16
+   },
+   "printed_total_raw": "7,769.3",
+   "printed_children_sum_raw": 6612.5,
+   "analyst_verdict": "FP",
+   "analyst_reason": "INCOMPLETE_CHILDREN:components incl. NCI sum 6,612.5 vs total equity 7,769.3",
+   "fingerprint": "ni|subtotal_math_break|total equity|7,769.3|sum(children)",
+   "rank": 17,
+   "lane": "breaks",
+   "issuer": {
+    "ticker": "NI",
+    "name": "NISOURCE INC.  (NI)  (CIK 0001111711)",
+    "cik": "0001111711"
+   },
+   "score": 0.820086
+  },
+  {
+   "kind": "SUBTOTAL_MATH_BREAK",
+   "accession_old": "0000813672-21-000009",
+   "accession_new": "0000813672-21-000009",
+   "row_label": "Total assets",
+   "period_key": "2018",
+   "claimed_impact_usd": 411300000.0,
+   "recomputed_impact_usd": 411300000.00000024,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": false,
+      "mode": "missing",
+      "verbatim": "Total assets (4) 3,950.8 3,950.8 3,357.2 3,357.2 2,468.7 2,468.7 2,418.7 2,418.7 2,096.9 2,096.9"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": false,
+      "mode": "missing",
+      "verbatim": "Revenue 2,138.0; Income from operations 396.2; Net income 345.8"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 5.796707490920557e-16
+   },
+   "printed_total_raw": "2,468.7",
+   "printed_children_sum_raw": 2880.0,
+   "analyst_verdict": "FP",
+   "analyst_reason": "CROSS_TABLE_COLLISION:income-statement lines (revenue/operating income/net income) summed against balance-sheet total assets",
+   "fingerprint": "cdns|subtotal_math_break|total assets|2,468.7|sum(children)",
+   "rank": 18,
+   "lane": "breaks",
+   "issuer": {
+    "ticker": "CDNS",
+    "name": "CADENCE DESIGN SYSTEMS INC",
+    "cik": "0000813672"
+   },
+   "score": 0.818427
+  },
+  {
+   "kind": "COVENANT_CAPACITY_CHANGED",
+   "accession_old": "0001104659-24-004320",
+   "accession_new": "0001104659-24-081501",
+   "row_label": "covenant capacity",
+   "period_key": "2024-07-22",
+   "claimed_impact_usd": 125000000.0,
+   "recomputed_impact_usd": 125000000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "nospace",
+      "verbatim": "Exhibit 10.1 Execution Version THIRD AMENDMENT TO CREDIT AGREEMENT This THIRD AMENDMENT TO CREDIT AGREEMENT (this \u201cAgreement\u201d) is made and entered into as of January 16, 2024, by and among EQT CORPORATION, a Pennsylvania corporation (\u201cBorro"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "nospace",
+      "verbatim": "transactions, in an aggregate principal or face amount exceeding $ 175,000,000 200,000,000."
+     }
+    ],
+    "numeric_tokens_ok": false,
+    "impact_rel_err": 0.0
+   },
+   "analyst_verdict": "TP",
+   "analyst_reason": "deduped derivation verified: BD1\u2013BD5 are distinct clauses (Material Financial Obligation, forward sales, Material Plan unfunded liabilities, Judgments, ERISA \u2014 each struck $175,000,000 \u2192 inserted $200,000,000 in the Fourth Amendment text); 5\u00d7+25M = +125M claimed exactly",
+   "fingerprint": "eqt|covenant_capacity_changed|covenant capacity||",
+   "rank": 19,
+   "lane": "covenant_capacity",
+   "issuer": {
+    "ticker": "EQT",
+    "name": "EQT Corp  (EQT)  (CIK 0000033213)",
+    "cik": "0000033213"
+   },
+   "score": 0.81652
+  },
+  {
+   "kind": "SILENT_DRIFT",
+   "accession_old": "0001783879-26-000029",
+   "accession_new": "0001783879-26-000062",
+   "row_label": "robinhood match incentives commitments",
+   "period_key": "2026",
+   "claimed_impact_usd": 16000000.0,
+   "recomputed_impact_usd": 16000000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "39"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "23"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "analyst_verdict": "FP",
+   "analyst_reason": "BUCKET_REDEFINITION:match-incentive commitments full-2026 vs remainder-of-2026 bucket across Dec-25/Mar-26 filings",
+   "fingerprint": "hood|silent_drift||39|23",
+   "rank": 20,
+   "lane": "drift",
+   "issuer": {
+    "ticker": "HOOD",
+    "name": "Robinhood Markets, Inc.",
+    "cik": "0001783879"
+   },
+   "score": 0.815768
+  },
+  {
+   "kind": "SILENT_DRIFT",
+   "accession_old": "0001783879-26-000029",
+   "accession_new": "0001783879-26-000062",
+   "row_label": "credit card funding trust borrowing principal and interest",
+   "period_key": "2026",
+   "claimed_impact_usd": 101000000.0,
+   "recomputed_impact_usd": 101000000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "602"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "703"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "analyst_verdict": "FP",
+   "analyst_reason": "PERIOD_ASOF_MISMATCH:credit-card trust balance Dec-25 $602M vs Mar-26 $703M sequential as-of",
+   "fingerprint": "hood|silent_drift||602|703",
+   "rank": 21,
+   "lane": "drift",
+   "issuer": {
+    "ticker": "HOOD",
+    "name": "Robinhood Markets, Inc.",
+    "cik": "0001783879"
+   },
+   "score": 0.815718
+  },
+  {
+   "kind": "COVENANT_CAPACITY_CHANGED",
+   "accession_old": "0001193125-24-271535",
+   "accession_new": "0001193125-25-174507",
+   "row_label": "covenant capacity",
+   "period_key": "2025-08-06",
+   "claimed_impact_usd": 225000000.0,
+   "recomputed_impact_usd": 225000000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "y hereto agree that the Borrowing Base shall be, and hereby is, decreased from $1,075,000,000 to $925,000,000, until such time as the Borrowing Base is redetermined or other"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "hat the Borrowing Base shall be, and hereby is, decreased from $925,000,000 to $700,000,000, until such time as the Borrowing Base is redetermined or otherwise adjusted pur"
+     }
+    ],
+    "numeric_tokens_ok": false,
+    "impact_rel_err": 0.0
+   },
+   "analyst_verdict": "TP",
+   "analyst_reason": "deduped derivation verified: B1 borrowing base $925,000,000 \u2192 $700,000,000 verbatim twice in Twelfth Amendment ('decreasing the Borrowing Base from $925,000,000 to $700,000,000'); B2 unchanged; sum \u2212225M = claimed exactly",
+   "fingerprint": "talo|covenant_capacity_changed|covenant capacity||",
+   "rank": 22,
+   "lane": "covenant_capacity",
+   "issuer": {
+    "ticker": "TALO",
+    "name": "TALOS ENERGY INC.  (TALO)  (CIK 0001724965)",
+    "cik": "0001724965"
+   },
+   "score": 0.815214
+  },
+  {
+   "kind": "SILENT_DRIFT",
+   "accession_old": "0001786352-22-000017",
+   "accession_new": "0001786352-23-000037",
+   "row_label": "asset backed securities",
+   "period_key": "2022-06-30",
+   "claimed_impact_usd": 18506000.0,
+   "recomputed_impact_usd": 18506000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "69,912"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "51,406"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "analyst_verdict": "FP",
+   "analyst_reason": "COLUMN_IDENTITY_UNESTABLISHED:ABS comparative pairing across Jun-22/Jun-23 presentations not established (same class as BILL CDs)",
+   "fingerprint": "bill|silent_drift||69,912|51,406",
+   "rank": 23,
+   "lane": "drift",
+   "issuer": {
+    "ticker": "BILL",
+    "name": "BILL Holdings, Inc.",
+    "cik": "0001786352"
+   },
+   "score": 0.814493
+  },
+  {
+   "kind": "SUBTOTAL_MATH_BREAK",
+   "accession_old": "0000813672-21-000009",
+   "accession_new": "0000813672-21-000009",
+   "row_label": "Total assets",
+   "period_key": "2019",
+   "claimed_impact_usd": 459900000.0,
+   "recomputed_impact_usd": 459900000.00000054,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": false,
+      "mode": "missing",
+      "verbatim": "Total assets (4) 3,950.8 3,950.8 3,357.2 3,357.2 2,468.7 2,468.7 2,418.7 2,418.7 2,096.9 2,096.9"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": false,
+      "mode": "missing",
+      "verbatim": "Revenue 2,336.3; Income from operations 491.8; Net income 989.0"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 1.16643140460647e-15
+   },
+   "printed_total_raw": "3,357.2",
+   "printed_children_sum_raw": 3817.1000000000004,
+   "analyst_verdict": "FP",
+   "analyst_reason": "CROSS_TABLE_COLLISION:income-statement lines summed against balance-sheet total assets",
+   "fingerprint": "cdns|subtotal_math_break|total assets|3,357.2|sum(children)",
+   "rank": 24,
+   "lane": "breaks",
+   "issuer": {
+    "ticker": "CDNS",
+    "name": "CADENCE DESIGN SYSTEMS INC",
+    "cik": "0000813672"
+   },
+   "score": 0.813636
+  },
+  {
+   "kind": "SUBTOTAL_MATH_BREAK",
+   "accession_old": "0000813672-21-000009",
+   "accession_new": "0000813672-21-000009",
+   "row_label": "Total stock-based compensation expense",
+   "period_key": "2018",
+   "claimed_impact_usd": 32830000.0,
+   "recomputed_impact_usd": 32830000.0,
+   "verdict": "TP",
+   "reason": "verified_independent",
+   "checks": {
+    "spans": [
+     {
+      "span": "old_verbatim",
+      "side": "old",
+      "present": true,
+      "mode": "exact",
+      "verbatim": "Total stock-based compensation expense $ 197,268 $ 181,547 $ 167,715"
+     },
+     {
+      "span": "new_verbatim",
+      "side": "new",
+      "present": true,
+      "mode": "components",
+      "verbatim": "Income tax benefit 32,830; Cost of product and maintenance 2,631; Cost of services 3,714; Marketing and sales 34,665; Research and development 104,353; General and administrative 22,352"
+     }
+    ],
+    "numeric_tokens_ok": true,
+    "impact_rel_err": 0.0
+   },
+   "printed_total_raw": "167,715",
+   "printed_children_sum_raw": 200545.0,
+   "analyst_verdict": "FP",
+   "analyst_reason": "PRINTED_ARITHMETIC_AGREES:expense components (2,631+3,714+34,665+104,353+22,352) sum exactly to printed 167,715; producer wrongly includes the 32,830 income-tax-benefit line as a cost child",
+   "fingerprint": "cdns|subtotal_math_break|total stock-based compensation expense|167,715|sum(children)",
+   "rank": 25,
+   "lane": "breaks",
+   "issuer": {
+    "ticker": "CDNS",
+    "name": "CADENCE DESIGN SYSTEMS INC",
+    "cik": "0000813672"
+   },
+   "score": 0.812433
+  }
+ ]
+}

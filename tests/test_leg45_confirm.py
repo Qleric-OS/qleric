@@ -30,7 +30,11 @@ from qleric.discover import rank_findings
 
 
 def _scan_doc(rows, headers):
-    trs = ["<tr>" + "".join(f"<th>{h}</th>" for h in headers) + "</tr>"]
+    # Corner cell included: extractor treats col 0 as the label column, so
+    # a header row shorter than data rows would shift period keys onto the
+    # wrong values (and force positional 'col N' pairing, which the
+    # COLUMN_SHIFT guard in drift.py rightly blocks).
+    trs = ["<tr><th></th>" + "".join(f"<th>{h}</th>" for h in headers) + "</tr>"]
     for r in rows:
         trs.append("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>")
     return parse(("<html><body><table>" + "".join(trs) + "</table></body></html>").encode(), "html")

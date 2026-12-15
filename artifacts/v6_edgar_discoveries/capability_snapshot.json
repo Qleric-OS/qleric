@@ -1,0 +1,42 @@
+{
+ "snapshot_of": "Leg 47.4 agent-audited discovery scan (non-gated thermometer vs .agents/task-rubric.md)",
+ "generated_at": "2026-12-15T13:11:43Z",
+ "universe": {
+  "issuer_count": 36,
+  "filing_count": 115,
+  "filings_present": 115,
+  "sections": [
+   "credit_packages",
+   "restatement_pairs",
+   "sequential_chains"
+  ],
+  "partial": false
+ },
+ "audited_top": 25,
+ "true_positives": 4,
+ "precision_strict": 0.16,
+ "mechanical_true_positives": 24,
+ "mechanical_precision": 0.96,
+ "analyst_adjudicated": 25,
+ "kind_counts_top25": {
+  "SILENT_DRIFT": 14,
+  "SUBTOTAL_MATH_BREAK": 7,
+  "FOOTNOTE_ROLLUP_BREAK": 2,
+  "COVENANT_CAPACITY_CHANGED": 2
+ },
+ "spend_usd": 0.0,
+ "rubric": {
+  "L0_single_fact": "Strong (unchanged; audit path itself is L0-grade verbatim+SHA grounding)",
+  "L1_multi_doc_diff": "Exercised by this audit when top-25 contains paired-filing SILENT_DRIFT (current scan: all 25); verdicts rest on same-row/same-period identity checks against raw filings",
+  "L2_compiled_solve": "Not exercised by the $0 discovery lanes (synth/solve enter at 47.3)",
+  "L3_zero_query_discovery": "MEASURED by agent-analyst layer: top-25 analyst precision=0.16 (mechanical token-scope layer=0.96; divergence = referent-identity FPs) on 36 issuers (target >=0.85 analyst-verified at >=30 issuers)",
+  "L4_multi_turn": "Not measured here (47.3 surface/workflows slice)",
+  "L5_cegis": "Not started (unchanged)"
+ },
+ "axes": {
+  "accuracy": "see precision_strict",
+  "hallucination": "0 findings published without raw-filing verification; unverifiable \u2260 TP",
+  "cost_usd": 0.0,
+  "latency": "per-issuer wall_ms in discoveries.json"
+ }
+}
