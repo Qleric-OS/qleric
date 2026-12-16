@@ -1,9 +1,10 @@
 """Deterministic fetch + SHA-256 verification for the pinned EDGAR corpus.
 
 Reads ``evals/edgar_corpus_manifest.json`` and downloads every genuine public
-SEC filing (10-K / 10-K/A pairs + Credit Agreement packages) in sorted-URL
-order with a fixed User-Agent and ``Accept-Encoding: identity`` (no gzip, so
-bytes are reproducible), verifying the SHA-256 of the exact bytes against the
+SEC filing (10-K / 10-K/A pairs + Credit Agreement packages + sequential
+10-K/10-K/A/10-Q chains, Leg 47.1) in sorted-URL order with a fixed
+User-Agent and ``Accept-Encoding: identity`` (no gzip, so bytes are
+reproducible), verifying the SHA-256 of the exact bytes against the
 manifest. Zero proprietary files; SEC fair-access limits respected.
 
 Usage:
@@ -27,15 +28,30 @@ RETRIES = 3
 
 
 def _manifest_docs(manifest: dict) -> dict[str, str]:
-    """url -> sha256 for every filing in the manifest (deduplicated)."""
+    """url -> sha256 for every filing in the manifest (deduplicated).
+
+    The same URL may legitimately appear in several sections (e.g. a
+    10-K/10-K/A pair extended by a sequential chain); its SHA-256 must
+    agree everywhere or the manifest is rejected rather than silently
+    re-pinned to whichever section was visited last.
+    """
     docs: dict[str, str] = {}
+
+    def _add(f: dict) -> None:
+        url, sha = f["url"], f["sha256"]
+        if url in docs and docs[url] != sha:
+            raise ValueError(f"conflicting sha256 for {url}: {docs[url]} != {sha}")
+        docs[url] = sha
+
     for pair in manifest.get("restatement_pairs") or []:
         for side in ("original", "amended"):
-            f = pair[side]
-            docs[f["url"]] = f["sha256"]
+            _add(pair[side])
     for pkg in manifest.get("credit_packages") or []:
         for d in pkg["documents"]:
-            docs[d["url"]] = d["sha256"]
+            _add(d)
+    for chain in manifest.get("sequential_chains") or []:
+        for d in chain["filings"]:
+            _add(d)
     return docs
 
 

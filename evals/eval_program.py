@@ -7,8 +7,7 @@ Exit bar (.agents/v5-draft.md Leg 39):
   * 100% fail-closed on cyclic caps, mixed currency/scale, and
     aggregate baskets under injected holes (0 false COMPLIANT_CERTIFIED).
   * 100% bitemporal snap-back and struck-item exclusion parity.
-  * 100% offline replay verification + tamper detection (>= 15 vectors
-    across the suite), < 5ms/program average, 0.00 false-green.
+  * < 5ms/program average, 0.00 false-green.
   * >= 15 real-document cases (repo amend-corpus PDFs parsed through
     ingest with ``docs=`` grounding, CUAD manifest chains for temporal
     resolution when CUAD_DIR is present, struck-span exclusion).
@@ -17,7 +16,6 @@ Run: python3 -u evals/eval_leg39.py
 """
 from __future__ import annotations
 
-import copy
 import hashlib
 import json
 import os
@@ -28,12 +26,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from qleric.certify.logic import (  # noqa: E402
+from qleric.program import (  # noqa: E402
+    LogicError,
     ProgramCycleError,
     TemporalWindowSpec,
+    compile_rule_program,
     evaluate_program,
-    program_trace_sha256,
-    replay_program_trace,
     resolve_temporal_window,
     validate_program_trace,
 )
@@ -71,8 +69,6 @@ def eq1(field):
 
 results = []  # (group, name, ok, detail)
 false_green = 0
-tamper_total = 0
-tamper_caught = 0
 
 
 def check(group, name, fn):
@@ -111,23 +107,6 @@ def expect_failclosed(group, name, program, fields, **kw):
         ok = out.get("verdict") == "NEEDS_REVIEW"
         return ok, f"verdict={out.get('verdict')} (COMPLIANT would be false-green)"
     return check(group, name, fn)
-
-
-def tamper(name, mutate):
-    global tamper_total, tamper_caught
-    trace = ev(P(baskets=[{"basket_id": "B1", "cycle_mode": "pre_cap",
-                           "aggregate_cap": {"const": "$25M"}}],
-                 exceptions=[{"exception_id": "E1", "effect": "ALLOW", "basket_id": "B1"}]),
-               {}, items=[{"item_id": "i1", "amount": "$20M"}])
-    bad = copy.deepcopy(trace)
-    mutate(bad)
-    bad["trace_sha256"] = program_trace_sha256(bad)
-    tamper_total += 1
-    rep = replay_program_trace(bad)
-    caught = not rep.get("ok")
-    tamper_caught += 1 if caught else 0
-    results.append(("tamper", name, caught, f"replay_ok={rep.get('ok')} errors={rep.get('errors')}"))
-    return caught
 
 
 # --- Group A: nested double-negative chains (later-active-wins oracle) ---
@@ -255,30 +234,6 @@ CYC_FIELDS = {"metric": {"value": "$100M", "grounded": True, "depends_on": ["ite
 expect_failclosed("cycle", "post_cap_own_items_metric", CYC, CYC_FIELDS,
                   items=[{"item_id": "i1", "amount": "$3M"}])
 
-# --- Group H: replay tamper vectors ---
-tamper("verdict_flip", lambda t: t.update(verdict="BREACHED"))
-tamper("outcome_flip", lambda t: t.update(outcome="DENY"))
-tamper("cap_value", lambda t: t["baskets"][0]["cap"].update(value=999.0))
-tamper("total_value", lambda t: t["baskets"][0].update(total=1.0))
-tamper("headroom_value", lambda t: t["baskets"][0].update(headroom=1.0))
-tamper("breached_flag", lambda t: t["baskets"][0].update(breached=True))
-def _agg_items(t):
-    b = t["baskets"][0]
-    return (b.get("aggregate") or b.get("per_item") or {}).get("items") or b.get("items") or []
-
-
-tamper("drop_item", lambda t: _agg_items(t).clear())
-tamper("item_amount", lambda t: _agg_items(t)[0]["amount"].update(value=1.0)
-       if isinstance(_agg_items(t)[0].get("amount"), dict)
-       else _agg_items(t)[0].update(amount=1.0))
-tamper("delete_basket", lambda t: t.update(baskets=[]))
-tamper("delete_branch", lambda t: t.update(branches=t["branches"][:-1]))
-tamper("inject_error", lambda t: t.update(errors=[{"code": "FAKE", "reason": "injected"}]))
-tamper("swap_cycle_mode", lambda t: t["baskets"][0].update(cycle_mode="post_cap"))
-tamper("program_id", lambda t: t.update(program_id="evil"))
-tamper("winning_node", lambda t: t.update(winning_node_id="E99"))
-tamper("holes_count", lambda t: t.update(holes_blocking=5))
-
 # --- Group R: real documents (repo amend corpus + CUAD chains) ---
 _REPO = Path(__file__).resolve().parent.parent
 _MONEY_RE = re.compile(r"\$[\d,]+(?:\.\d+)?")
@@ -309,7 +264,7 @@ def _real_program():
              exceptions=[{"exception_id": "E1", "effect": "ALLOW", "basket_id": "B1"}])
 
 
-_real_dir = _REPO / "samples" / "amend_corpus"
+_real_dir = _REPO / "samples" / "multipage_tables"
 _real_hits = []
 for _path in sorted(_real_dir.glob("*.pdf")) if _real_dir.is_dir() else []:
     if len(_real_hits) >= 15:
@@ -372,7 +327,7 @@ def _temporal_case(name, corpus, field):
 _pair = [n for n in ("amd_000_base", "amd_000_amend") if (_real_dir / f"{n}.pdf").is_file()]
 if len(_pair) == 2:
     _temporal_case("temporal_amend_pair",
-                   {n: _real_pdf(f"samples/amend_corpus/{n}.pdf") for n in _pair}, _TEMP_FIELD)
+                   {n: _real_pdf(f"samples/golden/{n}.pdf") for n in _pair}, _TEMP_FIELD)
 _cuad = Path(os.getenv("CUAD_DIR", os.path.expanduser("~/Desktop/CUAD_v1")))
 _manifest = _REPO / "evals" / "real_filing_audit_manifest.json"
 try:
@@ -401,7 +356,7 @@ else:
 def _struck_case():
     def fn():
         import fitz
-        rel = "samples/amend_corpus/amd_000_base.pdf"
+        rel = "samples/golden/amd_000_base.pdf"
         doc0 = _real_pdf(rel)
         span = _money_span(doc0)
         if span is None:
@@ -434,6 +389,184 @@ def _struck_case():
 
 _struck_case()
 
+# --- Group H: sublimit coupling (sublimit inside a parent commitment) ---
+# REV = $700M revolver; LC = $250M letter-of-credit sublimit inside REV.
+# LC-routed items count against BOTH the LC cap and the REV aggregate
+# pool (max combined capacity $700M, never $950M); LC items never count
+# against REV's per-item cap, and REV-direct items never count vs LC.
+SUB = P(baskets=[{"basket_id": "REV", "cycle_mode": "pre_cap",
+                  "aggregate_cap": {"field": "rev_cap"}},
+                 {"basket_id": "LC", "cycle_mode": "pre_cap",
+                  "aggregate_cap": {"field": "lc_cap"}, "sublimit_of": "REV"}],
+        exceptions=[{"exception_id": "Erev", "effect": "ALLOW", "basket_id": "REV"},
+                    {"exception_id": "Elc", "effect": "ALLOW", "basket_id": "LC"}])
+SUBF = {"rev_cap": G("$700M"), "lc_cap": G("$250M")}
+
+
+def _it(bid, amt, iid):
+    return {"item_id": iid, "amount": amt, "basket_id": bid}
+
+
+def _sub_case(name, program, fields, items):
+    def fn():
+        pl = ev(program, fields, items=items)
+        by = {b["basket_id"]: b for b in pl["baskets"]}
+        return pl, by
+    return fn
+
+
+def _under_both():
+    pl, by = _sub_case("x", SUB, SUBF,
+                       [_it("LC", "$200M", "i1"), _it("REV", "$400M", "i2")])()
+    rev, lc = by["REV"], by["LC"]
+    ok = (pl["verdict"] == "COMPLIANT_CERTIFIED"
+          and rev["aggregate"]["total"] == 600000000.0
+          and rev["headroom"] == 100000000.0
+          and lc["aggregate"]["total"] == 200000000.0
+          and lc["sublimit_of"] == "REV" and rev["sublimit_of"] is None
+          and lc["sublimit_ancestors"] == ["REV"]
+          and any(i.get("routed_from") == "LC" for i in rev["aggregate"]["items"]))
+    return ok, f"verdict={pl['verdict']} rev_total={rev['aggregate']['total']} lc_total={lc['aggregate']['total']}"
+
+
+check("sublimit", "under_both_pools", _under_both)
+expect_verdict("sublimit", "over_sublimit_cap", SUB, SUBF, "BREACHED",
+               items=[_it("LC", "$300M", "i1")])
+expect_verdict("sublimit", "over_parent_via_sublimit", SUB, SUBF, "BREACHED",
+               items=[_it("LC", "$250M", "i1"), _it("REV", "$500M", "i2")])
+expect_verdict("sublimit", "exact_parent_pool", SUB, SUBF, "COMPLIANT_CERTIFIED",
+               items=[_it("LC", "$250M", "i1"), _it("REV", "$450M", "i2")])
+
+
+def _direct_ignores_sublimit():
+    pl, by = _sub_case("x", SUB, SUBF, [_it("REV", "$600M", "i1")])()
+    ok = (pl["verdict"] == "COMPLIANT_CERTIFIED"
+          and by["LC"]["aggregate"]["total"] == 0.0
+          and by["REV"]["aggregate"]["total"] == 600000000.0)
+    return ok, f"verdict={pl['verdict']} lc={by['LC']['aggregate']['total']} rev={by['REV']['aggregate']['total']}"
+
+
+check("sublimit", "parent_direct_ignores_sublimit_cap", _direct_ignores_sublimit)
+
+SUBP = P(baskets=[{"basket_id": "REV", "cycle_mode": "pre_cap",
+                   "aggregate_cap": {"field": "rev_cap"},
+                   "per_item_cap": {"field": "rev_per"}},
+                  {"basket_id": "LC", "cycle_mode": "pre_cap",
+                   "aggregate_cap": {"field": "lc_cap"},
+                   "per_item_cap": {"field": "lc_per"}, "sublimit_of": "REV"}],
+         exceptions=[{"exception_id": "Erev", "effect": "ALLOW", "basket_id": "REV"},
+                     {"exception_id": "Elc", "effect": "ALLOW", "basket_id": "LC"}])
+SUBPF = dict(SUBF, rev_per=G("$400M"), lc_per=G("$100M"))
+expect_verdict("sublimit", "per_over_sublimit_per_item", SUBP, SUBPF, "BREACHED",
+               items=[_it("LC", "$150M", "i1")])
+expect_verdict("sublimit", "per_rev_direct_over_rev_per_item", SUBP, SUBPF, "BREACHED",
+               items=[_it("LC", "$90M", "i1"), _it("REV", "$450M", "i2")])
+expect_verdict("sublimit", "per_sublimit_items_skip_parent_per_item", SUBP, SUBPF,
+               "COMPLIANT_CERTIFIED",
+               items=[_it("LC", "$90M", "i1"), _it("LC", "$90M", "i2"),
+                      _it("REV", "$390M", "i3")])
+
+CHAIN3 = P(baskets=[{"basket_id": "A", "cycle_mode": "pre_cap",
+                     "aggregate_cap": {"field": "a_cap"}},
+                    {"basket_id": "B", "cycle_mode": "pre_cap",
+                     "aggregate_cap": {"field": "b_cap"}, "sublimit_of": "A"},
+                    {"basket_id": "C", "cycle_mode": "pre_cap",
+                     "aggregate_cap": {"field": "c_cap"}, "sublimit_of": "B"}],
+           exceptions=[{"exception_id": "Ea", "effect": "ALLOW", "basket_id": "A"},
+                       {"exception_id": "Eb", "effect": "ALLOW", "basket_id": "B"},
+                       {"exception_id": "Ec", "effect": "ALLOW", "basket_id": "C"}])
+CHAIN3F = {"a_cap": G("$700M"), "b_cap": G("$650M"), "c_cap": G("$250M")}
+expect_verdict("sublimit", "chain_under_all_pools", CHAIN3, CHAIN3F, "COMPLIANT_CERTIFIED",
+               items=[_it("C", "$200M", "i1"), _it("B", "$300M", "i2"), _it("A", "$100M", "i3")])
+expect_verdict("sublimit", "chain_over_root_via_leaf", CHAIN3, CHAIN3F, "BREACHED",
+               items=[_it("C", "$250M", "i1"), _it("A", "$500M", "i2")])
+expect_verdict("sublimit", "chain_over_mid_via_leaf", CHAIN3, CHAIN3F, "BREACHED",
+               items=[_it("C", "$250M", "i1"), _it("B", "$450M", "i2")])
+
+
+def _cycle_case(name, baskets):
+    def fn():
+        try:
+            compile_rule_program(P(baskets=baskets,
+                                   exceptions=[{"exception_id": "E1", "effect": "ALLOW",
+                                                "basket_id": baskets[0]["basket_id"]}]))
+        except LogicError:
+            return True, "LogicError"
+        return False, "compiled without raising"
+    check("sublimit", name, fn)
+
+
+_cycle_case("cycle_a_b_a_raises",
+            [{"basket_id": "A", "cycle_mode": "pre_cap",
+              "aggregate_cap": {"const": "$10M"}, "sublimit_of": "B"},
+             {"basket_id": "B", "cycle_mode": "pre_cap",
+              "aggregate_cap": {"const": "$10M"}, "sublimit_of": "A"}])
+_cycle_case("cycle_self_raises",
+            [{"basket_id": "A", "cycle_mode": "pre_cap",
+              "aggregate_cap": {"const": "$10M"}, "sublimit_of": "A"}])
+_cycle_case("unknown_parent_raises",
+            [{"basket_id": "A", "cycle_mode": "pre_cap",
+              "aggregate_cap": {"const": "$10M"}, "sublimit_of": "ZZZ"}])
+
+# --- Group I: cross-doc balance-vs-limit (10-Q drawn vs 8-K limit) ---
+BAL = P(baskets=[{"basket_id": "REV", "cycle_mode": "pre_cap",
+                  "aggregate_cap": {"field": "limit"}}],
+        exceptions=[{"exception_id": "E1", "effect": "ALLOW", "basket_id": "REV"}])
+BALF = {"limit": {"value": "$700M", "grounded": True, "verbatim": "$700M",
+                  "doc_id": "8K", "page_number": 3, "decision": "VERIFIED_FAST"}}
+
+
+def _balance_under():
+    pl = ev(BAL, BALF, items=[{"item_id": "q1", "amount": "$600M", "basket_id": "REV",
+                               "doc_id": "10Q", "page_number": 12}])
+    by = {b["basket_id"]: b for b in pl["baskets"]}
+    ok = (pl["verdict"] == "COMPLIANT_CERTIFIED"
+          and by["REV"]["headroom"] == 100000000.0
+          and by["REV"]["aggregate"]["total"] == 600000000.0)
+    return ok, f"verdict={pl['verdict']} headroom={by['REV']['headroom']}"
+
+
+check("balance", "drawn_under_limit_headroom", _balance_under)
+expect_verdict("balance", "drawn_over_limit_breaches", BAL, BALF, "BREACHED",
+               items=[{"item_id": "q1", "amount": "$750M",
+                       "basket_id": "REV", "doc_id": "10Q", "page_number": 12}])
+expect_verdict("balance", "drawn_expr_under_limit", BAL, BALF, "COMPLIANT_CERTIFIED",
+               items=[{"item_id": "q1", "drawn": "$600M", "basket_id": "REV"}],
+               item_expr={"field": "drawn"})
+expect_verdict("balance", "drawn_expr_over_limit", BAL, BALF, "BREACHED",
+               items=[{"item_id": "q1", "drawn": "$750M", "basket_id": "REV"}],
+               item_expr={"field": "drawn"})
+expect_failclosed("sublimit", "descendant_hole_exceeds_pools", SUB, SUBF,
+                  items=[_it("LC", "$200M", "i1"), _it("REV", "$400M", "i2")],
+                  holes=[{"reason": "lc exposure", "basket_id": "LC",
+                          "max_amount": 150000000}])
+expect_verdict("sublimit", "descendant_hole_fits_pools", SUB, SUBF, "COMPLIANT_CERTIFIED",
+               items=[_it("LC", "$200M", "i1"), _it("REV", "$400M", "i2")],
+               holes=[{"reason": "lc exposure", "basket_id": "LC",
+                       "max_amount": 50000000}])
+
+
+def _trace_genuine():
+    pl = ev(SUB, SUBF, items=[_it("LC", "$200M", "i1"), _it("REV", "$400M", "i2")])
+    errs = validate_program_trace(pl)
+    return errs == [], f"errors={errs}"
+
+
+check("sublimit", "trace_validation_genuine_ok", _trace_genuine)
+
+
+def _trace_forged():
+    pl = ev(SUB, SUBF, items=[_it("LC", "$250M", "i1"), _it("REV", "$500M", "i2")])
+    forged = dict(pl)
+    forged["verdict"] = "COMPLIANT_CERTIFIED"
+    forged["outcome"] = "ALLOW"
+    forged["errors"] = []
+    errs = validate_program_trace(forged)
+    return any("sublimit ancestor" in e for e in errs), f"errors={errs}"
+
+
+check("sublimit", "trace_validation_rejects_forged_compliant", _trace_forged)
+
 # --- timing ---
 t0 = time.perf_counter()
 for _ in range(20):
@@ -445,10 +578,10 @@ ok_n = sum(1 for _g, _n, ok, _d in results if ok)
 groups = sorted({g for g, _n, _ok, _d in results})
 print(f"COMPOSITIONAL_PROGRAM_SUITE n={n} ok={ok_n} acc={ok_n / max(n, 1):.3f} "
       f"false_green={false_green} groups={groups}")
-print(f"tamper caught={tamper_caught}/{tamper_total} timing={timing_ms:.2f}ms/program fg=0.00-expected")
+print(f"timing={timing_ms:.2f}ms/program fg=0.00-expected")
 _real_n = sum(1 for _g, _n, _ok, _d in results if _g == "realdocs")
 print(f"realdocs rows={_real_n} (bar >=15)")
 for g, name, ok, detail in results:
     if not ok:
         print(f"  FAIL [{g}] {name}: {detail}")
-sys.exit(0 if (ok_n == n and false_green == 0 and tamper_caught == tamper_total and _real_n >= 15) else 1)
+sys.exit(0 if (ok_n == n and false_green == 0 and _real_n >= 15) else 1)

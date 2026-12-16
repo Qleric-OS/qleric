@@ -50,13 +50,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 ROOT = Path(__file__).resolve().parent.parent
 
-from qleric.certify.logic import evaluate_program  # noqa: E402
+from qleric.program import LogicError, evaluate_program  # noqa: E402
 from qleric.solve import (  # noqa: E402
     SolveError,
     find_stacking_paths,
     find_temporal_cliffs,
     sensitivity_sweep,
     simulate_program,
+    solve_drawn_tipping_point,
     solve_max_capacity,
     solve_tipping_point,
 )
@@ -98,7 +99,8 @@ def prog(pid, baskets, excs, conds=None, windows=None):
             "conditions": conds or [], "temporal_windows": windows or []}
 
 
-def B(bid, capfield, agg=True, per=None, cycle="pre_cap", conds=None, window=None):
+def B(bid, capfield, agg=True, per=None, cycle="pre_cap", conds=None, window=None,
+      sublimit_of=None):
     d = {"basket_id": bid, "cycle_mode": cycle}
     if agg:
         d["aggregate_cap"] = {"field": capfield} if isinstance(capfield, str) else capfield
@@ -108,6 +110,8 @@ def B(bid, capfield, agg=True, per=None, cycle="pre_cap", conds=None, window=Non
         d["conditions"] = conds
     if window:
         d["temporal_window_id"] = window
+    if sublimit_of:
+        d["sublimit_of"] = sublimit_of
     return d
 
 
@@ -175,6 +179,63 @@ def _tip_row(pid, program, facts, target, bounds, items, expect, money=True,
         if not exp and res.get("nearest_to_baseline") is not None:
             return False, "nearest_to_baseline must be None when no tips"
         return True, f"tps={got}"
+    check("tipping", pid, fn)
+
+
+def _drawn_row(pid, program, facts, drawn_kw, items, expect, mode="item"):
+    """Drawn-vs-limit tipping row with independent evaluate reprobe."""
+    def fn():
+        res = solve_drawn_tipping_point(program, facts, items=items, **drawn_kw)
+        if res.get("target_kind") != "drawn":
+            return False, f"target_kind={res.get('target_kind')!r}"
+        got = sorted(float(tp["value"]) for tp in (res.get("tipping_points") or []))
+        exp = sorted(float(x) for x in expect)
+        if len(got) != len(exp):
+            return False, f"tps={got} expect={exp} errors={res.get('errors')}"
+        for g, e in zip(got, exp):
+            if abs(g - e) > max(0.01, 1e-4 * abs(e)):
+                return False, f"tp {g} != {e}"
+        nearest = res.get("drawn_tipping_point")
+        if exp:
+            if nearest is None or all(abs(float(nearest) - e) > max(0.01, 1e-4 * abs(e))
+                                      for e in exp):
+                return False, f"drawn_tipping_point={nearest!r} expect one of {exp}"
+        elif nearest is not None:
+            return False, f"drawn_tipping_point={nearest!r} expect None (no tips)"
+        field = drawn_kw.get("drawn_field") or "amount"
+        iid = drawn_kw.get("item_id")
+        ibid = drawn_kw.get("basket_id")
+        for tp in res.get("tipping_points") or []:
+            if not tp.get("verified"):
+                return False, f"tp {tp.get('value')} not verified"
+            eps = float(tp.get("epsilon") or 0)
+            for side, x in (("left", float(tp["value"]) - eps),
+                            ("at", float(tp["value"])),
+                            ("right", float(tp["value"]) + eps)):
+                if mode == "item":
+                    probe_items = []
+                    for it in items or []:
+                        it2 = dict(it)
+                        if (iid is None or str(it2.get("item_id")) == str(iid)) and \
+                                (ibid is None or str(it2.get("basket_id")) == str(ibid)):
+                            it2[field] = _money_str(x)
+                        probe_items.append(it2)
+                    pl = evaluate_program(program, facts, items=probe_items,
+                                          item_expr=drawn_kw.get("item_expr")).payload
+                    have = (pl.get("outcome"), pl.get("verdict"))
+                else:
+                    probe_facts = dict(facts)
+                    probe_facts[field] = {"value": _money_str(x),
+                                          "verbatim": _money_str(x), "grounded": True}
+                    pl = evaluate_program(
+                        program, probe_facts, items=items,
+                        derived_specs=drawn_kw.get("derived_specs")).payload
+                    have = (pl.get("outcome"), pl.get("verdict"))
+                want = _sig(tp.get(side))
+                if want != have:
+                    return False, (f"tp {tp['value']} {side}: solver {want} "
+                                   f"!= independent {have}")
+        return True, f"tps={got} drawn_tp={nearest}"
     check("tipping", pid, fn)
 
 
@@ -290,6 +351,78 @@ def _tipping_rows():
         return (res.get("ok") is False and res.get("status") == "needs_review",
                 f"ok={res.get('ok')} status={res.get('status')}")
     check("tipping", "tip_derived_abstain", _derived_abstain)
+    # --- drawn-vs-limit (10-Q drawn balance vs 8-K facility limit) ---
+    _drawn_row("drawn_item_amount_vs_limit",
+               prog("drawn_item_amount_vs_limit", [B("REV", "limit")], [E("E1", "REV")]),
+               {"limit": M(700000000)},
+               {"drawn_field": None, "item_id": "i1", "basket_id": "REV",
+                "limit_field": "limit", "bounds": (0, 900000000)},
+               [ITEM("REV", "$600,000,000")], [700000000], mode="item")
+    _drawn_row("drawn_item_field_vs_limit",
+               prog("drawn_item_field_vs_limit", [B("REV", "limit")], [E("E1", "REV")]),
+               {"limit": M(700000000)},
+               {"drawn_field": "drawn", "item_id": "d1",
+                "limit_field": "limit", "bounds": (0, 900000000),
+                "item_expr": {"field": "drawn"}},
+               [{"item_id": "d1", "drawn": "$600,000,000", "basket_id": "REV"}],
+               [700000000], mode="item")
+    _headroom_cond = [{"condition_id": "Chead",
+                       "expr": {"op": "ge", "args": [
+                           {"op": "sub", "args": [{"field": "limit"}, {"field": "drawn"}]},
+                           {"const": "$0"}]}}]
+    _drawn_row("drawn_fact_headroom_guard",
+               prog("drawn_fact_headroom_guard", [B("REV", "limit")],
+                    [E("E1", "REV", ["Chead"])], _headroom_cond),
+               {"limit": M(700000000), "drawn": M(600000000)},
+               {"drawn_field": "drawn", "limit_field": "limit",
+                "bounds": (0, 900000000)},
+               [ITEM("REV", "$1,000,000")], [700000000], mode="fact")
+    _derived_headroom = [{"name": "headroom", "type": "money",
+                          "expr": {"op": "sub", "args": [{"field": "limit"},
+                                                         {"field": "drawn"}]}}]
+    _headroom_cond2 = [{"condition_id": "Chead",
+                        "expr": {"op": "ge", "args": [{"field": "headroom"},
+                                                      {"const": "$0"}]}}]
+    _drawn_row("drawn_fact_derived_headroom",
+               prog("drawn_fact_derived_headroom", [B("REV", "limit")],
+                    [E("E1", "REV", ["Chead"])], _headroom_cond2),
+               {"limit": M(700000000), "drawn": M(600000000)},
+               {"drawn_field": "drawn", "limit_field": "limit",
+                "bounds": (0, 900000000), "derived_specs": _derived_headroom},
+               [ITEM("REV", "$1,000,000")], [700000000], mode="fact")
+    _drawn_row("drawn_no_tip_under_limit",
+               prog("drawn_no_tip_under_limit", [B("REV", "limit")], [E("E1", "REV")]),
+               {"limit": M(700000000)},
+               {"drawn_field": None, "item_id": "i1", "basket_id": "REV",
+                "bounds": (0, 650000000)},
+               [ITEM("REV", "$600,000,000")], [], mode="item")
+    _subtip = lambda pid: prog(pid, [B("REV", "rev_cap"),
+                                     B("LC", "lc_cap", sublimit_of="REV")],
+                               [E("E1", "REV"), E("E2", "LC")])  # noqa: E731
+    _subfacts = {"rev_cap": M(700000000), "lc_cap": M(250000000)}
+    _drawn_row("drawn_sublimit_cap_binds_first", _subtip("drawn_sublimit_cap_binds_first"),
+               _subfacts,
+               {"drawn_field": None, "item_id": "lc1", "basket_id": "LC",
+                "bounds": (0, 900000000)},
+               [{"item_id": "lc1", "amount": "$200,000,000", "basket_id": "LC"}],
+               [250000000], mode="item")
+    _drawn_row("drawn_parent_pool_binds_first", _subtip("drawn_parent_pool_binds_first"),
+               _subfacts,
+               {"drawn_field": None, "item_id": "lc1", "basket_id": "LC",
+                "bounds": (0, 900000000)},
+               [{"item_id": "lc1", "amount": "$100,000,000", "basket_id": "LC"},
+                {"item_id": "rev1", "amount": "$500,000,000", "basket_id": "REV"}],
+               [200000000], mode="item")
+
+    def _drawn_unknown():
+        res = solve_drawn_tipping_point(
+            prog("drawn_unknown_item", [B("REV", "limit")], [E("E1", "REV")]),
+            {"limit": M(700000000)}, drawn_field=None, item_id="nope",
+            bounds=(0, 900000000), items=[ITEM("REV", "$600,000,000")])
+        ok = (res.get("ok") is False and res.get("status") == "needs_review"
+              and not (res.get("tipping_points") or []) and bool(res.get("errors")))
+        return ok, f"status={res.get('status')} errors={res.get('errors')}"
+    check("tipping", "drawn_unknown_item_abstains", _drawn_unknown)
 
 
 # ------------------------------------------------------------------ cliffs
@@ -553,6 +686,87 @@ def _stack_rows():
         return bool(hits) and any(abs(float(a.get("excess") or -1) - 10000000) <= 0.01
                                   for a in hits), f"alerts={[(a.get('code'), a.get('excess')) for a in hits]}"
     check("stacking", "stack_anchor_alert", _anchor_alert)
+    # Sublimit coupling: LC $250M inside REV $700M stacks to $700M
+    # total, never $950M; the witness must certify independently.
+    def _sublimit_stack():
+        p = prog("stack_sublimit_coupled",
+                 [B("REV", "rev_cap"), B("LC", "lc_cap", sublimit_of="REV")],
+                 [E("E1", "REV"), E("E2", "LC")])
+        f = {"rev_cap": M(700000000), "lc_cap": M(250000000)}
+        res = solve_max_capacity(p, f)
+        cap = res.get("capacity")
+        if isinstance(cap, (int, float)) and float(cap) > 700000000.01:
+            FLAGS["double_counted"] += 1
+        ok = (isinstance(cap, (int, float)) and abs(float(cap) - 700000000) <= 0.01
+              and sorted(res.get("basket_ids") or []) == ["LC", "REV"])
+        if not ok:
+            return False, f"capacity={cap!r} baskets={res.get('basket_ids')}"
+        strong_ok, detail = _stack_strong_verify(p, f, res)
+        if not strong_ok:
+            return False, detail
+        pl = evaluate_program(p, f, items=res.get("witness_items") or []).payload
+        by = {b["basket_id"]: b for b in pl["baskets"]}
+        rev_total = (by.get("REV") or {}).get("aggregate", {}).get("total")
+        lc_total = (by.get("LC") or {}).get("aggregate", {}).get("total")
+        ok = rev_total == 700000000.0 and lc_total == 250000000.0
+        return ok, f"rev_total={rev_total} lc_total={lc_total} cap={cap}"
+    check("stacking", "stack_sublimit_never_double_counts", _sublimit_stack)
+    _stack_row("stack_sublimit_alone_own_cap",
+               prog("stack_sublimit_alone_own_cap",
+                    [B("REV", "rev_cap"), B("LC", "lc_cap", sublimit_of="REV")],
+                    [E("E2", "LC")]),
+               {"rev_cap": M(700000000), "lc_cap": M(250000000)}, 250000000, ["LC"])
+    _stack_row("stack_sublimit_alone_parent_binds",
+               prog("stack_sublimit_alone_parent_binds",
+                    [B("REV", "rev_cap"), B("LC", "lc_cap", sublimit_of="REV")],
+                    [E("E2", "LC")]),
+               {"rev_cap": M(200000000), "lc_cap": M(250000000)}, 200000000, ["LC"])
+    _stack_row("stack_sublimit_chain",
+               prog("stack_sublimit_chain",
+                    [B("A", "a_cap"), B("B", "b_cap", sublimit_of="A"),
+                     B("C", "c_cap", sublimit_of="B")],
+                    [E("E1", "A"), E("E2", "B"), E("E3", "C")]),
+               {"a_cap": M(700000000), "b_cap": M(650000000), "c_cap": M(250000000)},
+               700000000, ["A", "B", "C"])
+
+    def _sublimit_per_item():
+        p = prog("stack_sublimit_per_item",
+                 [B("REV", "rev_cap", per="rev_per"),
+                  B("LC", "lc_cap", per="lc_per", sublimit_of="REV")],
+                 [E("E1", "REV"), E("E2", "LC")])
+        f = {"rev_cap": M(700000000), "lc_cap": M(250000000),
+             "rev_per": M(400000000), "lc_per": M(100000000)}
+        res = solve_max_capacity(p, f)
+        comps = {c.get("basket_id"): c for c in (res.get("components") or [])}
+        lc = comps.get("LC") or {}
+        ok = (res.get("capacity") == 700000000.0
+              and res.get("per_item_max") == 400000000.0
+              and lc.get("per_item_max") == 100000000.0
+              and lc.get("sublimit_of") == "REV"
+              and lc.get("capped_aggregate_capacity") == 250000000.0)
+        if not ok:
+            return False, (f"cap={res.get('capacity')!r} per_max={res.get('per_item_max')!r} "
+                           f"lc_per={lc.get('per_item_max')!r} lc_eff={lc.get('capped_aggregate_capacity')!r}")
+        return _stack_strong_verify(p, f, res)
+    check("stacking", "stack_sublimit_per_item_independent", _sublimit_per_item)
+    _stack_row("stack_sublimit_unbounded_parent",
+               prog("stack_sublimit_unbounded_parent",
+                    [B("REV", "rev_per", agg=False, per="rev_per"),
+                     B("LC", "lc_cap", sublimit_of="REV")],
+                    [E("E1", "REV"), E("E2", "LC")]),
+               {"rev_per": M(400000000), "lc_cap": M(250000000)},
+               "UNBOUNDED", ["LC", "REV"])
+
+    def _sublimit_cycle():
+        p = prog("stack_sublimit_cycle",
+                 [B("A", "a_cap", sublimit_of="B"), B("B", "b_cap", sublimit_of="A")],
+                 [E("E1", "A")])
+        try:
+            solve_max_capacity(p, {"a_cap": M(1000000), "b_cap": M(1000000)})
+        except LogicError:
+            return True, "LogicError"
+        return False, "compiled without raising"
+    check("stacking", "stack_sublimit_cycle_raises", _sublimit_cycle)
 
 
 # ------------------------------------------------------------------ simulate
@@ -777,7 +991,8 @@ def _real42_load():
     _REAL42["man"], _REAL42["cache"] = man, cache
     if man is None:
         return _REAL42
-    from qleric.tables.reconcile import extract_table_claims, reconcile_tables
+    from qleric.tables.claims import extract_table_claims
+    from qleric.tables.drift import reconcile_tables
     for pkg in man.get("credit_packages") or []:
         slot = {"pkg": pkg, "docs": {}, "metric": None, "ok": False}
         for d in pkg.get("documents") or []:

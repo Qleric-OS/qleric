@@ -1,12 +1,12 @@
 {
-  "manifest_version": "1.0",
-  "title": "qleric Leg 40.1 pinned public SEC EDGAR corpus (genuine filings, no proprietary files)",
+  "manifest_version": "1.1",
+  "title": "qleric Leg 47.1 pinned public SEC EDGAR corpus (genuine filings, no proprietary files): 10-K/10-K/A restatement pairs + matched same-issuer credit packages + sequential 10-K/10-K/A/10-Q chains",
   "generated_from": "SEC EDGAR Archives (www.sec.gov/Archives/edgar/data) via data.sec.gov submissions + efts.sec.gov full-text search",
   "deterministic_fetch": {
     "script": "evals/fetch_edgar_corpus.py",
     "user_agent": "qleric-eval research@example.com",
     "accept_encoding": "identity",
-    "notes": "Downloads each manifest URL in sorted order, verifies SHA-256 of the exact bytes; SEC fair-access rate limit respected (<=10 req/s)."
+    "notes": "Downloads each manifest URL in sorted order, verifies SHA-256 of the exact bytes; SEC fair-access rate limit respected (<=10 req/s). Sequential chains (sequential_chains[]) pin ordered multi-period filing sequences per issuer; the same URL reused across sections must carry the same SHA-256."
   },
   "restatement_pairs": [
     {
@@ -1379,6 +1379,182 @@
       "accession_number": "0001193125-23-201783",
       "url": "https://www.sec.gov/Archives/edgar/data/766829/000119312523201783/d515030dex101.htm",
       "sha256": "5217ebb90cb8aa0214f7a8f5ff0f7dd78026586f7bf8f026dc8b81d93a70f246"
+    },
+    {
+      "package_id": "edgar-credit-package-06",
+      "issuer": {
+        "name": "SAIA INC  (SAIA)  (CIK 0001177702)",
+        "cik": "0001177702",
+        "ticker": "SAIA"
+      },
+      "documents": [
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0000950170-23-001834",
+          "primary_document": "saia-ex10_1.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017023001834/saia-ex10_1.htm",
+          "filed_date": "2023-02-06",
+          "sha256": "9bdb234d54a2878b06b2479a51e6b989c626a8243765a86c229a8761675d5f86",
+          "bytes": 1386292
+        },
+        {
+          "role": "amendment",
+          "form": "8-K",
+          "accession_number": "0000950170-23-059404",
+          "primary_document": "saia-ex10_1.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017023059404/saia-ex10_1.htm",
+          "filed_date": "2023-11-06",
+          "sha256": "042cb99b721bebc58595e57b2563c671d7eef0ed9ccb49a89da44e4774a21331",
+          "bytes": 61390
+        },
+        {
+          "role": "periodic_report",
+          "form": "10-K",
+          "accession_number": "0000950170-24-019368",
+          "primary_document": "saia-20231231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017024019368/saia-20231231.htm",
+          "filed_date": "2024-02-23",
+          "report_date": "2023-12-31",
+          "sha256": "66adf7533d15822629dbfe0bd49ff47dd2d2035d44154fb9e94b540bde328979",
+          "bytes": 2153280
+        }
+      ],
+      "accession_number": "0000950170-23-001834",
+      "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017023001834/saia-ex10_1.htm",
+      "sha256": "9bdb234d54a2878b06b2479a51e6b989c626a8243765a86c229a8761675d5f86"
+    },
+    {
+      "package_id": "edgar-credit-package-07",
+      "issuer": {
+        "name": "KROGER CO  (KR)  (CIK 0000056873)",
+        "cik": "0000056873",
+        "ticker": "KR"
+      },
+      "documents": [
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001104659-24-099745",
+          "primary_document": "tm2423778d2_ex10-2.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/56873/000110465924099745/tm2423778d2_ex10-2.htm",
+          "filed_date": "2024-09-13",
+          "sha256": "30ed9adbc4c408b63063b06f607ca55ed05883bf4ab020d0c600b630b75acaf4",
+          "bytes": 565340
+        },
+        {
+          "role": "amendment",
+          "form": "8-K",
+          "accession_number": "0001104659-24-107383",
+          "primary_document": "tm2425919d1_ex10-2.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/56873/000110465924107383/tm2425919d1_ex10-2.htm",
+          "filed_date": "2024-10-09",
+          "sha256": "b93b42eee3b7c94eb91718d78caedaa72be340ef732c724f81727cc5915d51ce",
+          "bytes": 22416
+        },
+        {
+          "role": "periodic_report",
+          "form": "10-Q",
+          "accession_number": "0001558370-24-016233",
+          "primary_document": "kr-20241109x10q.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/56873/000155837024016233/kr-20241109x10q.htm",
+          "filed_date": "2024-12-13",
+          "report_date": "2024-11-09",
+          "sha256": "9bc055122df2291743ca2612f5d6e2b70a061fb1b5525efb235762028897fe75",
+          "bytes": 2431829
+        }
+      ],
+      "accession_number": "0001104659-24-099745",
+      "url": "https://www.sec.gov/Archives/edgar/data/56873/000110465924099745/tm2423778d2_ex10-2.htm",
+      "sha256": "30ed9adbc4c408b63063b06f607ca55ed05883bf4ab020d0c600b630b75acaf4"
+    },
+    {
+      "package_id": "edgar-credit-package-08",
+      "issuer": {
+        "name": "NISOURCE INC.  (NI)  (CIK 0001111711)",
+        "cik": "0001111711",
+        "ticker": "NI"
+      },
+      "documents": [
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001193125-22-309195",
+          "primary_document": "d419538dex101.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1111711/000119312522309195/d419538dex101.htm",
+          "filed_date": "2022-12-20",
+          "sha256": "5f2d6fe749f826e6ad8af1a2d1d98bdddfe6d1741cbeb8dd542f58ffd7e8d2a0",
+          "bytes": 535344
+        },
+        {
+          "role": "amendment",
+          "form": "8-K",
+          "accession_number": "0001193125-23-251531",
+          "primary_document": "d551547dex101.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1111711/000119312523251531/d551547dex101.htm",
+          "filed_date": "2023-10-05",
+          "sha256": "da8ea8b8b08d5e0c5fa23800c7a847f5bbb77e49d234d6ad04e2750ece311367",
+          "bytes": 29276
+        },
+        {
+          "role": "periodic_report",
+          "form": "10-Q",
+          "accession_number": "0001111711-23-000041",
+          "primary_document": "nix-20230930.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1111711/000111171123000041/nix-20230930.htm",
+          "filed_date": "2023-11-01",
+          "report_date": "2023-09-30",
+          "sha256": "cf84f6bfe8ff388073e0da8b52d2dff247280f902ed4ec6f4f28160911a031ce",
+          "bytes": 2350337
+        }
+      ],
+      "accession_number": "0001193125-22-309195",
+      "url": "https://www.sec.gov/Archives/edgar/data/1111711/000119312522309195/d419538dex101.htm",
+      "sha256": "5f2d6fe749f826e6ad8af1a2d1d98bdddfe6d1741cbeb8dd542f58ffd7e8d2a0"
+    },
+    {
+      "package_id": "edgar-credit-package-09",
+      "issuer": {
+        "name": "LYONDELLBASELL INDUSTRIES N.V.  (LYB)  (CIK 0001489393)",
+        "cik": "0001489393",
+        "ticker": "LYB"
+      },
+      "documents": [
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001489393-24-000031",
+          "primary_document": "exhibit101_2024jul8-k.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939324000031/exhibit101_2024jul8-k.htm",
+          "filed_date": "2024-07-18",
+          "sha256": "4c16051bde3e5987a071e2af8dacd7111ec4c5be383b6382510e5c030d50dde0",
+          "bytes": 1598477
+        },
+        {
+          "role": "amendment",
+          "form": "8-K",
+          "accession_number": "0001489393-25-000048",
+          "primary_document": "exhibit101_amendno1tothird.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939325000048/exhibit101_amendno1tothird.htm",
+          "filed_date": "2025-09-11",
+          "sha256": "220a9bc8ec63feb562661ec95e0263c613d63da6f5adb1fc7c81725fdd7b4bf2",
+          "bytes": 161182
+        },
+        {
+          "role": "periodic_report",
+          "form": "10-Q",
+          "accession_number": "0001489393-25-000056",
+          "primary_document": "lyb-20250930.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939325000056/lyb-20250930.htm",
+          "filed_date": "2025-10-31",
+          "report_date": "2025-09-30",
+          "sha256": "df4781cc361c580be7349d41f5f161e2919d23ddd9fee0983185a8180cd3439b",
+          "bytes": 2159446
+        }
+      ],
+      "accession_number": "0001489393-24-000031",
+      "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939324000031/exhibit101_2024jul8-k.htm",
+      "sha256": "4c16051bde3e5987a071e2af8dacd7111ec4c5be383b6382510e5c030d50dde0"
     }
   ],
   "packages": [
@@ -1596,12 +1772,1106 @@
       "accession_number": "0001193125-23-201783",
       "url": "https://www.sec.gov/Archives/edgar/data/766829/000119312523201783/d515030dex101.htm",
       "sha256": "5217ebb90cb8aa0214f7a8f5ff0f7dd78026586f7bf8f026dc8b81d93a70f246"
+    },
+    {
+      "package_id": "edgar-credit-package-06",
+      "issuer": {
+        "name": "SAIA INC  (SAIA)  (CIK 0001177702)",
+        "cik": "0001177702",
+        "ticker": "SAIA"
+      },
+      "documents": [
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0000950170-23-001834",
+          "primary_document": "saia-ex10_1.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017023001834/saia-ex10_1.htm",
+          "filed_date": "2023-02-06",
+          "sha256": "9bdb234d54a2878b06b2479a51e6b989c626a8243765a86c229a8761675d5f86",
+          "bytes": 1386292
+        },
+        {
+          "role": "amendment",
+          "form": "8-K",
+          "accession_number": "0000950170-23-059404",
+          "primary_document": "saia-ex10_1.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017023059404/saia-ex10_1.htm",
+          "filed_date": "2023-11-06",
+          "sha256": "042cb99b721bebc58595e57b2563c671d7eef0ed9ccb49a89da44e4774a21331",
+          "bytes": 61390
+        },
+        {
+          "role": "periodic_report",
+          "form": "10-K",
+          "accession_number": "0000950170-24-019368",
+          "primary_document": "saia-20231231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017024019368/saia-20231231.htm",
+          "filed_date": "2024-02-23",
+          "report_date": "2023-12-31",
+          "sha256": "66adf7533d15822629dbfe0bd49ff47dd2d2035d44154fb9e94b540bde328979",
+          "bytes": 2153280
+        }
+      ],
+      "accession_number": "0000950170-23-001834",
+      "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017023001834/saia-ex10_1.htm",
+      "sha256": "9bdb234d54a2878b06b2479a51e6b989c626a8243765a86c229a8761675d5f86"
+    },
+    {
+      "package_id": "edgar-credit-package-07",
+      "issuer": {
+        "name": "KROGER CO  (KR)  (CIK 0000056873)",
+        "cik": "0000056873",
+        "ticker": "KR"
+      },
+      "documents": [
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001104659-24-099745",
+          "primary_document": "tm2423778d2_ex10-2.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/56873/000110465924099745/tm2423778d2_ex10-2.htm",
+          "filed_date": "2024-09-13",
+          "sha256": "30ed9adbc4c408b63063b06f607ca55ed05883bf4ab020d0c600b630b75acaf4",
+          "bytes": 565340
+        },
+        {
+          "role": "amendment",
+          "form": "8-K",
+          "accession_number": "0001104659-24-107383",
+          "primary_document": "tm2425919d1_ex10-2.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/56873/000110465924107383/tm2425919d1_ex10-2.htm",
+          "filed_date": "2024-10-09",
+          "sha256": "b93b42eee3b7c94eb91718d78caedaa72be340ef732c724f81727cc5915d51ce",
+          "bytes": 22416
+        },
+        {
+          "role": "periodic_report",
+          "form": "10-Q",
+          "accession_number": "0001558370-24-016233",
+          "primary_document": "kr-20241109x10q.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/56873/000155837024016233/kr-20241109x10q.htm",
+          "filed_date": "2024-12-13",
+          "report_date": "2024-11-09",
+          "sha256": "9bc055122df2291743ca2612f5d6e2b70a061fb1b5525efb235762028897fe75",
+          "bytes": 2431829
+        }
+      ],
+      "accession_number": "0001104659-24-099745",
+      "url": "https://www.sec.gov/Archives/edgar/data/56873/000110465924099745/tm2423778d2_ex10-2.htm",
+      "sha256": "30ed9adbc4c408b63063b06f607ca55ed05883bf4ab020d0c600b630b75acaf4"
+    },
+    {
+      "package_id": "edgar-credit-package-08",
+      "issuer": {
+        "name": "NISOURCE INC.  (NI)  (CIK 0001111711)",
+        "cik": "0001111711",
+        "ticker": "NI"
+      },
+      "documents": [
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001193125-22-309195",
+          "primary_document": "d419538dex101.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1111711/000119312522309195/d419538dex101.htm",
+          "filed_date": "2022-12-20",
+          "sha256": "5f2d6fe749f826e6ad8af1a2d1d98bdddfe6d1741cbeb8dd542f58ffd7e8d2a0",
+          "bytes": 535344
+        },
+        {
+          "role": "amendment",
+          "form": "8-K",
+          "accession_number": "0001193125-23-251531",
+          "primary_document": "d551547dex101.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1111711/000119312523251531/d551547dex101.htm",
+          "filed_date": "2023-10-05",
+          "sha256": "da8ea8b8b08d5e0c5fa23800c7a847f5bbb77e49d234d6ad04e2750ece311367",
+          "bytes": 29276
+        },
+        {
+          "role": "periodic_report",
+          "form": "10-Q",
+          "accession_number": "0001111711-23-000041",
+          "primary_document": "nix-20230930.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1111711/000111171123000041/nix-20230930.htm",
+          "filed_date": "2023-11-01",
+          "report_date": "2023-09-30",
+          "sha256": "cf84f6bfe8ff388073e0da8b52d2dff247280f902ed4ec6f4f28160911a031ce",
+          "bytes": 2350337
+        }
+      ],
+      "accession_number": "0001193125-22-309195",
+      "url": "https://www.sec.gov/Archives/edgar/data/1111711/000119312522309195/d419538dex101.htm",
+      "sha256": "5f2d6fe749f826e6ad8af1a2d1d98bdddfe6d1741cbeb8dd542f58ffd7e8d2a0"
+    },
+    {
+      "package_id": "edgar-credit-package-09",
+      "issuer": {
+        "name": "LYONDELLBASELL INDUSTRIES N.V.  (LYB)  (CIK 0001489393)",
+        "cik": "0001489393",
+        "ticker": "LYB"
+      },
+      "documents": [
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001489393-24-000031",
+          "primary_document": "exhibit101_2024jul8-k.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939324000031/exhibit101_2024jul8-k.htm",
+          "filed_date": "2024-07-18",
+          "sha256": "4c16051bde3e5987a071e2af8dacd7111ec4c5be383b6382510e5c030d50dde0",
+          "bytes": 1598477
+        },
+        {
+          "role": "amendment",
+          "form": "8-K",
+          "accession_number": "0001489393-25-000048",
+          "primary_document": "exhibit101_amendno1tothird.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939325000048/exhibit101_amendno1tothird.htm",
+          "filed_date": "2025-09-11",
+          "sha256": "220a9bc8ec63feb562661ec95e0263c613d63da6f5adb1fc7c81725fdd7b4bf2",
+          "bytes": 161182
+        },
+        {
+          "role": "periodic_report",
+          "form": "10-Q",
+          "accession_number": "0001489393-25-000056",
+          "primary_document": "lyb-20250930.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939325000056/lyb-20250930.htm",
+          "filed_date": "2025-10-31",
+          "report_date": "2025-09-30",
+          "sha256": "df4781cc361c580be7349d41f5f161e2919d23ddd9fee0983185a8180cd3439b",
+          "bytes": 2159446
+        }
+      ],
+      "accession_number": "0001489393-24-000031",
+      "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939324000031/exhibit101_2024jul8-k.htm",
+      "sha256": "4c16051bde3e5987a071e2af8dacd7111ec4c5be383b6382510e5c030d50dde0"
+    }
+  ],
+  "sequential_chains": [
+    {
+      "chain_id": "edgar-chain-47-01",
+      "issuer": {
+        "ticker": "AXON",
+        "name": "AXON ENTERPRISE, INC.",
+        "cik": "0001069183"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001069183-25-000019",
+          "primary_document": "axon-20241231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1069183/000106918325000019/axon-20241231.htm",
+          "filed_date": "2025-02-28",
+          "report_date": "2024-12-31",
+          "sha256": "7ea26e21b478de56c2f360fb5d6011d8d64d74855511538ad926d48570774418",
+          "bytes": 3325689
+        },
+        {
+          "role": "amended_annual_report",
+          "form": "10-K/A",
+          "accession_number": "0001069183-25-000075",
+          "primary_document": "axon-20241231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1069183/000106918325000075/axon-20241231.htm",
+          "filed_date": "2025-05-07",
+          "report_date": "2024-12-31",
+          "sha256": "78caa49b358dcdde494f94f1b302d99d4d813d414cde22b2c9fc2b17a3a58865",
+          "bytes": 3471573
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001069183-25-000181",
+          "primary_document": "axon-20250630.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1069183/000106918325000181/axon-20250630.htm",
+          "filed_date": "2025-08-05",
+          "report_date": "2025-06-30",
+          "sha256": "5a8427b5fa0c4f790a6544cde5465c53cabb1c989f92d1af6cf7c2635d6e718c",
+          "bytes": 2466730
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001628280-25-049143",
+          "primary_document": "axon-20250930.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1069183/000162828025049143/axon-20250930.htm",
+          "filed_date": "2025-11-05",
+          "report_date": "2025-09-30",
+          "sha256": "035fa1db4f02293caaa2a6be8bebdc96b7189997000e23e67e9259c23f440b8e",
+          "bytes": 2385013
+        }
+      ],
+      "accession_number": "0001069183-25-000019",
+      "url": "https://www.sec.gov/Archives/edgar/data/1069183/000106918325000019/axon-20241231.htm",
+      "sha256": "7ea26e21b478de56c2f360fb5d6011d8d64d74855511538ad926d48570774418"
+    },
+    {
+      "chain_id": "edgar-chain-47-02",
+      "issuer": {
+        "ticker": "TSLA",
+        "name": "Tesla, Inc.",
+        "cik": "0001318605"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001628280-25-003063",
+          "primary_document": "tsla-20241231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828025003063/tsla-20241231.htm",
+          "filed_date": "2025-01-30",
+          "report_date": "2024-12-31",
+          "sha256": "9112fef9b8b52c60e171b93f858e924b132526de50f8e902e5bb1a0c942e21a0",
+          "bytes": 2596573
+        },
+        {
+          "role": "amended_annual_report",
+          "form": "10-K/A",
+          "accession_number": "0001104659-25-042659",
+          "primary_document": "tm252787d2_10ka.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1318605/000110465925042659/tm252787d2_10ka.htm",
+          "filed_date": "2025-04-30",
+          "report_date": "2024-12-31",
+          "sha256": "0cf9a4ef53a7cad71eaffed325510ee467b84031fcbc3033fcbc8f68ada677ed",
+          "bytes": 875024
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001628280-25-035806",
+          "primary_document": "tsla-20250630.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828025035806/tsla-20250630.htm",
+          "filed_date": "2025-07-24",
+          "report_date": "2025-06-30",
+          "sha256": "b1840fb688eac930d9bb64bdc2e20f4792441162cfb19db5792ed687cbd227c0",
+          "bytes": 1518562
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001628280-25-045968",
+          "primary_document": "tsla-20250930.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828025045968/tsla-20250930.htm",
+          "filed_date": "2025-10-23",
+          "report_date": "2025-09-30",
+          "sha256": "3f1518624358e536ed61bd8f2cc5f4560f471dd34f96f226b9cf89f312127058",
+          "bytes": 1573741
+        }
+      ],
+      "accession_number": "0001628280-25-003063",
+      "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828025003063/tsla-20241231.htm",
+      "sha256": "9112fef9b8b52c60e171b93f858e924b132526de50f8e902e5bb1a0c942e21a0"
+    },
+    {
+      "chain_id": "edgar-chain-47-03",
+      "issuer": {
+        "ticker": "SHOP",
+        "name": "SHOPIFY INC.",
+        "cik": "0001594805"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001594805-25-000012",
+          "primary_document": "shop-20241231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000012/shop-20241231.htm",
+          "filed_date": "2025-02-11",
+          "report_date": "2024-12-31",
+          "sha256": "d03dfc9952218600833039ef8de2a8349ec5b23a6a77830e20a78e4a2b8b946a",
+          "bytes": 2567149
+        },
+        {
+          "role": "amended_annual_report",
+          "form": "10-K/A",
+          "accession_number": "0001594805-25-000039",
+          "primary_document": "shop-20241231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000039/shop-20241231.htm",
+          "filed_date": "2025-04-29",
+          "report_date": "2024-12-31",
+          "sha256": "a10a98b33f985015adb5a483d57dcfd35cc0c87a51d2f6fcd0476107710edf2f",
+          "bytes": 750279
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001594805-25-000046",
+          "primary_document": "shop-20250331.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000046/shop-20250331.htm",
+          "filed_date": "2025-05-08",
+          "report_date": "2025-03-31",
+          "sha256": "94f1fcc44b9542735215a6674c08ef91c22bb0393fabbd6dfefa06b93b3b5003",
+          "bytes": 1389916
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001594805-25-000073",
+          "primary_document": "shop-20250630.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000073/shop-20250630.htm",
+          "filed_date": "2025-08-06",
+          "report_date": "2025-06-30",
+          "sha256": "42706789e50a90e0b9b5b7e91e38376a8bc63d6ee341b0af4c070ebeef602b18",
+          "bytes": 1716861
+        }
+      ],
+      "accession_number": "0001594805-25-000012",
+      "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000012/shop-20241231.htm",
+      "sha256": "d03dfc9952218600833039ef8de2a8349ec5b23a6a77830e20a78e4a2b8b946a"
+    },
+    {
+      "chain_id": "edgar-chain-47-04",
+      "issuer": {
+        "ticker": "PLUG",
+        "name": "PLUG POWER INC",
+        "cik": "0001093691"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001558370-25-002049",
+          "primary_document": "plug-20241231x10k.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1093691/000155837025002049/plug-20241231x10k.htm",
+          "filed_date": "2025-03-03",
+          "report_date": "2024-12-31",
+          "sha256": "7bfa07987af63d7148ced64fae03eea5cf032b5094c825f7258b500f13d05bec",
+          "bytes": 4918759
+        },
+        {
+          "role": "amended_annual_report",
+          "form": "10-K/A",
+          "accession_number": "0001104659-25-042552",
+          "primary_document": "plug-20241231x10ka.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1093691/000110465925042552/plug-20241231x10ka.htm",
+          "filed_date": "2025-04-30",
+          "report_date": "2024-12-31",
+          "sha256": "5d528a6db64faf5e5dd49bf79d5ff7e7e1529e32d0c5e689f3af850121213858",
+          "bytes": 1269106
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001558370-25-007412",
+          "primary_document": "plug-20250331x10q.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1093691/000155837025007412/plug-20250331x10q.htm",
+          "filed_date": "2025-05-12",
+          "report_date": "2025-03-31",
+          "sha256": "a3bd42bcbcd85a3a82f0846cd353b615b87d5bcbe35c6e97c67a3132e3456585",
+          "bytes": 2307261
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001558370-25-011072",
+          "primary_document": "plug-20250630x10q.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1093691/000155837025011072/plug-20250630x10q.htm",
+          "filed_date": "2025-08-11",
+          "report_date": "2025-06-30",
+          "sha256": "181aef188e1067627809de05ac9f93eddb8aeeb131581cf9930d7285d4d65509",
+          "bytes": 2907838
+        }
+      ],
+      "accession_number": "0001558370-25-002049",
+      "url": "https://www.sec.gov/Archives/edgar/data/1093691/000155837025002049/plug-20241231x10k.htm",
+      "sha256": "7bfa07987af63d7148ced64fae03eea5cf032b5094c825f7258b500f13d05bec"
+    },
+    {
+      "chain_id": "edgar-chain-47-05",
+      "issuer": {
+        "ticker": "HOOD",
+        "name": "Robinhood Markets, Inc.",
+        "cik": "0001783879"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001783879-26-000023",
+          "primary_document": "hood-20251231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000023/hood-20251231.htm",
+          "filed_date": "2026-02-18",
+          "report_date": "2025-12-31",
+          "sha256": "de662fc4b490e678d7d368ac94d5b75f98cb487596f0cba3b999aff0684cd17b",
+          "bytes": 3298382
+        },
+        {
+          "role": "amended_annual_report",
+          "form": "10-K/A",
+          "accession_number": "0001783879-26-000029",
+          "primary_document": "hood-20251231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000029/hood-20251231.htm",
+          "filed_date": "2026-02-20",
+          "report_date": "2025-12-31",
+          "sha256": "7e25badff44a9832f7446d4b7e4fc3969129e8429721bcc8d14b45112fc70e25",
+          "bytes": 3294817
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001783879-26-000062",
+          "primary_document": "hood-20260331.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000062/hood-20260331.htm",
+          "filed_date": "2026-04-29",
+          "report_date": "2026-03-31",
+          "sha256": "272ce64e0942d57a6df2113a4bc8c7c58f0530e5db4d3f418caaea58f74c174b",
+          "bytes": 2343968
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001783879-26-000114",
+          "primary_document": "hood-20260630.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000114/hood-20260630.htm",
+          "filed_date": "2026-07-30",
+          "report_date": "2026-06-30",
+          "sha256": "5a40fc476f4ee7b595af032faf7fab7fe47ed2f58eeeaf56053e40eccca63a01",
+          "bytes": 2968535
+        }
+      ],
+      "accession_number": "0001783879-26-000023",
+      "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000023/hood-20251231.htm",
+      "sha256": "de662fc4b490e678d7d368ac94d5b75f98cb487596f0cba3b999aff0684cd17b"
+    },
+    {
+      "chain_id": "edgar-chain-47-06",
+      "issuer": {
+        "ticker": "DASH",
+        "name": "DoorDash, Inc.",
+        "cik": "0001792789"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001792789-26-000013",
+          "primary_document": "dash-20251231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000013/dash-20251231.htm",
+          "filed_date": "2026-02-18",
+          "report_date": "2025-12-31",
+          "sha256": "8d2f5ed441d47b558f276110be003198ce03c5692ba81a9cf2e782a9c00774ff",
+          "bytes": 2626713
+        },
+        {
+          "role": "amended_annual_report",
+          "form": "10-K/A",
+          "accession_number": "0001792789-26-000035",
+          "primary_document": "dash-20251231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000035/dash-20251231.htm",
+          "filed_date": "2026-05-06",
+          "report_date": "2025-12-31",
+          "sha256": "5c691ceeba91cbf6816447f60839aaaa4b4e36264682293a0021811a3024f67f",
+          "bytes": 1696694
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001792789-26-000050",
+          "primary_document": "dash-20260630.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000050/dash-20260630.htm",
+          "filed_date": "2026-08-05",
+          "report_date": "2026-06-30",
+          "sha256": "8487c3713b692097979f7b83444fbed522b65d00160370902cc458288d36920f",
+          "bytes": 2206977
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001792789-26-000070",
+          "primary_document": "dash-20260930.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000070/dash-20260930.htm",
+          "filed_date": "2026-10-30",
+          "report_date": "2026-09-30",
+          "sha256": "ae4aee81ed9616a633d899163da626ada9a7871dbaab9154ac4c4256d4cc25bc",
+          "bytes": 2266201
+        }
+      ],
+      "accession_number": "0001792789-26-000013",
+      "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000013/dash-20251231.htm",
+      "sha256": "8d2f5ed441d47b558f276110be003198ce03c5692ba81a9cf2e782a9c00774ff"
+    },
+    {
+      "chain_id": "edgar-chain-47-07",
+      "issuer": {
+        "ticker": "ABBV",
+        "name": "AbbVie Inc.",
+        "cik": "0001551152"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001551152-25-000020",
+          "primary_document": "abbv-20241231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1551152/000155115225000020/abbv-20241231.htm",
+          "filed_date": "2025-02-14",
+          "report_date": "2024-12-31",
+          "sha256": "94f74397ed6eea4c1ce1c36f7f535d111189dec7103fdbc43e12ffd66ed6dca8",
+          "bytes": 3783549
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001551152-25-000029",
+          "primary_document": "abbv-20250331.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1551152/000155115225000029/abbv-20250331.htm",
+          "filed_date": "2025-05-09",
+          "report_date": "2025-03-31",
+          "sha256": "818e9253ce4da48d405c4e88ce34d15a752444eb4d23327e63a2b489b65a9d90",
+          "bytes": 1662081
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001551152-25-000040",
+          "primary_document": "abbv-20250630.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1551152/000155115225000040/abbv-20250630.htm",
+          "filed_date": "2025-08-04",
+          "report_date": "2025-06-30",
+          "sha256": "28dfaca03a2bdc1ae37d9559c64da1558f02ace27856e0440e912c4eb08d73de",
+          "bytes": 2314406
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001551152-26-000008",
+          "primary_document": "abbv-20251231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1551152/000155115226000008/abbv-20251231.htm",
+          "filed_date": "2026-02-20",
+          "report_date": "2025-12-31",
+          "sha256": "1da264746819eded70d10b5f1f6294283b88323a735fb9d134f23a9ed658bf87",
+          "bytes": 3794711
+        }
+      ],
+      "accession_number": "0001551152-25-000020",
+      "url": "https://www.sec.gov/Archives/edgar/data/1551152/000155115225000020/abbv-20241231.htm",
+      "sha256": "94f74397ed6eea4c1ce1c36f7f535d111189dec7103fdbc43e12ffd66ed6dca8"
+    },
+    {
+      "chain_id": "edgar-chain-47-08",
+      "issuer": {
+        "ticker": "BKNG",
+        "name": "Booking Holdings Inc.",
+        "cik": "0001075531"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001075531-25-000010",
+          "primary_document": "bkng-20241231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1075531/000107553125000010/bkng-20241231.htm",
+          "filed_date": "2025-02-20",
+          "report_date": "2024-12-31",
+          "sha256": "ebcc900b70347d35854e35d64e715a5b9d59abfcf72006908c22f97ea5f94aae",
+          "bytes": 2458425
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001075531-25-000024",
+          "primary_document": "bkng-20250331.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1075531/000107553125000024/bkng-20250331.htm",
+          "filed_date": "2025-04-29",
+          "report_date": "2025-03-31",
+          "sha256": "66a255693316f9204c854fb155cbd937c5188b14b5d85292ee5d0c6f23fd9085",
+          "bytes": 1190234
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001075531-25-000036",
+          "primary_document": "bkng-20250630.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1075531/000107553125000036/bkng-20250630.htm",
+          "filed_date": "2025-07-29",
+          "report_date": "2025-06-30",
+          "sha256": "4a37dbbabb14da7843f83059d6e9a2600167e73e4bf2d8adb9fd9fee13db8b71",
+          "bytes": 1508289
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001075531-26-000009",
+          "primary_document": "bkng-20251231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1075531/000107553126000009/bkng-20251231.htm",
+          "filed_date": "2026-02-18",
+          "report_date": "2025-12-31",
+          "sha256": "3a65ba3a3d1df12439bb34f10a84ff3e6d887602196bfaeca989715bd1eb3585",
+          "bytes": 2436373
+        }
+      ],
+      "accession_number": "0001075531-25-000010",
+      "url": "https://www.sec.gov/Archives/edgar/data/1075531/000107553125000010/bkng-20241231.htm",
+      "sha256": "ebcc900b70347d35854e35d64e715a5b9d59abfcf72006908c22f97ea5f94aae"
+    },
+    {
+      "chain_id": "edgar-chain-47-09",
+      "issuer": {
+        "ticker": "COST",
+        "name": "COSTCO WHOLESALE CORP /NEW",
+        "cik": "0000909832"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0000909832-24-000049",
+          "primary_document": "cost-20240901.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/909832/000090983224000049/cost-20240901.htm",
+          "filed_date": "2024-10-09",
+          "report_date": "2024-09-01",
+          "sha256": "cf958321822b27b63fba3f91f4291035b86eeac8b1fb4060b59ac4c629cedf9e",
+          "bytes": 1498000
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0000909832-24-000079",
+          "primary_document": "cost-20241124.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/909832/000090983224000079/cost-20241124.htm",
+          "filed_date": "2024-12-19",
+          "report_date": "2024-11-24",
+          "sha256": "74177e0b40ca368df590f2dedb7361c7e896aa74e193102cfd66128fe1eaf8b3",
+          "bytes": 644316
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0000909832-25-000015",
+          "primary_document": "cost-20250216.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/909832/000090983225000015/cost-20250216.htm",
+          "filed_date": "2025-03-13",
+          "report_date": "2025-02-16",
+          "sha256": "9fdfd0cbcee2e284428e115afed13e2ff529390bb4f6e5d36047667e64cf7dcf",
+          "bytes": 832229
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0000909832-25-000101",
+          "primary_document": "cost-20250831.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/909832/000090983225000101/cost-20250831.htm",
+          "filed_date": "2025-10-08",
+          "report_date": "2025-08-31",
+          "sha256": "191e13032f2ccba97b7abc54433742d8b285882a56f0dc7e6b4afe92c92bd309",
+          "bytes": 1439072
+        }
+      ],
+      "accession_number": "0000909832-24-000049",
+      "url": "https://www.sec.gov/Archives/edgar/data/909832/000090983224000049/cost-20240901.htm",
+      "sha256": "cf958321822b27b63fba3f91f4291035b86eeac8b1fb4060b59ac4c629cedf9e"
+    },
+    {
+      "chain_id": "edgar-chain-47-10",
+      "issuer": {
+        "ticker": "HD",
+        "name": "HOME DEPOT, INC.",
+        "cik": "0000354950"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0000354950-24-000062",
+          "primary_document": "hd-20240128.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/354950/000035495024000062/hd-20240128.htm",
+          "filed_date": "2024-03-13",
+          "report_date": "2024-01-28",
+          "sha256": "cd254bdcec1d4087dbe038a9c428f7eb2cdec800fb77b5714d32d39b62be3ac3",
+          "bytes": 2018857
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0000354950-24-000152",
+          "primary_document": "hd-20240428.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/354950/000035495024000152/hd-20240428.htm",
+          "filed_date": "2024-05-21",
+          "report_date": "2024-04-28",
+          "sha256": "5cdc534bc2b938832ebd6e7570936e3946b5a4377b102c8bbf7312c03577d821",
+          "bytes": 692247
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0000354950-24-000201",
+          "primary_document": "hd-20240728.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/354950/000035495024000201/hd-20240728.htm",
+          "filed_date": "2024-08-20",
+          "report_date": "2024-07-28",
+          "sha256": "ff4f3ec340838498887dcb0d58b657e0c3aaf99a4bbbf5247adf7da22dd00977",
+          "bytes": 1002220
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0000354950-25-000085",
+          "primary_document": "hd-20250202.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/354950/000035495025000085/hd-20250202.htm",
+          "filed_date": "2025-03-21",
+          "report_date": "2025-02-02",
+          "sha256": "b783b3c7e7513c55c5faac33c74bd67103d0887a1e2b35b33815420a02555591",
+          "bytes": 2199390
+        }
+      ],
+      "accession_number": "0000354950-24-000062",
+      "url": "https://www.sec.gov/Archives/edgar/data/354950/000035495024000062/hd-20240128.htm",
+      "sha256": "cd254bdcec1d4087dbe038a9c428f7eb2cdec800fb77b5714d32d39b62be3ac3"
+    },
+    {
+      "chain_id": "edgar-chain-47-11",
+      "issuer": {
+        "ticker": "LEN",
+        "name": "LENNAR CORP /NEW/",
+        "cik": "0000920760"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001628280-25-002404",
+          "primary_document": "len-20241130.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/920760/000162828025002404/len-20241130.htm",
+          "filed_date": "2025-01-23",
+          "report_date": "2024-11-30",
+          "sha256": "13f2fc0277eeeb194e2b0555d2fce858c86451305dd852e1f0bbf2eb222c6ca5",
+          "bytes": 3061909
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001628280-25-016792",
+          "primary_document": "len-20250228.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/920760/000162828025016792/len-20250228.htm",
+          "filed_date": "2025-04-04",
+          "report_date": "2025-02-28",
+          "sha256": "980e8de29b92ba00c4ceaec089cdb15908ce5868b8ef40e859a0d459ab1997ad",
+          "bytes": 1850855
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001628280-25-033777",
+          "primary_document": "len-20250531.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/920760/000162828025033777/len-20250531.htm",
+          "filed_date": "2025-07-01",
+          "report_date": "2025-05-31",
+          "sha256": "c941bf8a0de9574b7d3d7e050b89ccddb068057e412af219ac4518a1411efe33",
+          "bytes": 2491589
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001628280-26-003870",
+          "primary_document": "len-20251130.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/920760/000162828026003870/len-20251130.htm",
+          "filed_date": "2026-01-28",
+          "report_date": "2025-11-30",
+          "sha256": "deb90990979f6da314034cb4eb93fc69e72d44ce4e60b048c1854d55c5c8689e",
+          "bytes": 3252754
+        }
+      ],
+      "accession_number": "0001628280-25-002404",
+      "url": "https://www.sec.gov/Archives/edgar/data/920760/000162828025002404/len-20241130.htm",
+      "sha256": "13f2fc0277eeeb194e2b0555d2fce858c86451305dd852e1f0bbf2eb222c6ca5"
+    },
+    {
+      "chain_id": "edgar-chain-47-12",
+      "issuer": {
+        "ticker": "NKE",
+        "name": "NIKE, Inc.",
+        "cik": "0000320187"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0000320187-24-000044",
+          "primary_document": "nke-20240531.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/320187/000032018724000044/nke-20240531.htm",
+          "filed_date": "2024-07-25",
+          "report_date": "2024-05-31",
+          "sha256": "fc7ae22ee731a2e37c93008ffb9b7d735da40582039f0480fd44cff84b85b380",
+          "bytes": 2651208
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0000320187-24-000065",
+          "primary_document": "nke-20240831.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/320187/000032018724000065/nke-20240831.htm",
+          "filed_date": "2024-10-07",
+          "report_date": "2024-08-31",
+          "sha256": "e88f9dbaf7385564cac75ba508406cebdb802891f6fc6f79d39b671287144563",
+          "bytes": 1362336
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0000320187-25-000004",
+          "primary_document": "nke-20241130.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/320187/000032018725000004/nke-20241130.htm",
+          "filed_date": "2025-01-03",
+          "report_date": "2024-11-30",
+          "sha256": "52419195a0dc30cd204af82620d7e0221d5ddeed036702cbce8a5147fd8f9f78",
+          "bytes": 2062153
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0000320187-25-000047",
+          "primary_document": "nke-20250531.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/320187/000032018725000047/nke-20250531.htm",
+          "filed_date": "2025-07-17",
+          "report_date": "2025-05-31",
+          "sha256": "fedafc931794fd530e92fc7d57a9d8052d706a49f10e642ddf074ef272e2bcc1",
+          "bytes": 2790653
+        }
+      ],
+      "accession_number": "0000320187-24-000044",
+      "url": "https://www.sec.gov/Archives/edgar/data/320187/000032018724000044/nke-20240531.htm",
+      "sha256": "fc7ae22ee731a2e37c93008ffb9b7d735da40582039f0480fd44cff84b85b380"
+    },
+    {
+      "chain_id": "edgar-chain-47-13",
+      "issuer": {
+        "ticker": "PFE",
+        "name": "PFIZER INC",
+        "cik": "0000078003"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0000078003-25-000054",
+          "primary_document": "pfe-20241231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/78003/000007800325000054/pfe-20241231.htm",
+          "filed_date": "2025-02-27",
+          "report_date": "2024-12-31",
+          "sha256": "cf9beab2b3458b8001648fd9d2161e7047a71847f81531c46acf68c5e37a36c5",
+          "bytes": 5339071
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0000078003-25-000114",
+          "primary_document": "pfe-20250330.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/78003/000007800325000114/pfe-20250330.htm",
+          "filed_date": "2025-05-05",
+          "report_date": "2025-03-30",
+          "sha256": "c4bb9f118f295fb0eacef33ff692f7bae840f7d240e45ce120f2c0571411df17",
+          "bytes": 2176257
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0000078003-25-000138",
+          "primary_document": "pfe-20250629.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/78003/000007800325000138/pfe-20250629.htm",
+          "filed_date": "2025-08-05",
+          "report_date": "2025-06-29",
+          "sha256": "2686a63ea419672322c26a7c344b7273447bc13bfc85914eb3b1c86c6bf4f53f",
+          "bytes": 2834147
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0000078003-26-000026",
+          "primary_document": "pfe-20251231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/78003/000007800326000026/pfe-20251231.htm",
+          "filed_date": "2026-02-26",
+          "report_date": "2025-12-31",
+          "sha256": "accf46a19f863fe761e59e1db362074aac3e65bbe74fb1e4a19468be1b2715c8",
+          "bytes": 5222434
+        }
+      ],
+      "accession_number": "0000078003-25-000054",
+      "url": "https://www.sec.gov/Archives/edgar/data/78003/000007800325000054/pfe-20241231.htm",
+      "sha256": "cf9beab2b3458b8001648fd9d2161e7047a71847f81531c46acf68c5e37a36c5"
+    },
+    {
+      "chain_id": "edgar-chain-47-14",
+      "issuer": {
+        "ticker": "ADBE",
+        "name": "ADOBE INC.",
+        "cik": "0000796343"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0000796343-25-000004",
+          "primary_document": "adbe-20241129.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634325000004/adbe-20241129.htm",
+          "filed_date": "2025-01-13",
+          "report_date": "2024-11-29",
+          "sha256": "eaffa10017cbd5b2f25de3b1fead78de3d4924909292f79ac676b6d65c7f6ffa",
+          "bytes": 2405137
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0000796343-25-000059",
+          "primary_document": "adbe-20250228.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634325000059/adbe-20250228.htm",
+          "filed_date": "2025-03-26",
+          "report_date": "2025-02-28",
+          "sha256": "b4d7418991026e4a4ec9c4dc088a55d49aeef07db829f7d5267fc8e7c17407e0",
+          "bytes": 1490695
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0000796343-25-000073",
+          "primary_document": "adbe-20250530.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634325000073/adbe-20250530.htm",
+          "filed_date": "2025-06-25",
+          "report_date": "2025-05-30",
+          "sha256": "b12098024fb09f0e790176ee16aa17273944b18437026d25a5d5a4bb845b5ebd",
+          "bytes": 1759486
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0000796343-26-000003",
+          "primary_document": "adbe-20251128.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634326000003/adbe-20251128.htm",
+          "filed_date": "2026-01-15",
+          "report_date": "2025-11-28",
+          "sha256": "9f566e480d4d46163cf70c75d85972b907f559e236b7e6349ffb002637f1680d",
+          "bytes": 2321286
+        }
+      ],
+      "accession_number": "0000796343-25-000004",
+      "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634325000004/adbe-20241129.htm",
+      "sha256": "eaffa10017cbd5b2f25de3b1fead78de3d4924909292f79ac676b6d65c7f6ffa"
+    },
+    {
+      "chain_id": "edgar-chain-47-15",
+      "issuer": {
+        "ticker": "TGT",
+        "name": "TARGET CORP",
+        "cik": "0000027419"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0000027419-24-000032",
+          "primary_document": "tgt-20240203.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/27419/000002741924000032/tgt-20240203.htm",
+          "filed_date": "2024-03-13",
+          "report_date": "2024-02-03",
+          "sha256": "554a336cedcd6a9425f4b0fbaa1f18aec75d04108f5e59c4ef15551569ebd886",
+          "bytes": 1930384
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0000027419-24-000129",
+          "primary_document": "tgt-20240504.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/27419/000002741924000129/tgt-20240504.htm",
+          "filed_date": "2024-05-31",
+          "report_date": "2024-05-04",
+          "sha256": "3d4c466d1e5a0287355b4e67d81640500ac5be9ad00bc8a9f5d91b881c28d85b",
+          "bytes": 830133
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0000027419-24-000152",
+          "primary_document": "tgt-20240803.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/27419/000002741924000152/tgt-20240803.htm",
+          "filed_date": "2024-08-30",
+          "report_date": "2024-08-03",
+          "sha256": "94a85dad092331a7c87cca992a2d622b7145f3f01894109a46cdba39480b9649",
+          "bytes": 1018910
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0000027419-25-000018",
+          "primary_document": "tgt-20250201.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/27419/000002741925000018/tgt-20250201.htm",
+          "filed_date": "2025-03-12",
+          "report_date": "2025-02-01",
+          "sha256": "682c129959022890dab2c4b39dc8744fba311e81d97a710da496ee64d93015fb",
+          "bytes": 2023812
+        }
+      ],
+      "accession_number": "0000027419-24-000032",
+      "url": "https://www.sec.gov/Archives/edgar/data/27419/000002741924000032/tgt-20240203.htm",
+      "sha256": "554a336cedcd6a9425f4b0fbaa1f18aec75d04108f5e59c4ef15551569ebd886"
+    },
+    {
+      "chain_id": "edgar-chain-47-16",
+      "issuer": {
+        "ticker": "CMG",
+        "name": "CHIPOTLE MEXICAN GRILL INC",
+        "cik": "0001058090"
+      },
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001058090-25-000014",
+          "primary_document": "cmg-20241231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1058090/000105809025000014/cmg-20241231.htm",
+          "filed_date": "2025-02-05",
+          "report_date": "2024-12-31",
+          "sha256": "0ad7be7cdda1a9c96d7a5732d71e00ac15801e47f45725a51f92917d231c3efc",
+          "bytes": 1618293
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001058090-25-000031",
+          "primary_document": "cmg-20250331.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1058090/000105809025000031/cmg-20250331.htm",
+          "filed_date": "2025-04-24",
+          "report_date": "2025-03-31",
+          "sha256": "d863180bf674f0a498c90dd9161ae99eab40a125f69fe6ff6e98f2afd26ea68b",
+          "bytes": 845847
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001058090-25-000056",
+          "primary_document": "cmg-20250630.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1058090/000105809025000056/cmg-20250630.htm",
+          "filed_date": "2025-07-24",
+          "report_date": "2025-06-30",
+          "sha256": "3de7270d0dcd5a6570df33c95e2b5bf94fb00812ba75d4e1f0035174708b2144",
+          "bytes": 1031590
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001058090-26-000009",
+          "primary_document": "cmg-20251231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1058090/000105809026000009/cmg-20251231.htm",
+          "filed_date": "2026-02-04",
+          "report_date": "2025-12-31",
+          "sha256": "826739599cea8edaf0d847c38a1b458d72102e4a36d1581218517086912a74d6",
+          "bytes": 1601696
+        }
+      ],
+      "accession_number": "0001058090-25-000014",
+      "url": "https://www.sec.gov/Archives/edgar/data/1058090/000105809025000014/cmg-20241231.htm",
+      "sha256": "0ad7be7cdda1a9c96d7a5732d71e00ac15801e47f45725a51f92917d231c3efc"
     }
   ],
   "counts": {
     "restatement_pairs": 18,
-    "credit_packages": 5,
+    "credit_packages": 9,
     "partial_controls": 5,
-    "comparative_restatements": 2
+    "comparative_restatements": 2,
+    "sequential_chains": 16,
+    "distinct_issuers": 36,
+    "distinct_filings": 115,
+    "matched_same_issuer_bundles": 9
   }
 }

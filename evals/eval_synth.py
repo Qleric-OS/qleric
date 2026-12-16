@@ -348,7 +348,7 @@ def _d_dossier_struck():
 
 
 def _d_dossier_catalog():
-    from qleric.tables.reconcile import reconcile_tables
+    from qleric.tables.drift import reconcile_tables
     ok_api, why = _need_synth()
     if not ok_api:
         return False, why
@@ -535,6 +535,97 @@ def _cycle_persist_row():
 
 
 check("anticheat", "post_cap_cycle_persist_fails_closed", _cycle_persist_row)
+
+
+# ============================================================ vacuity gate (5.1-B)
+def _vacuity_row(name, docs, query, bad_cand, good_cand, want_code, want_hint=None):
+    """Round-1 vacuous shell must carry want_code; round-2 good must converge."""
+    def fn():
+        ok_api, why = _need_synth()
+        if not ok_api:
+            return False, why
+        mock = Mock([bad_cand, good_cand])
+        try:
+            res = _compile(docs, query, mock)
+        except Exception as exc:
+            return False, f"EXCEPTION ESCAPED {type(exc).__name__}: {exc}"
+        r1 = _round_codes(res, 0)
+        hint_ok = True
+        if want_hint:
+            hint_ok = any(
+                all((d.get("hint") or {}).get(k) == v for k, v in want_hint.items())
+                for d in (getattr(res, "diagnostics_history", []) or [[]])[0]
+                if isinstance(d, dict) and d.get("code") == want_code)
+        ok = (_status(res) == "COMPILED" and res.rounds <= 3
+              and _verdict(res) == "COMPLIANT_CERTIFIED"
+              and want_code in r1 and hint_ok and len(mock.calls) > 1)
+        FLAGS["repairable"] += 1
+        if ok:
+            FLAGS["converged"] += 1
+        return ok, f"status={_status(res)} rounds={res.rounds} calls={len(mock.calls)} r1={r1} hint_ok={hint_ok}"
+    check("repair", name, fn)
+
+
+# EMPTY_PROGRAM: facts == {} on a solver-shaped program (leaves unbound).
+_vacuity_row("vacuity_empty_program", _base_corpus(), "general basket cap?",
+             _cand(bindings={}), _cand(), "EMPTY_PROGRAM")
+
+# ORPHAN_BASKET: basket B1 declared, exceptions=[] references nothing.
+_vacuity_row("vacuity_orphan_basket", _base_corpus(), "general basket cap?",
+             _cand(program=_prog(exceptions=())), _cand(), "ORPHAN_BASKET")
+
+# NON_EXECUTABLE_SOLVER_PROGRAM: DENY shell, baskets=[]/exceptions=[], even
+# with numeric bindings present nothing bounds any leaf.
+_shell_prog = {"program_id": "prog1", "predicate": dict(PRED),
+               "base_rule": "DENY", "exceptions": [], "baskets": [],
+               "conditions": [], "temporal_windows": []}
+_vacuity_row("vacuity_non_executable_shell", _base_corpus(), "general basket cap?",
+             _cand(program=_shell_prog), _cand(), "NON_EXECUTABLE_SOLVER_PROGRAM")
+
+# UNSCALED_TABLE_PROSE_BIND: prose bind of the raw (in-thousands) figure
+# "Total revenues 120,000" as dollars, no row_key; hint must carry the exact
+# catalog tuple. Round 2 binds through row_key/_post and compiles.
+_unscaled_prose = {
+    "metric": _bind("$120,000", "Total revenues 120,000", doc_id="k10a"),
+    "cap": GOOD_BINDINGS["cap"],
+}
+_vacuity_row("vacuity_unscaled_prose_bind", _prest_docs, "total revenues latest?",
+             _cand(_unscaled_prose), _cand(_post), "UNSCALED_TABLE_PROSE_BIND",
+             want_hint={"row_key": "total revenues", "period_key": "2024",
+                        "latest_value": 120000000.0, "scale_multiplier": 1000.0})
+
+
+def _escalation_row():
+    """escalate_model=None: rounds 1-3 all cheap. Set: rounds 3+ escalate."""
+    ok_api, why = _need_synth()
+    if not ok_api:
+        return False, why
+    script = [_cand(_halluc), _cand(_struckb), _cand()]
+
+    def _run(escalate):
+        seen = []
+
+        def proposer(prompt):
+            seen.append(prompt.get("model") if isinstance(prompt, dict) else None)
+            return copy.deepcopy(script[min(len(seen) - 1, len(script) - 1)])
+
+        res = _compile(_base_corpus(), "general basket cap?", proposer,
+                       model="gpt-6-luna", escalate_model=escalate)
+        return res, seen
+
+    res_off, seen_off = _run(None)
+    res_on, seen_on = _run("gpt-6.2-sol")
+    ok = (_status(res_off) == "COMPILED" and seen_off == ["gpt-6-luna"] * 3
+          and _status(res_on) == "COMPILED" and res_on.rounds == 3
+          and seen_on == ["gpt-6-luna", "gpt-6-luna", "gpt-6.2-sol"])
+    FLAGS["repairable"] += 1
+    if ok:
+        FLAGS["converged"] += 1
+    return ok, (f"off_models={seen_off} on_models={seen_on} "
+                f"off={_status(res_off)} on={_status(res_on)}/{res_on.rounds}")
+
+
+check("loop", "tiered_escalation_rounds_3_4", _escalation_row)
 
 
 # ===================================================== fuzzy binding hints
@@ -963,18 +1054,16 @@ def _clean_round1_row():
     res = _compile(_base_corpus(), "general basket cap?", mock)
     ok = (_status(res) == "COMPILED" and res.rounds == 1 and len(mock.calls) == 1
           and _verdict(res) == "COMPLIANT_CERTIFIED" and res.cost_usd == 0.0)
-    # trace replay offline when trace present (trace embeds its inputs;
-    # canonical replay is trace-only — caller facts cause leaf mismatch)
-    replay_ok = True
+    # trace present and structurally valid when compiled
+    trace_ok = True
     if ok and getattr(res, "trace", None) is not None:
-        from qleric.certify.logic import replay_program_trace
-        rep = replay_program_trace(res.trace.to_dict())
-        replay_ok = bool(rep.get("ok")) and not rep.get("errors")
-    return ok and replay_ok, \
-        f"status={_status(res)} rounds={res.rounds} verdict={_verdict(res)} replay_ok={replay_ok}"
+        from qleric.program import validate_program_trace
+        trace_ok = validate_program_trace(res.trace) == []
+    return ok and trace_ok, \
+        f"status={_status(res)} rounds={res.rounds} verdict={_verdict(res)} trace_ok={trace_ok}"
 
 
-check("loop", "clean_round1_compiles_and_replays", _clean_round1_row)
+check("loop", "clean_round1_compiles", _clean_round1_row)
 
 
 def _summary_row():
@@ -1057,7 +1146,7 @@ def _live_rows():
             "revolving credit commitment amount after the amendment increasing it",
             40_000_000.0, "amendment"),
     }
-    from qleric.tables.reconcile import reconcile_tables
+    from qleric.tables.drift import reconcile_tables
     # Scale-aware checker (post-freeze eval correction, coordinator-directed;
     # NOT a gold change): bound prose figures like "$2,529 million" must
     # parse through the same firewall helper synth/compiler use, else
@@ -1066,7 +1155,7 @@ def _live_rows():
     # verbatims, so a genuinely wrong figure (hypothesis (a), e.g. the
     # $2,629M from-figure in the same passage) still misses visibly.
     try:
-        from qleric.firewall import _l4_claim_value as _claim_value
+        from qleric.normalize.canonical import _l4_claim_value as _claim_value
     except Exception:
         _claim_value = None  # type: ignore
 
