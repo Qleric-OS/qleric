@@ -189,6 +189,40 @@ class TestLMRetryBackoff(unittest.TestCase):
         self.assertEqual(sleep.call_count, 0)
         self.assertEqual(len(costs.LEDGER) - self._ledger_len, 0)
 
+    def test_usage_cached_and_reasoning_recorded(self):
+        body = json.dumps({
+            "choices": [{"message": {"content": '{"ok": true}'}}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 40,
+                      "prompt_tokens_details": {"cached_tokens": 80},
+                      "completion_tokens_details": {"reasoning_tokens": 25}},
+        }).encode()
+        rt0 = costs.total()["reasoning_tokens"]
+        with patch("urllib.request.urlopen", return_value=_Resp(body)), \
+                patch("qleric.lm.time.sleep"):
+            with costs.track_costs() as tracker:
+                chat("sys", "user")
+        entry = costs.LEDGER[-1]
+        self.assertEqual(entry["cached_tokens"], 80)
+        self.assertEqual(entry["reasoning_tokens"], 25)
+        self.assertEqual(entry["completion_chars"], len('{"ok": true}'))
+        snap = tracker.snapshot()
+        self.assertEqual(snap["cached_tokens"], 80)
+        self.assertEqual(snap["reasoning_tokens"], 25)
+        tot = costs.total()
+        self.assertEqual(tot["reasoning_tokens"] - rt0, 25)
+        self.assertEqual(costs.entries_since(self._ledger_len)[-1]["reasoning_tokens"], 25)
+
+    def test_usage_reasoning_clamped_and_absent_defaults_zero(self):
+        body = json.dumps({
+            "choices": [{"message": {"content": '{"ok": true}'}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 7,
+                      "completion_tokens_details": {"reasoning_tokens": 999}},
+        }).encode()
+        with patch("urllib.request.urlopen", return_value=_Resp(body)):
+            chat("sys", "user")
+        self.assertEqual(costs.LEDGER[-1]["reasoning_tokens"], 7)
+        self.assertEqual(costs.LEDGER[-1]["cached_tokens"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

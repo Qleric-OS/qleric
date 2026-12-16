@@ -64,6 +64,19 @@ def _parse_links(raw: Any) -> tuple[list[dict[str, Any]], float]:
         return [], cost
     return [dict(x) for x in links if isinstance(x, dict)], cost
 
+def _tok_snap(costs_mod: Any) -> tuple[int, int, int, int, int]:
+    """(prompt, completion, cached, calls, reasoning) ledger totals snapshot."""
+    if costs_mod is None:
+        return (0, 0, 0, 0, 0)
+    try:
+        t = costs_mod.total()
+        return (int(t.get("prompt_tokens") or 0), int(t.get("completion_tokens") or 0),
+                int(t.get("cached_tokens") or 0), int(t.get("calls") or 0),
+                int(t.get("reasoning_tokens") or 0))
+    except Exception:
+        return (0, 0, 0, 0, 0)
+
+
 def compile_sharded_from_docs(
     docs: Any,
     query: str = "",
@@ -83,9 +96,12 @@ def compile_sharded_from_docs(
 
     Stage 1 (Map): covenant shards via ``DocumentGraph``, each compiled in <=
     ``max_rounds_per_shard`` (default 3) rounds on a bounded shard dossier (one
-    escalated retry per failed shard when ``escalate_model`` is set and budget
-    remains; cheap resample otherwise). Stage 2 (Link): merge (renamed ids, deduped bindings), wire
-    cross-section links from graph edges (deterministic cues + one bounded
+    retry per failed shard when budget remains: full rounds only on a real
+    escalation to a different ``escalate_model``; a blind same-model resample
+    is capped to 1 round and skipped entirely after a deterministic
+    fingerprint-repeat/plateau/cost-cap abort). Stage 2 (Link): merge
+    (renamed ids, deduped bindings), wire cross-section links from graph
+    edges (deterministic cues + one bounded
     proposer call), validate, then global ``solve_optimal_path`` +
     ``solve_interpretation_spread``. Spend capped at ``max_cost_usd`` (default $0.05)
     overall; ``meta`` carries per-shard rounds/cost, edges, links, and the global
@@ -123,6 +139,10 @@ def compile_sharded_from_docs(
     except Exception:
         cost_cap = SHARDED_MAX_COST_USD
     rounds_cap = max(0, int(max_rounds_per_shard or 0))
+    try:
+        from .. import costs as _costs_mod
+    except Exception:
+        _costs_mod = None
     history: list[list[dict[str, Any]]] = []
     shard_results: list[dict[str, Any]] = []
     shard_metas: list[dict[str, Any]] = []
@@ -134,7 +154,10 @@ def compile_sharded_from_docs(
         row: dict[str, Any] = {"shard_id": sid, "section_id": str(shard.get("section_id") or ""),
                                "title": str(shard.get("title") or ""), "category": str(shard.get("category") or ""),
                                "status": "SKIPPED", "rounds": 0, "rounds_ok": False,
-                               "cost_usd": 0.0, "program_id": None}
+                               "cost_usd": 0.0, "program_id": None,
+                               "prompt_tokens": 0, "completion_tokens": 0,
+                               "cached_tokens": 0, "calls": 0, "reasoning_tokens": 0,
+                               "repair_calls": 0, "repair_cached_tokens": 0}
         if cost_cap is not None and cost_total >= cost_cap:
             sdiag = [_syn_diag("COST_CAP_EXCEEDED", f"shards.{sid}", "compile",
                                f"cost_usd {cost_total} reached cap {cost_cap} before shard {sid!r}")]
@@ -147,6 +170,7 @@ def compile_sharded_from_docs(
         except Exception:
             sdossier = None
         remaining = (cost_cap - cost_total) if cost_cap is not None else None
+        _tok0 = _tok_snap(_costs_mod)
         res = _coerce_and_compile(
             docs, str(shard.get("query") or question), dossier=sdossier, as_of=as_of,
             filed_as_of=filed_as_of, proposer_fn=proposer_fn, max_rounds=rounds_cap,
@@ -156,10 +180,23 @@ def compile_sharded_from_docs(
         total_rounds += int(res.rounds or 0)
         history.extend(res.diagnostics_history or [])
         row_cost, did_escalate = first_cost, False
-        if not res.ok and (cost_cap is None or cost_total < cost_cap):
+        _first_meta = getattr(res, "meta", None)
+        first_abort = str(_first_meta.get("abort_reason") or "") if isinstance(_first_meta, dict) else ""
+        # Blind retry (no distinct escalation model): same model + dossier, so
+        # cap attempt 2 to 1 round -- and skip it entirely when attempt 1 hit
+        # a deterministic abort (fingerprint repeat / plateau / cost cap),
+        # which an identical resample cannot escape. Full rounds are reserved
+        # for a real escalation to a different model.
+        _blind_retry = not escalate_model or escalate_model == model
+        _deterministic_abort = first_abort in ("fingerprint_repeat", "plateau", "cost_cap")
+        retry_skipped = bool(_blind_retry and _deterministic_abort and not res.ok)
+        retry_rounds = rounds_cap
+        if _blind_retry:
+            retry_rounds = 0 if retry_skipped else min(rounds_cap, 1)
+        if not res.ok and retry_rounds > 0 and (cost_cap is None or cost_total < cost_cap):
             retry = _coerce_and_compile(
                 docs, str(shard.get("query") or question), dossier=sdossier, as_of=as_of,
-                filed_as_of=filed_as_of, proposer_fn=proposer_fn, max_rounds=rounds_cap,
+                filed_as_of=filed_as_of, proposer_fn=proposer_fn, max_rounds=retry_rounds,
                 max_cost_usd=(cost_cap - cost_total) if cost_cap is not None else None,
                 model=model, escalate_model=escalate_model)
             did_escalate = True
@@ -169,9 +206,28 @@ def compile_sharded_from_docs(
             history.extend(retry.diagnostics_history or [])
             if retry.ok:
                 res = retry
+        _tok1 = _tok_snap(_costs_mod)
         row.update({"status": res.status, "rounds": int(res.rounds or 0), "escalated": did_escalate,
+                    "first_abort_reason": first_abort or None, "retry_skipped": retry_skipped,
+                    "retry_rounds_cap": retry_rounds if did_escalate else 0,
                     "rounds_ok": bool(res.ok and int(res.rounds or 0) <= rounds_cap), "cost_usd": row_cost,
-                    "program_id": str(getattr(res.program, "program_id", "") or "") or None})
+                    "program_id": str(getattr(res.program, "program_id", "") or "") or None,
+                    "prompt_tokens": _tok1[0] - _tok0[0],
+                    "completion_tokens": _tok1[1] - _tok0[1],
+                    "cached_tokens": _tok1[2] - _tok0[2],
+                    "calls": _tok1[3] - _tok0[3],
+                    "reasoning_tokens": _tok1[4] - _tok0[4],
+                    })
+        # Repair-call cache audit (C5b): ledger entries after this shard's
+        # first call are its CEGIS repair rounds (+ any blind retry) — their
+        # cached_tokens prove the static prefix hits on repairs, not just R1.
+        try:
+            _entries = _costs_mod.entries_since(_tok0[3]) if _costs_mod is not None else []
+        except Exception:
+            _entries = []
+        _repairs = _entries[1:]
+        row["repair_calls"] = len(_repairs)
+        row["repair_cached_tokens"] = sum(int(e.get("cached_tokens") or 0) for e in _repairs)
         shard_metas.append(row)
         shard_results.append({"shard_id": sid, "section_id": str(shard.get("section_id") or ""),
                               "base_section_id": str(shard.get("base_section_id") or ""),
@@ -215,8 +271,15 @@ def compile_sharded_from_docs(
             user = _link_prompt_user(summaries, edges, shard_rows)
             prompt = {"system": _LINK_SYSTEM, "user": user, "schema_hint": _LINK_HINT,
                       "summaries": summaries, "edges": edges, "round": "link", "model": model}
+            _ltok0 = _tok_snap(_costs_mod)
             raw_out, delta, call_error = _syn_call_proposer(
                 link_fn, _LINK_SYSTEM, user, _LINK_HINT, prompt, model)
+            _ltok1 = _tok_snap(_costs_mod)
+            meta["link_prompt_tokens"] = _ltok1[0] - _ltok0[0]
+            meta["link_completion_tokens"] = _ltok1[1] - _ltok0[1]
+            meta["link_cached_tokens"] = _ltok1[2] - _ltok0[2]
+            meta["link_ledger_calls"] = _ltok1[3] - _ltok0[3]
+            meta["link_reasoning_tokens"] = _ltok1[4] - _ltok0[4]
             link_calls += 1
             total_rounds += 1
             llm_links, env_cost = _parse_links(raw_out) if call_error is None else ([], 0.0)

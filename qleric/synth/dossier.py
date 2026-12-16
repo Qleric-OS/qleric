@@ -1429,7 +1429,12 @@ def discover_covenant_shards(docs: Any, *, max_shards: int | None = None) -> lis
                           "Bind cap values as plain numeric amounts (e.g. $200,000,000), never "
                           "phrases like '15% of ...'. Use one condition {condition_id: C1, "
                           "expr: {const: true}} for all exceptions; never invent condition fields. "
-                          "Clauses with no numeric cap get no basket.")
+                          "Clauses with no numeric cap get no basket. "
+                          "If this section states no numeric cap, ratio, or percent-of-term amount "
+                          "at all (prohibition-only, e.g. triggered only after a Default), emit "
+                          "base_rule DENY with baskets: [], conditions: [], and exactly one ALLOW "
+                          "exception with no basket_id; bind any numeric timing amount it states "
+                          "(e.g. 60 days) as a numeric binding.")
             shards.append({
                 "shard_id": f"{slug}-{sec_id.replace('.', '_').replace('(', '').replace(')', '').replace('-', '_')}",
                 "doc_id": doc_id, "section_id": sec_id, "base_section_id": sid,
@@ -1514,16 +1519,18 @@ def build_shard_dossier(docs: Any, shard: Mapping[str, Any], *,
     span = str(shard.get("text") or "").strip()
     text = str(dossier.get("text") or "")
     # Shard must-include scope: only overrides targeting this shard's section
-    # or article (or quoted inside the shard span) may gate a shard compile;
-    # unrelated cited-section overrides must not fail a single-section unit.
+    # (or quoted inside the shard span) may gate a shard compile; unrelated
+    # cited-section overrides must not fail a single-section unit. Article
+    # targets are excluded: "Article 5" normalizes onto every shard in the
+    # article (LYB Section 5.11 merger override seeded must-include into
+    # 5.09/5.10/5.12/5.15, forcing an unrelated verbatim bind per shard).
     def _tgt_norm(raw: str) -> str:
         # Strip only section/article type words: "Schedule 6.01" must never
         # normalize onto shard "6.01" (Section 6.01).
         return re.sub(r"^(?:section|sec\.?|article|art\.?)\s+", "", _canon_nid(raw or ""))
 
     _targets = {_tgt_norm(str(shard.get("section_id") or "")),
-                _tgt_norm(str(shard.get("base_section_id") or "")),
-                _tgt_norm(str(shard.get("article_id") or ""))}
+                _tgt_norm(str(shard.get("base_section_id") or ""))}
     _targets.discard("")
     _span_norm = _norm_ws(span).lower()
     _kept_overrides = []
@@ -1540,10 +1547,30 @@ def build_shard_dossier(docs: Any, shard: Mapping[str, Any], *,
         dossier["override_snippets"] = {
             str(o.get("override_id") or ""): str(o.get("verbatim") or "")
             for o in _kept_overrides}
-    # Splice the shard span head when its tail is not already rendered.
-    _head_span = span[: max(4000, budget // 2)]
-    _probe = _norm_ws(_head_span).lower()[-80:]
-    if span and _probe and _probe not in _norm_ws(text).lower():
+        # Text was rendered from the unfiltered list: rebuild its Overrides
+        # block so prompt text and the ctx list agree (a phantom override in
+        # text invites an ungroundable clause binding every round).
+        _ov_lines = [_doss_override_line(o, 180) for o in _kept_overrides]
+        _ov_block = (f"## Overrides ({len(_ov_lines)})\n" + "\n".join(_ov_lines)) if _ov_lines else ""
+        text = re.sub(r"## Overrides \(\d+\)\n.*?(?=\n## |\Z)",
+                      lambda _m: _ov_block, text, count=1, flags=re.S)
+        dossier["text"] = text
+    # Splice the shard span when seeded text does not already carry it
+    # token-wise. (A trailing-probe match inside one window masked missing
+    # tails: JJILL 9.05 coverage 0.28 with no splice.) Full span goes first
+    # when it leaves room for seeded closure; oversized spans keep the
+    # half-budget head so definition evidence is not evicted entirely.
+    _span_toks = _DOSS_TOKEN_RE.findall(span.lower())
+    if _span_toks:
+        from collections import Counter as _Counter
+
+        _cov = sum((_Counter(_span_toks)
+                    & _Counter(_DOSS_TOKEN_RE.findall(text.lower()))).values()) / len(_span_toks)
+    else:
+        _cov = 1.0
+    if span and _cov < 0.98:
+        _reserve = min(3000, budget // 4)
+        _head_span = span if len(span) <= budget - _reserve else span[: max(4000, budget // 2)]
         head = (f"## Shard Section {shard.get('section_id') or ''} "
                 f"{shard.get('title') or ''} ({doc_id})\n{_head_span}\n\n")
         text = (head + text)[:budget]
@@ -1552,6 +1579,7 @@ def build_shard_dossier(docs: Any, shard: Mapping[str, Any], *,
         if isinstance(stats, dict):
             stats["output_chars"] = len(text)
             stats["shard_spliced"] = True
+            stats["shard_token_coverage"] = round(float(_cov), 3)
     return dossier
 
 

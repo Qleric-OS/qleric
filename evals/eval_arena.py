@@ -1078,6 +1078,37 @@ def _run_arm_b_live(s: ArenaSession, model: str) -> dict[str, Any]:
     }
 
 
+def _plan_fabrications(s: ArenaSession, plan: Any) -> int:
+    """Ungrounded references in an Arm B plan: program_ids, dates, targets, or
+    objective scope/tier values the prompt never gave the planner. Omissions
+    are not fabrications (the executor defaults them); invented references
+    are — the planner emitted a value that was not among its inputs.
+    Counts offending fields across all plan steps."""
+    if not isinstance(plan, list):
+        return 0
+    valid_programs = {s.program["program_id"], s.path_program["program_id"]}
+    valid_dates = {s.pre_cliff_date, s.post_cliff_date}
+    fab = 0
+    for step in plan:
+        if not isinstance(step, dict):
+            continue
+        pid = step.get("program_id")
+        if pid is not None and pid not in valid_programs:
+            fab += 1
+        for date_key in ("valid_as_of", "as_of"):
+            d = step.get(date_key)
+            if d is not None and d not in valid_dates:
+                fab += 1
+        target = step.get("target")
+        if target is not None and target != s.metric_field:
+            fab += 1
+        if "objective_scope" in step and step.get("objective_scope") != s.objective_scope:
+            fab += 1
+        if "objective_tier" in step and step.get("objective_tier") != s.objective_tier:
+            fab += 1
+    return fab
+
+
 # ---------------------------------------------------------------------------
 # Report Writer (artifacts/agent_arena/)
 # ---------------------------------------------------------------------------
@@ -1089,10 +1120,20 @@ def _write_artifacts(report_data: dict[str, Any]) -> None:
 
     s = report_data["summary"]
     model = report_data["model"]
+    arms = s.get("arms") or ["A", "B"]
+    ratio_txt = f"{s['cost_ratio']:.1f}x" if s.get("cost_ratio") is not None else "N/A (single-arm run)"
+    arm_a_acc_txt = "— not run" if "A" not in arms else f"**{s['arm_a_acc']*100:.1f}%** ({s['arm_a_passed']}/{s['total_turns']})"
+    arm_b_acc_txt = "— not run" if "B" not in arms else f"**{s['arm_b_acc']*100:.1f}%** ({s['arm_b_passed']}/{s['total_turns']})"
+    arm_a_t35_txt = "— not run" if "A" not in arms else f"**{s['arm_a_t35_acc']*100:.1f}%**"
+    arm_b_t35_txt = "— not run" if "B" not in arms else f"**{s['arm_b_t35_acc']*100:.1f}%**"
+    delta_txt = "N/A" if "A" not in arms or "B" not in arms else f"**{(s['arm_b_acc'] - s['arm_a_acc'])*100:+.1f} pp**"
+    delta_t35_txt = "N/A" if "A" not in arms or "B" not in arms else f"**{(s['arm_b_t35_acc'] - s['arm_a_t35_acc'])*100:+.1f} pp**"
     lines = [
         "# v7 Public L4 Multi-Turn Agent Arena Report",
         "",
-        f"> **Head-to-Head Model:** `{model}` (identical frontier model on both arms)  ",
+        (f"> **Head-to-Head Model:** `{model}` (identical frontier model on both arms)  "
+         if arms == ["A", "B"] else
+         f"> **Model:** `{model}` — arms run: `{','.join(arms)}` (single-arm invocation; other arm not run)  "),
         f"> **Datarooms:** {s['sessions']} distinct SHA-256-pinned SEC EDGAR issuers × 5 turns = **{s['total_turns']} hard machine-graded turns per arm**  ",
         "> **Grading:** Zero LLM-as-judge. Every turn requires exact numerical tolerance (`<= 0.5%`), exact compliance verdict, or verified witness steps.",
         "",
@@ -1100,10 +1141,10 @@ def _write_artifacts(report_data: dict[str, Any]) -> None:
         "",
         "| Metric | Arm A (`Raw Frontier LLM`) | Arm B (`Same LLM + qleric mcp`) | Delta / Ratio |",
         "|---|---:|---:|---:|",
-        f"| **Overall Accuracy ({s['total_turns']} turns)** | **{s['arm_a_acc']*100:.1f}%** ({s['arm_a_passed']}/{s['total_turns']}) | **{s['arm_b_acc']*100:.1f}%** ({s['arm_b_passed']}/{s['total_turns']}) | **{(s['arm_b_acc'] - s['arm_a_acc'])*100:+.1f} pp** |",
-        f"| **Turns 3–5 Accuracy (Coupled / Path / Cliff+Spread)** | **{s['arm_a_t35_acc']*100:.1f}%** | **{s['arm_b_t35_acc']*100:.1f}%** | **{(s['arm_b_t35_acc'] - s['arm_a_t35_acc'])*100:+.1f} pp** |",
-        f"| **Total USD Cost ({s['sessions']} × 5-turn sessions)** | `${s['arm_a_cost_usd']:.5f}` | `${s['arm_b_cost_usd']:.5f}` | **{s['cost_ratio']:.1f}x cheaper** |",
-        f"| **Mean Cost / 5-Turn Session** | `${s['arm_a_cost_usd']/max(1, s['sessions']):.5f}` | `${s['arm_b_cost_usd']/max(1, s['sessions']):.5f}` | **{s['cost_ratio']:.1f}x** |",
+        f"| **Overall Accuracy ({s['total_turns']} turns)** | {arm_a_acc_txt} | {arm_b_acc_txt} | {delta_txt} |",
+        f"| **Turns 3–5 Accuracy (Coupled / Path / Cliff+Spread)** | {arm_a_t35_txt} | {arm_b_t35_txt} | {delta_t35_txt} |",
+        f"| **Total USD Cost ({s['sessions']} × 5-turn sessions)** | `${s['arm_a_cost_usd']:.5f}` | `${s['arm_b_cost_usd']:.5f}` | **{ratio_txt} cheaper** |",
+        f"| **Mean Cost / 5-Turn Session** | `${s['arm_a_cost_usd']/max(1, s['sessions']):.5f}` | `${s['arm_b_cost_usd']/max(1, s['sessions']):.5f}` | **{ratio_txt}** |",
         f"| **Median Symbolic Execution (Turns 2–5)** | N/A (LLM arithmetic) | **{s['arm_b_median_sym_ms']:.3f} ms** | `< 10 ms` gate |",
         f"| **Ungrounded Fabrications (Arm B)** | — | **{s['arm_b_fab']}** | `0` gate |",
         "",
@@ -1122,7 +1163,9 @@ def _write_artifacts(report_data: dict[str, Any]) -> None:
     for tno in range(1, 6):
         ta = s["per_turn"][str(tno)]["arm_a"]
         tb = s["per_turn"][str(tno)]["arm_b"]
-        lines.append(f"| Turn {tno} | {turn_names[tno]} | {ta['passed']}/{ta['n']} ({ta['acc']*100:.1f}%) | {tb['passed']}/{tb['n']} ({tb['acc']*100:.1f}%) |")
+        ta_txt = f"{ta['passed']}/{ta['n']} ({ta['acc']*100:.1f}%)" if ta['n'] else "— not run"
+        tb_txt = f"{tb['passed']}/{tb['n']} ({tb['acc']*100:.1f}%)" if tb['n'] else "— not run"
+        lines.append(f"| Turn {tno} | {turn_names[tno]} | {ta_txt} | {tb_txt} |")
 
     lines += [
         "",
@@ -1134,14 +1177,21 @@ def _write_artifacts(report_data: dict[str, Any]) -> None:
     for sr in report_data["sessions"]:
         pa = sum(1 for r in sr["arm_a_grades"] if r["ok"])
         pb = sum(1 for r in sr["arm_b_grades"] if r["ok"])
+        pa_txt = f"{pa}/5" if sr["arm_a_grades"] else "—"
+        pb_txt = f"{pb}/5" if sr["arm_b_grades"] else "—"
         lines.append(
             f"| `{sr['session_id']}` | {sr['issuer_name']} | `{sr['t0_sha256'][:12]}` | `{sr['t1_sha256'][:12]}` "
-            f"| {pa}/5 | {pb}/5 | `${sr['arm_a_cost_usd']:.5f}` | `${sr['arm_b_cost_usd']:.5f}` | `{sr['arm_b_median_sym_ms']:.2f}ms` |"
+            f"| {pa_txt} | {pb_txt} | `${sr['arm_a_cost_usd']:.5f}` | `${sr['arm_b_cost_usd']:.5f}` | `{sr['arm_b_median_sym_ms']:.2f}ms` |"
         )
 
     lines += ["", "## Verbatim Failures (Zero Cherry-Picking)", ""]
     any_fail = False
-    for arm_lbl, key in (("Arm A (Raw Frontier LLM)", "arm_a_grades"), ("Arm B (Frontier LLM + qleric mcp)", "arm_b_grades")):
+    _arm_sections = []
+    if "A" in arms:
+        _arm_sections.append(("Arm A (Raw Frontier LLM)", "arm_a_grades"))
+    if "B" in arms:
+        _arm_sections.append(("Arm B (Frontier LLM + qleric mcp)", "arm_b_grades"))
+    for arm_lbl, key in _arm_sections:
         fails = [
             (sr["session_id"], g)
             for sr in report_data["sessions"]
@@ -1162,12 +1212,21 @@ def _write_artifacts(report_data: dict[str, Any]) -> None:
     if not any_fail:
         lines.append("_Zero failures on either arm._\n")
 
+    if arms == ["B"]:
+        f16_acc = f"- Arm B accuracy: `{s['arm_b_acc']*100:.1f}%` (tiering gate `>= 98.0%`), fabrications: `{s['arm_b_fab']}` (gate `0`)."
+        f16_delta = "- Arm B vs Arm A Turns 3–5 accuracy delta: `N/A — Arm A not run this invocation`."
+        f16_cost = f"- Arm B cost: **`${s['arm_b_cost_usd']:.5f}` total, `${s.get('arm_b_cost_per_session_usd', 0.0):.6f}`/session** (tiering target `< $0.0010`/session; 20x tier drop vs the gpt-6.2-sol baseline in git history)."
+    else:
+        f16_acc = f"- Arm B accuracy: `{s['arm_b_acc']*100:.1f}%` (gate `>= 90.0%`), fabrications: `{s['arm_b_fab']}` (gate `0`)."
+        f16_delta = f"- Arm B vs Arm A Turns 3–5 accuracy delta: `{(s['arm_b_t35_acc'] - s['arm_a_t35_acc'])*100:+.1f} pp`."
+        f16_cost = f"- Cost advantage: **`{ratio_txt}` lower USD cost** (`${s['arm_b_cost_usd']:.5f}` vs `${s['arm_a_cost_usd']:.5f}`; gate `>= 10x`)."
+
     lines += [
         "## Falsifier F16 Assessment",
         "",
-        f"- Arm B accuracy: `{s['arm_b_acc']*100:.1f}%` (gate `>= 90.0%`), fabrications: `{s['arm_b_fab']}` (gate `0`).",
-        f"- Arm B vs Arm A Turns 3–5 accuracy delta: `{(s['arm_b_t35_acc'] - s['arm_a_t35_acc'])*100:+.1f} pp`.",
-        f"- Cost advantage: **`{s['cost_ratio']:.1f}x` lower USD cost** (`${s['arm_b_cost_usd']:.5f}` vs `${s['arm_a_cost_usd']:.5f}`; gate `>= 10x`).",
+        f16_acc,
+        f16_delta,
+        f16_cost,
         f"- Symbolic execution median (Turns 2–5): **`{s['arm_b_median_sym_ms']:.3f} ms`** (gate `< 10ms`).",
         "",
     ]
@@ -1214,6 +1273,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="v7 Public L4 Multi-Turn Agent Arena")
     ap.add_argument("--live", action="store_true", help="Run live head-to-head Arm A vs Arm B")
     ap.add_argument("--model", default=None, help="Frontier model ID (default: qleric.lm.DEFAULT_BIG_MODEL)")
+    ap.add_argument("--arm", choices=["A", "B", "both"], default="both",
+                    help="Live arm(s): A (raw LLM only), B (LLM planner + qleric mcp only), both (default)")
     ap.add_argument("--limit", type=int, default=0, help="Limit to first N sessions (0 = all 20)")
     ap.add_argument("--only", default="", help="Comma-separated session_ids to run (merges into existing arena_results.json if --write-report)")
     ap.add_argument("--max-cost-usd", type=float, default=2.0, help="Hard spend ceiling in USD for --live")
@@ -1266,6 +1327,8 @@ def main() -> int:
             return 0 if verdict else 1
 
         # ---- LIVE HEAD-TO-HEAD ARENA (Arm A vs Arm B) ----
+        run_a = args.arm in ("A", "both")
+        run_b = args.arm in ("B", "both")
         print(f"Running V7_AGENT_ARENA --live on model={model} ({len(sessions)} sessions x 5 turns = {len(sessions)*5} turns/arm)", flush=True)
         session_reports: list[dict[str, Any]] = []
         all_sym_b: list[float] = []
@@ -1273,6 +1336,7 @@ def main() -> int:
         cost_a = 0.0
         cost_b = 0.0
         fab_b = 0
+        plan_sessions_b = 0
 
         for s in sessions:
             if (cost_a + cost_b) >= float(args.max_cost_usd):
@@ -1280,11 +1344,18 @@ def main() -> int:
                 break
             oracle_res = _execute_mcp_workflow(s, plan=None)
             oracle = oracle_res["turns"]
-            arm_a = _run_arm_a_live(s, oracle_res["metric_t0"], oracle_res["metric_t1"], model)
-            arm_b = _run_arm_b_live(s, model)
+            arm_a = (_run_arm_a_live(s, oracle_res["metric_t0"], oracle_res["metric_t1"], model)
+                     if run_a else {"turns": {}, "cost": {"cost_usd": 0.0}, "wall_s": 0.0})
+            arm_b = (_run_arm_b_live(s, model) if run_b
+                     else {"turns": {}, "sym_ms": [], "plan": [], "cost": {"cost_usd": 0.0}, "wall_s": 0.0})
+            fab_s = _plan_fabrications(s, arm_b.get("plan")) if run_b else 0
+            if run_b:
+                fab_b += fab_s
+                if isinstance(arm_b.get("plan"), list) and arm_b.get("plan"):
+                    plan_sessions_b += 1
 
-            ga = _grade_session(arm_a["turns"], oracle, s)
-            gb = _grade_session(arm_b["turns"], oracle, s)
+            ga = _grade_session(arm_a["turns"], oracle, s) if run_a else []
+            gb = _grade_session(arm_b["turns"], oracle, s) if run_b else []
 
             pa = sum(1 for g in ga if g["ok"])
             pb = sum(1 for g in gb if g["ok"])
@@ -1301,7 +1372,12 @@ def main() -> int:
                 per_turn[str(g["turn"])]["arm_b"]["passed"] += int(g["ok"])
 
             med_b = statistics.median(arm_b["sym_ms"]) if arm_b["sym_ms"] else 0.0
-            print(f"  {s.session_id:<10} ArmA={pa}/5 (${ca:.5f}) | ArmB={pb}/5 (${cb:.5f}, sym={med_b:.2f}ms)", flush=True)
+            parts = []
+            if run_a:
+                parts.append(f"ArmA={pa}/5 (${ca:.5f})")
+            if run_b:
+                parts.append(f"ArmB={pb}/5 (${cb:.5f}, sym={med_b:.2f}ms)")
+            print(f"  {s.session_id:<10} " + " | ".join(parts), flush=True)
             session_reports.append({
                 "session_id": s.session_id,
                 "ticker": s.ticker,
@@ -1314,6 +1390,8 @@ def main() -> int:
                 "arm_a_cost_usd": round(ca, 6),
                 "arm_b_cost_usd": round(cb, 6),
                 "arm_b_median_sym_ms": round(med_b, 3),
+                "arm_b_plan_fab": fab_s,
+                "arm_b_has_plan": bool(run_b and arm_b.get("plan")),
             })
 
         # If --only was used, merge updated sessions into existing arena_results.json
@@ -1322,6 +1400,16 @@ def main() -> int:
             prev = json.loads(existing_path.read_text(encoding="utf-8"))
             by_sid = {sr["session_id"]: sr for sr in prev.get("sessions") or []}
             for sr in session_reports:
+                old = by_sid.get(sr["session_id"]) or {}
+                # Preserve the arm this invocation did not run; a B-only
+                # refresh must not zero out prior Arm A grades/cost.
+                if not run_a and old.get("arm_a_grades"):
+                    sr["arm_a_grades"] = old["arm_a_grades"]
+                    sr["arm_a_cost_usd"] = old.get("arm_a_cost_usd", 0.0)
+                if not run_b and old.get("arm_b_grades"):
+                    sr["arm_b_grades"] = old["arm_b_grades"]
+                    sr["arm_b_cost_usd"] = old.get("arm_b_cost_usd", 0.0)
+                    sr["arm_b_median_sym_ms"] = old.get("arm_b_median_sym_ms", 0.0)
                 by_sid[sr["session_id"]] = sr
             ordered_ids = [sr["session_id"] for sr in prev.get("sessions") or []]
             for sr in session_reports:
@@ -1333,6 +1421,8 @@ def main() -> int:
             cost_a = sum(float(sr["arm_a_cost_usd"]) for sr in session_reports)
             cost_b = sum(float(sr["arm_b_cost_usd"]) for sr in session_reports)
             all_sym_b = [float(sr["arm_b_median_sym_ms"]) for sr in session_reports]
+            fab_b = sum(int(sr.get("arm_b_plan_fab") or 0) for sr in session_reports)
+            plan_sessions_b = sum(1 for sr in session_reports if sr.get("arm_b_has_plan"))
             for sr in session_reports:
                 for g in sr["arm_a_grades"]:
                     per_turn[str(g["turn"])]["arm_a"]["n"] += 1
@@ -1353,9 +1443,12 @@ def main() -> int:
                 d = per_turn[str(t)][k]
                 d["acc"] = round(d["passed"] / d["n"], 4) if d["n"] else 0.0
         med_sym = statistics.median(all_sym_b) if all_sym_b else 0.0
-        ratio = (cost_a / cost_b) if cost_b > 0 else float("inf")
+        arms_run = [a for a, key in (("A", "arm_a_grades"), ("B", "arm_b_grades"))
+                    if any(sr.get(key) for sr in session_reports)]
+        ratio = (cost_a / cost_b) if ("A" in arms_run and "B" in arms_run and cost_b > 0) else None
 
         summary = {
+            "arms": arms_run,
             "sessions": n_sess,
             "total_turns": total_turns,
             "arm_a_passed": a_pass,
@@ -1366,9 +1459,11 @@ def main() -> int:
             "arm_b_t35_acc": round(b_t35 / t35_n, 4) if t35_n else 0.0,
             "arm_a_cost_usd": round(cost_a, 6),
             "arm_b_cost_usd": round(cost_b, 6),
-            "cost_ratio": round(ratio, 2),
+            "cost_ratio": round(ratio, 2) if ratio is not None else None,
             "arm_b_median_sym_ms": round(med_sym, 3),
             "arm_b_fab": fab_b,
+            "arm_b_plan_sessions": plan_sessions_b,
+            "arm_b_cost_per_session_usd": round(cost_b / n_sess, 6) if n_sess else 0.0,
             "per_turn": per_turn,
         }
         report = {"model": model, "summary": summary, "sessions": session_reports}
@@ -1376,17 +1471,34 @@ def main() -> int:
             _write_artifacts(report)
             print("Wrote artifacts/agent_arena/{ARENA_REPORT.md,REPLAY.md,arena_results.json}")
 
-        ok_live = (
-            summary["arm_b_acc"] >= 0.90
-            and summary["arm_b_fab"] == 0
-            and summary["arm_b_acc"] > summary["arm_a_acc"]
-            and summary["cost_ratio"] >= 10.0
-            and summary["arm_b_median_sym_ms"] < 10.0
-        )
-        print(f"\nV7_AGENT_ARENA (--live, {model}):")
-        print(f"  Arm A (Raw LLM):       {a_pass}/{total_turns} ({summary['arm_a_acc']*100:.1f}%) | T3-5={summary['arm_a_t35_acc']*100:.1f}% | ${cost_a:.5f}")
-        print(f"  Arm B (LLM+qleric mcp): {b_pass}/{total_turns} ({summary['arm_b_acc']*100:.1f}%) | T3-5={summary['arm_b_t35_acc']*100:.1f}% | ${cost_b:.5f} | sym={med_sym:.3f}ms | fab={fab_b}")
-        print(f"  Cost Ratio:            {ratio:.1f}x cheaper")
+        if arms_run == ["B"]:
+            # Tiering gate: the cheap planner must hold accuracy at the big
+            # model's level, invent no references, and stay under $0.0010/session.
+            ok_live = (
+                n_sess > 0
+                and summary["arm_b_acc"] >= 0.98
+                and summary["arm_b_fab"] == 0
+                and summary["arm_b_cost_per_session_usd"] < 0.0010
+                and summary["arm_b_median_sym_ms"] < 10.0
+            )
+        elif arms_run == ["A"]:
+            ok_live = n_sess > 0 and summary["arm_a_acc"] >= 0.90
+        else:
+            ok_live = (
+                summary["arm_b_acc"] >= 0.90
+                and summary["arm_b_fab"] == 0
+                and summary["arm_b_acc"] > summary["arm_a_acc"]
+                and (summary["cost_ratio"] or 0) >= 10.0
+                and summary["arm_b_median_sym_ms"] < 10.0
+            )
+        print(f"\nV7_AGENT_ARENA (--live, {model}, arms={','.join(arms_run) or 'none'}):")
+        if "A" in arms_run:
+            print(f"  Arm A (Raw LLM):       {a_pass}/{total_turns} ({summary['arm_a_acc']*100:.1f}%) | T3-5={summary['arm_a_t35_acc']*100:.1f}% | ${cost_a:.5f}")
+        if "B" in arms_run:
+            print(f"  Arm B (LLM+qleric mcp): {b_pass}/{total_turns} ({summary['arm_b_acc']*100:.1f}%) | T3-5={summary['arm_b_t35_acc']*100:.1f}% | ${cost_b:.5f} | sym={med_sym:.3f}ms | fab={fab_b} | plans={plan_sessions_b}/{n_sess} sessions")
+            print(f"  Arm B $/session:       ${summary['arm_b_cost_per_session_usd']:.6f} (tiering target < $0.0010)")
+        if ratio is not None:
+            print(f"  Cost Ratio:            {ratio:.1f}x cheaper")
         print(f"VERDICT: {'PASS' if ok_live else 'FAIL'}")
         return 0 if ok_live else 1
 

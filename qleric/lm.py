@@ -56,25 +56,33 @@ def _config(model: str | None = None) -> tuple[str, str, str]:
     return base_url, api_key, model
 
 
+def _system_with_schema(system: str, schema_hint: str) -> str:
+    """Static prefix first: system + schema instruction, byte-identical across
+    shards and repair rounds. The schema must live here, not at the end of the
+    (per-call) user turn: alone, the shared system prompt sits below OpenAI's
+    1,024-token automatic prefix-caching floor, so no call could ever hit the
+    cache; with the ~154-token hint included the prefix clears it."""
+    return f"{system}\n\nRespond with JSON matching this shape:\n{schema_hint}"
+
+
 def _anthropic_payload(model: str, system: str, user: str, schema_hint: str) -> dict:
     return {
         "model": model,
         "max_tokens": 4096,
-        "system": system,
-        "messages": [{"role": "user",
-                      "content": f"{user}\n\nRespond with JSON matching this shape:\n{schema_hint}"}],
+        "system": _system_with_schema(system, schema_hint),
+        "messages": [{"role": "user", "content": user}],
     }
 
 
 def _openai_payload(model: str, system: str, user: str, schema_hint: str,
                     max_completion: int | None = None) -> dict:
-    content = f"{user}\n\nRespond with JSON matching this shape:\n{schema_hint}"
+    augmented_system = _system_with_schema(system, schema_hint)
     if is_reasoning_model(model):
         # o-series: user role only, no response_format, completion tokens.
         return {"model": model,
                 "reasoning_effort": "low",
                 "max_completion_tokens": 4096,
-                "messages": [{"role": "user", "content": f"{system}\n\n{content}"}]}
+                "messages": [{"role": "user", "content": f"{augmented_system}\n\n{user}"}]}
     # gpt-6-luna 400s `temperature` (probed) but honors `reasoning_effort`
     # (reasoning_tokens 19->0); the chat fallback strips effort for
     # endpoints that reject it.
@@ -83,8 +91,8 @@ def _openai_payload(model: str, system: str, user: str, schema_hint: str,
         "reasoning_effort": "low",
         "response_format": {"type": "json_object"},
         "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": content},
+            {"role": "system", "content": augmented_system},
+            {"role": "user", "content": user},
         ],
     }
     if max_completion is not None:
@@ -177,6 +185,13 @@ def _send_json_chat(
     usage = body.get("usage", {}) if isinstance(body, dict) else {}
     pt = usage.get("prompt_tokens") or usage.get("input_tokens") or 0
     ct = usage.get("completion_tokens") or usage.get("output_tokens") or 0
+    _det = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
+    cached = _det.get("cached_tokens") or usage.get("cache_read_input_tokens") or 0
+    _cdet = usage.get("completion_tokens_details") or usage.get("output_tokens_details") or {}
+    if not isinstance(_cdet, dict):
+        _cdet = {}
+    reasoning = (_cdet.get("reasoning_tokens") or _cdet.get("thinking_tokens")
+                 or usage.get("reasoning_tokens") or 0)
     try:
         text = (body["content"][0]["text"] if is_anthropic
                 else body["choices"][0]["message"]["content"])
@@ -185,10 +200,18 @@ def _send_json_chat(
         raise LMError(f"Could not parse LLM JSON: {e}")
     try:
         from . import costs as _costs
+        reported_pt = pt
         pt = pt or _costs.estimate_tokens("x" * prompt_chars)
         ct = ct or _costs.estimate_tokens(text)
+        cached_tokens = int(cached or 0)
+        # Anthropic input_tokens excludes cache reads; OpenAI prompt_tokens
+        # includes cached_tokens as a subset. Bill cached tokens at the
+        # cached rate on the provider-reported total either way.
+        bill_pt = reported_pt + cached_tokens if (is_anthropic and reported_pt) else pt
         _costs.record(resolved, prompt_chars, len(text), pt, ct,
-                      _costs.price(resolved, pt, ct))
+                      _costs.price(resolved, bill_pt, ct, cached_tokens=cached_tokens),
+                      cached_tokens=cached_tokens,
+                      reasoning_tokens=int(reasoning or 0))
     except Exception:
         pass
     return out
@@ -233,7 +256,8 @@ def chat_vision(
     if not images_png:
         raise ValueError("chat_vision requires at least one PNG crop")
 
-    prompt_text = f"{user}\n\nRespond with JSON matching this shape:\n{schema_hint}"
+    augmented_system = _system_with_schema(system, schema_hint)
+    prompt_text = user
     is_anthropic = "anthropic.com" in base_url
     if is_anthropic:
         blocks: list[dict] = [
@@ -251,7 +275,7 @@ def chat_vision(
         payload: dict = {
             "model": resolved,
             "max_tokens": max_completion or 2048,
-            "system": system,
+            "system": augmented_system,
             "messages": [{"role": "user", "content": blocks}],
         }
         variants = [payload]
@@ -268,7 +292,7 @@ def chat_vision(
                 "model": resolved,
                 "reasoning_effort": "low",
                 "max_completion_tokens": max_completion or 2048,
-                "messages": [{"role": "user", "content": [{"type": "text", "text": system}, *oai_blocks]}],
+                "messages": [{"role": "user", "content": [{"type": "text", "text": augmented_system}, *oai_blocks]}],
             }
             variants = [payload]
         else:
@@ -277,7 +301,7 @@ def chat_vision(
                 "reasoning_effort": "low",
                 "response_format": {"type": "json_object"},
                 "messages": [
-                    {"role": "system", "content": system},
+                    {"role": "system", "content": augmented_system},
                     {"role": "user", "content": oai_blocks},
                 ],
             }
@@ -285,5 +309,5 @@ def chat_vision(
                 payload["max_completion_tokens"] = max_completion
             variants = [payload, {k: v for k, v in payload.items() if k != "reasoning_effort"}]
 
-    prompt_chars = len(system) + len(prompt_text) + 128 * len(images_png)
+    prompt_chars = len(augmented_system) + len(prompt_text) + 128 * len(images_png)
     return _send_json_chat(variants, base_url, api_key, resolved, prompt_chars, timeout)
