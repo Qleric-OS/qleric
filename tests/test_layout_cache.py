@@ -1,14 +1,12 @@
 """Hermetic tests for v1.0 closing §13.1: tree/graph instance caching ($0)."""
 from __future__ import annotations
 
-import re
 import time
 import unittest
 
 from qleric.documents import Document, Page, doc_cache_key
 from qleric.layout.graph import build_graph
 from qleric.layout.tree import SectionNode, build_tree
-from qleric.retrieval.structural import build_section_units
 
 
 def _make_doc(n_pages: int = 60) -> Document:
@@ -65,14 +63,6 @@ class TestLayoutCache(unittest.TestCase):
             self.assertIsNot(build_graph(doc), build_graph(doc))
         finally:
             del doc.__dict__["_lazy_pdf_bytes"]
-
-    def test_structural_reuses_cached_tree(self):
-        doc = _make_doc()
-        kw = {"clean": lambda s: s, "toc_re": re.compile("zzz-no-match"), "max_chunk_chars": 900}
-        stree, _ = build_section_units(doc, kw["clean"], toc_re=kw["toc_re"])
-        self.assertIs(stree, build_tree(doc))
-        stree2, _ = build_section_units(doc, kw["clean"], toc_re=kw["toc_re"])
-        self.assertIs(stree2, stree)
 
     def test_warm_repeat_under_point_1ms(self):
         doc = _make_doc()

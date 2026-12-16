@@ -42,11 +42,5 @@ class TestNormalize(unittest.TestCase):
     def test_strip_removes_trailing_tokens(self):
         self.assertEqual(normalize(r"(.+)", "Acme Corp Ltd", strip=["Ltd", "Corp"]), "Acme")
 
-    def test_single_source(self):
-        import qleric.local as L
-        import qleric.normalize as N
-        self.assertIs(L.normalize, N.normalize)
-
-
 if __name__ == "__main__":
     unittest.main()

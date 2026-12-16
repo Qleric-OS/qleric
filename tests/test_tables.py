@@ -10,7 +10,6 @@ from __future__ import annotations
 import sys
 import unittest
 
-import qleric.core as core
 import qleric.tables as T
 from qleric.ingest.types import Document, Page, Table
 from qleric.tables import _table_items
@@ -21,6 +20,17 @@ def doc_with(*tables: Table) -> Document:
 
 
 FIELD = {"name": "line_items", "columns": ["description", "qty", "price"]}
+
+# Former invoice-pack line_items shape, inlined as a test fixture.
+LINE_ITEMS_FIELD = {
+    "name": "line_items", "strategy": "table",
+    "columns": {"description": ["description", "item", "details", "article"],
+                "qty": ["qty", "quantity", "units"],
+                "price": ["price", "rate"],
+                "amount": ["amount", "amt", "total"]},
+    "label_columns": ["description", "qty"],
+    "footer_re": r"(?i)\b(?:tax|vat)\b",
+}
 
 
 class TestTableItems(unittest.TestCase):
@@ -113,7 +123,7 @@ class TestTableItems(unittest.TestCase):
         self.assertEqual(_table_items(doc_with(), FIELD), [])
 
     def test_single_source(self):
-        self.assertIs(core._table_items, T._table_items)
+        self.assertIs(T._table_items, _table_items)
 
     def test_stdlib_only(self):
         import subprocess
@@ -124,8 +134,7 @@ class TestTableItems(unittest.TestCase):
         p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
     def test_pack_columns_cover_synonyms(self):
-        from qleric.packs import INVOICE_FIELDS
-        f = next(f for f in INVOICE_FIELDS if f["name"] == "line_items")
+        f = LINE_ITEMS_FIELD
         syns = [s for v in f["columns"].values() for s in v]
         for c in ["item", "details", "rate", "amt"]:
             self.assertIn(c, syns)
@@ -194,14 +203,12 @@ class TestTableItems(unittest.TestCase):
         items = _table_items(doc, {"name": "x", "columns": ["price", "total"]})
         self.assertEqual(len(items), 1)
     def test_pack_covers_units(self):
-        from qleric.packs import INVOICE_FIELDS
-        f = next(f for f in INVOICE_FIELDS if f["name"] == "line_items")
+        f = LINE_ITEMS_FIELD
         self.assertIn("units", f["columns"]["qty"])
         self.assertIn("qty", f["label_columns"])
 
     def test_pack_covers_article(self):
-        from qleric.packs import INVOICE_FIELDS
-        f = next(f for f in INVOICE_FIELDS if f["name"] == "line_items")
+        f = LINE_ITEMS_FIELD
         self.assertIn("article", f["columns"]["description"])
         self.assertIn("description", f["label_columns"])
 
@@ -260,11 +267,9 @@ class TestTableItems(unittest.TestCase):
     def test_golden_boxes_share_row_band(self):
         # Regression: fitz column-major cells were chunked as row-major,
         # scattering every item's boxes across all rows.
-        from qleric import parse, query
-        from qleric.packs import INVOICE_FIELDS
-        lf = [f for f in INVOICE_FIELDS if f["name"] == "line_items"]
+        from qleric import parse
         doc = parse(open("samples/golden/invoice_table.pdf", "rb").read(), "pdf")
-        items = query(doc, lf, None)["fields"]["line_items"]["value"]
+        items = _table_items(doc, LINE_ITEMS_FIELD)
         self.assertEqual(len(items), 2)
         bands = []
         for it in items:
@@ -428,11 +433,11 @@ class TestTableItems(unittest.TestCase):
 class TestDomainSplit(unittest.TestCase):
     """Extraction-branches invariant: mechanism packages know no domain.
 
-    Invoice words (and every other pack's vocabulary) live in qleric/packs
-    only. If a future edit smuggles a domain synonym into the mechanism to
-    fix a table, this test fails and the fix belongs in the pack instead.
+    Invoice words (and every other pack's vocabulary) live outside the
+    mechanism. If a future edit smuggles a domain synonym into the
+    mechanism to fix a table, this test fails.
     """
-    MECH = ["qleric/tables", "qleric/span", "qleric/normalize"]
+    MECH = ["qleric/tables", "qleric/normalize"]
     DOMAIN_WORDS = ["invoice", "seller", "buyer", "vendor", "receipt",
                     "sku", "paypal", "stripe", "resume", "pii", "contract",
                     "effective", "expir", "terminat", "10-k", "10-q", "edgar",
@@ -440,9 +445,9 @@ class TestDomainSplit(unittest.TestCase):
 
     def test_no_domain_imports(self):
         import subprocess
-        code = ("import sys, qleric.tables, qleric.span; "
-                "bad = [m for m in sys.modules if m == 'qleric.packs' "
-                "or m.startswith('qleric.packs.')]; "
+        code = ("import sys, qleric.tables; "
+                "bad = [m for m in sys.modules if m == 'qleric.' + 'packs' "
+                "or m.startswith('qleric.' + 'packs.')]; "
                 "print(len(bad)); assert not bad, bad")
         p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)

@@ -1,8 +1,7 @@
-"""Mechanism domain-freedom lock, FieldSpec schema validation, and tie_break contract.
+"""Mechanism domain-freedom lock.
 
-Pack/mechanism split: mechanism modules (`core.py`, `firewall.py`, `resolve/`,
-`certify/`, `types.py`, `layout/`, `retrieval/`, `tables/`, `span/`,
-`normalize/`) must never import `qleric.packs` or `qleric.primitives`
+Mechanism modules (`program.py`, `layout/`, `tables/`, `corpus/`,
+`normalize/`) must never import the legacy packs/primitives modules
 (AST-verified), and must carry zero domain words.
 
 Run: python3 -m unittest tests.test_resolve_lock -v
@@ -15,27 +14,16 @@ import pathlib
 import re
 import unittest
 
-from qleric import query
-from qleric.documents import Document, Page
-from qleric.types import validate_fields
-
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-MECH_DIRS = ["layout", "retrieval", "tables", "span", "normalize", "compile", "verify"]
-MECH_SUBPKGS = ["resolve", "corpus", "certify"]
+MECH_DIRS = ["layout", "tables", "normalize"]
+MECH_SUBPKGS = ["corpus", "diff", "solve", "temporal", "synth"]
 MECH_FILES = [
-    ROOT / "qleric" / "core.py",
-    ROOT / "qleric" / "types.py",
     ROOT / "qleric" / "ir.py",
-    ROOT / "qleric" / "coverage.py",
-    ROOT / "qleric" / "schema.py",
-    ROOT / "qleric" / "visual.py",
-    ROOT / "qleric" / "heal.py",
     ROOT / "qleric" / "algebra.py",
-    ROOT / "qleric" / "temporal.py",
     ROOT / "qleric" / "struck.py",
-    ROOT / "qleric" / "firewall.py",
-    ROOT / "qleric" / "synth.py",
-    ROOT / "qleric" / "solve.py",
+    ROOT / "qleric" / "program.py",
+    ROOT / "qleric" / "program_ir.py",
+    ROOT / "qleric" / "state.py",
     *[
         f
         for d in MECH_SUBPKGS
@@ -54,7 +42,7 @@ DOMAIN_WORDS = [
     "resume", "pii", "contract", "effective", "expir", "terminat", "10-k", "10-q",
     "edgar", "governing", "warranties", "royalt", "vat", "renewal", "perpetu",
 ]
-_PII_TOKEN_FILES = {"core.py", "types.py"}
+_PII_TOKEN_FILES = set()
 
 
 def _banned_imports(path: pathlib.Path, prefix: str) -> list[str]:
@@ -74,11 +62,11 @@ def _banned_imports(path: pathlib.Path, prefix: str) -> list[str]:
 
 class TestResolveLock(unittest.TestCase):
     def test_no_packs_imports(self):
-        bad = [hit for p in MECH_FILES for hit in _banned_imports(p, "qleric.packs")]
+        bad = [hit for p in MECH_FILES for hit in _banned_imports(p, "qleric." + "packs")]
         self.assertEqual(bad, [])
 
     def test_no_primitives_imports(self):
-        bad = [hit for p in MECH_FILES for hit in _banned_imports(p, "qleric.primitives")]
+        bad = [hit for p in MECH_FILES for hit in _banned_imports(p, "qleric." + "primitives")]
         self.assertEqual(bad, [])
 
     def test_no_dynamic_packs_or_primitives_import(self):
@@ -102,69 +90,42 @@ class TestResolveLock(unittest.TestCase):
         self.assertEqual(bad, [])
 
 
-class TestFieldSchema(unittest.TestCase):
-    def test_all_packs_and_adapters_validate(self):
-        from qleric.packs import (
-            CONTRACT_FIELDS,
-            FINANCIAL_FIELDS,
-            INVOICE_FIELDS,
-            PII_FIELDS,
-            RESUME_FIELDS,
-        )
-        from evals._private.spa_adapter import SPA_FIELDS
-        from evals._private.sroie_adapter import FIELDS as SROIE_FIELDS
-        from evals._private.vqa_adapter import question_fields
-        from evals.eval_fifth import RATE_LIMIT
+# --- structural guards (pre-Leg-47 plan section 4 + checkpoint 3) ---
+# No qleric/**/*.py file may exceed 2,200 LOC; no single function may
+# exceed 250 LOC. The function allowlist is a ratchet: it may only
+# shrink as the listed monoliths are decomposed, never grow.
+_FILE_CEILING = 2_200
+_FUNC_CEILING = 250
+_FUNC_ALLOWLIST: dict[tuple[str, str], int] = {}  # ratchet: may only shrink (now empty)
 
-        for name, pack in [
-            ("contract", CONTRACT_FIELDS),
-            ("invoice", INVOICE_FIELDS),
-            ("resume", RESUME_FIELDS),
-            ("pii", PII_FIELDS),
-            ("financial", FINANCIAL_FIELDS),
-            ("spa", SPA_FIELDS),
-            ("sroie", SROIE_FIELDS),
-            ("vqa", question_fields([{"id": "q1", "question": "What is the purchase price?"}])),
-            ("fifth", [RATE_LIMIT]),
-        ]:
-            with self.subTest(pack=name):
-                validate_fields(pack)
 
-    def test_rejects_unknown_or_retired_or_mismatched_keys(self):
-        bad_specs = [
-            {"name": "x", "strategy": "local", "anchros": ["date"]},
-            {"name": "x", "strategy": "local", "anchor_rank": True},
-            {"name": "x", "strategy": "local", "perpetual_veto": "licen"},
-            {"name": "x", "strategy": "local", "section": True, "qualify_strong": "a"},
-            {"name": "x", "strategy": "local", "section": True, "disqualify": "b"},
-            {"name": "x", "strategy": "local", "columns": ["qty"]},
-            {"name": "x", "strategy": "local", "tie_break": "random"},
-            {"name": "x", "strategy": "local", "compute": "term_end"},
-        ]
-        for spec in bad_specs:
-            with self.subTest(spec=spec):
-                with self.assertRaises(ValueError):
-                    validate_fields([spec])
+class TestStructureCeilings(unittest.TestCase):
+    def _qleric_py(self):
+        return sorted((ROOT / "qleric").rglob("*.py"))
 
-    def test_tie_break_doc_order_vs_anchor(self):
-        doc = Document(format="TXT", pages=[Page(
-            number=1,
-            text=(
-                "This commercial arrangement is dated March 1, 2020 between Alpha Corp and Beta LLC for services.\n"
-                "Unless earlier ended, this commercial arrangement expires on December 31, 2025 in full."
-            ),
-        )])
-        base = {
-            "name": "target_date",
-            "strategy": "local",
-            "anchors": ["expires on", "scheduled completion"],
-            "normalize": r"([A-Za-z]+\s+\d{1,2},\s+\d{4})",
-            "value_first": True,
-        }
-        doc_order = query(doc, [{**base, "tie_break": "doc_order"}], None, deep=False)
-        anchor = query(doc, [{**base, "tie_break": "anchor"}], None, deep=False)
-        self.assertEqual(doc_order["fields"]["target_date"]["value"], "March 1, 2020")
-        self.assertEqual(anchor["fields"]["target_date"]["value"], "December 31, 2025")
+    def test_no_file_exceeds_2200_loc(self):
+        bad = []
+        for p in self._qleric_py():
+            n = len(p.read_text().splitlines())
+            if n > _FILE_CEILING:
+                bad.append(f"{p.relative_to(ROOT)}:{n}")
+        self.assertEqual(bad, [])
+
+    def test_no_function_exceeds_250_loc(self):
+        bad = []
+        for p in self._qleric_py():
+            try:
+                tree = ast.parse(p.read_text(), filename=str(p))
+            except SyntaxError:
+                continue
+            rel = str(p.relative_to(ROOT))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    size = node.end_lineno - node.lineno + 1
+                    allowed = _FUNC_ALLOWLIST.get((rel, node.name))
+                    if size > _FUNC_CEILING and (allowed is None or size > allowed):
+                        bad.append(f"{rel}:{node.lineno}:{node.name}:{size}")
+        self.assertEqual(bad, [])
 
 
 if __name__ == "__main__":

@@ -1,8 +1,9 @@
 """v1.0 closing §13.3: minimal core runs with optionals hard-blocked ($0).
 
-Spawns a subprocess with flask/docx/dotenv/onnxruntime/rapidocr/fastembed/
-numpy/torch unimportable, then exercises the full keyless surface across
-PDF/DOCX/HTML/TXT. Mirrors tests/test_ingest.py:test_import_closure.
+Spawns a subprocess with docx/dotenv/onnxruntime/rapidocr/numpy/torch
+unimportable, then exercises the keyless surface across PDF/DOCX/HTML/TXT.
+Spine modules (program/algebra/synth/solve/temporal/
+tables.drift/grounding) must import stdlib-only.
 """
 from __future__ import annotations
 
@@ -13,8 +14,8 @@ import unittest
 CHILD = """
 import sys
 
-BLOCKED = {"flask", "docx", "dotenv", "onnxruntime", "rapidocr_onnxruntime",
-           "fastembed", "numpy", "torch"}
+BLOCKED = {"docx", "dotenv", "onnxruntime", "rapidocr_onnxruntime",
+           "numpy", "torch"}
 
 import importlib.abc
 
@@ -27,16 +28,9 @@ for _m in [m for m in sys.modules if m.split(".")[0] in BLOCKED]:
     del sys.modules[_m]
 sys.meta_path.insert(0, _Block())
 
-# Negative controls: the blocker itself must bite (flask is installed here;
-# csv is stdlib and always importable, so it proves the mechanism anywhere).
-try:
-    import flask  # noqa: F401
-except ImportError:
-    pass
-else:
-    raise AssertionError("blocker failed: flask imported")
+# Negative control: the blocker itself must bite (csv is stdlib and always
+# importable, so it proves the mechanism anywhere).
 BLOCKED.add("csv")
-sys.modules.pop("csv", None)
 try:
     import csv  # noqa: F401
 except ImportError:
@@ -51,13 +45,17 @@ import zipfile
 
 import fitz  # core dep (pymupdf) — allowed
 
-from qleric import costs, export_proof, parse, query, tables_to_json, to_ir, verify_proof
+from qleric import costs, parse, tables_to_json, to_ir
 import qleric.cli  # dotenv guard must degrade cleanly
 import qleric.mcp
+import qleric.program
+import qleric.algebra
+import qleric.synth
+import qleric.solve
+import qleric.temporal
+import qleric.tables.drift
+import qleric.grounding
 from qleric.documents import Document, Page
-
-FIELDS = [{"name": "probe", "strategy": "llm", "hint": "operative clause probe",
-           "retrieve": ["clause"]}]
 
 TEXT = "Section 1.1 Operative Clause.\\nThe operative clause binds both parties here."
 
@@ -99,13 +97,8 @@ docs = {
     "txt": Document(format="TXT", pages=[Page(number=1, text=TEXT)]),
 }
 for fmt, doc in docs.items():
-    res = query(doc, [dict(f) for f in FIELDS], None, deep=False, coverage="full", reconcile=True)
-    assert "probe" in res["fields"], fmt
-    bundle = export_proof(res, doc)
-    verdict = verify_proof(bundle, doc)
-    assert verdict["ok"], (fmt, verdict["errors"][:2])
     ir = to_ir(doc)
-    assert isinstance(ir, dict), fmt
+    assert isinstance(ir, dict) and ir["nodes"], fmt
     tables = tables_to_json(doc)
     assert isinstance(tables, list), fmt
     print(f"FORMAT_OK {fmt} tables={len(tables)}", flush=True)

@@ -14,12 +14,10 @@ import unittest
 import fitz
 
 from qleric import ingest, parse as root_parse
-from qleric import query as root_query
 from qleric.documents import Document, Page, Table, parse as doc_parse
 from qleric.ingest import INGEST_VERSION, Provenance
 from qleric.ingest import api as ingest_api
 from qleric.ingest import errors as ingest_errors
-from qleric.ingest import scripts as ingest_scripts
 from qleric.ingest.errors import EncryptedPDF, NoTextLayer
 
 WORDS_L = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu "
@@ -50,23 +48,6 @@ def iou(a, b):
     aa = (a[2] - a[0]) * (a[3] - a[1])
     bb = (b[2] - b[0]) * (b[3] - b[1])
     return inter / (aa + bb - inter)
-
-
-def has_tesseract():
-    try:
-        p = subprocess.run(["tesseract", "--version"], capture_output=True, timeout=10)
-        return p.returncode == 0
-    except Exception:
-        return False
-
-
-def cjk_font():
-    for p in ("/System/Library/Fonts/Supplemental/Songti.ttc",
-              "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-              "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"):
-        if os.path.exists(p):
-            return p
-    return None
 
 
 class TestLegacy(unittest.TestCase):
@@ -160,129 +141,37 @@ def two_col_doc(gutter):
     return _parse(doc.tobytes(), "pdf")
 
 
-@unittest.skipUnless(has_tesseract(), "tesseract binary absent")
-class TestOCR(unittest.TestCase):
-    def test_scan_recall(self):
-        doc = fitz.open()
-        pg = doc.new_page()
-        pg.insert_text((72, 72), "The quick brown fox jumps over the lazy dog clause here.", fontsize=14)
-        px = doc[0].get_pixmap(matrix=fitz.Matrix(2, 2))
-        img = fitz.open()
-        q = img.new_page(width=doc[0].rect.width, height=doc[0].rect.height)
-        q.insert_image(q.rect, pixmap=px)
-        d = root_parse(img.tobytes(), "pdf")
-        self.assertEqual(d.meta["ingest"]["reading_order"], ["ocr"])
-        self.assertTrue(d.pages[0].ocr)
-        self.assertIn("quick brown fox", d.pages[0].text)
-
-    def test_short_scan_accepted(self):
-        doc = fitz.open()
-        pg = doc.new_page()
-        pg.insert_text((72, 72), "Scanned content about governing law Texas provisions here.", fontsize=14)
-        px = doc[0].get_pixmap(matrix=fitz.Matrix(2, 2))
-        img = fitz.open()
-        q = img.new_page(width=doc[0].rect.width, height=doc[0].rect.height)
-        q.insert_image(q.rect, pixmap=px)
-        d = root_parse(img.tobytes(), "pdf")
-        self.assertIn("governing law Texas", d.pages[0].text)
-
-    def test_blank_page_empty(self):
-        doc = fitz.open()
-        p1 = doc.new_page()
-        p1.insert_text((72, 72), "Only real page with enough words to avoid sparse single doc.", fontsize=12)
-        doc.new_page()
-        d = root_parse(doc.tobytes(), "pdf")
-        self.assertIn("ocr-empty", d.meta["ingest"]["reading_order"])
-
-    def test_all_blank_raises(self):
+class TestNoTextLayer(unittest.TestCase):
+    def test_textless_pdf_raises(self):
         doc = fitz.open()
         doc.new_page()
         with self.assertRaises(NoTextLayer):
             root_parse(doc.tobytes(), "pdf")
 
+    def test_image_intake_raises(self):
+        with self.assertRaises(NoTextLayer):
+            root_parse(b"\x89PNG\r\n\x1a\nnot-an-image", "png")
+
+    def test_mixed_blank_page_keeps_text_page(self):
+        doc = fitz.open()
+        p1 = doc.new_page()
+        p1.insert_text((72, 72), "Only real page with enough words to avoid sparse single doc.", fontsize=12)
+        doc.new_page()
+        d = root_parse(doc.tobytes(), "pdf")
+        self.assertIn("no-text-layer", d.meta["ingest"]["reading_order"])
+        self.assertIn("Only real page", d.pages[0].text)
+
 
 class TestImages(unittest.TestCase):
-    def test_known_embeds(self):
+    def test_empty_inventory_shape(self):
+        # A2: ingest/images.py deleted; Provenance.images stays wire-shaped
+        # (one entry per page) but is no longer populated from XObjects.
         doc = fitz.open()
         pg = doc.new_page()
-        red, blue = solid(100, 100, 255, 0, 0), solid(200, 50, 0, 0, 255)
         pg.insert_text((72, 700), "enough words on this page for the parser to accept it fully", fontsize=12)
-        r1, r2 = fitz.Rect(50, 50, 150, 150), fitz.Rect(300, 400, 500, 450)
-        pg.insert_image(r1, pixmap=red)
-        pg.insert_image(r2, pixmap=blue)
-        inv = root_parse(doc.tobytes(), "pdf").meta["ingest"]["images"][0]
-        self.assertEqual(inv["total"], 2)
-        for want in (tuple(r1), tuple(r2)):
-            self.assertGreater(max(iou(e["bbox"], want) for e in inv["images"]), 0.95)
-
-    def test_placement_pair_shared_xref(self):
-        doc = fitz.open()
-        pg = doc.new_page()
-        red = solid(100, 100, 255, 0, 0)
-        pg.insert_text((72, 700), "enough words on this page for the parser to accept it fully now", fontsize=12)
-        r1, r2 = fitz.Rect(50, 50, 150, 150), fitz.Rect(300, 300, 420, 380)
-        pg.insert_image(r1, pixmap=red)
-        pg.insert_image(r2, pixmap=red)
-        inv = root_parse(doc.tobytes(), "pdf").meta["ingest"]["images"][0]
-        self.assertEqual(inv["total"], 2)
-        self.assertEqual(len({e["xref"] for e in inv["images"]}), 1)
-        for want in (tuple(r1), tuple(r2)):
-            self.assertGreater(max(iou(e["bbox"], want) for e in inv["images"]), 0.95)
-
-    def test_icon_flag(self):
-        doc = fitz.open()
-        pg = doc.new_page()
-        pg.insert_text((72, 700), "text words here for parser acceptance now", fontsize=12)
-        pg.insert_image(fitz.Rect(10, 10, 26, 26), pixmap=solid(16, 16, 0, 255, 0))
-        inv = root_parse(doc.tobytes(), "pdf").meta["ingest"]["images"][0]
-        self.assertTrue(inv["images"][0]["icon"])
-
-    def test_shared_xref_pages(self):
-        doc = fitz.open()
-        red = solid(100, 100, 255, 0, 0)
-        for _ in range(5):
-            pg = doc.new_page()
-            pg.insert_text((72, 700), "text words here for parser acceptance now", fontsize=12)
-            pg.insert_image(fitz.Rect(20, 20, 120, 120), pixmap=red)
-        xs = [p["images"][0]["xref"] for p in root_parse(doc.tobytes(), "pdf").meta["ingest"]["images"]]
-        self.assertEqual(len(set(xs)), 1)
-
-    def test_annotate_roundtrip(self):
-        from qleric.highlight import annotate
-        from qleric.packs import CONTRACT_FIELDS
-        raw = open("samples/corpus/con_000.pdf", "rb").read()
-        doc = root_parse(raw, "pdf")
-        field = {f["name"]: f for f in CONTRACT_FIELDS}["governing_law"]
-        v = root_query(doc, [field], None, deep=False)["fields"]["governing_law"]
-        ann = annotate(raw, [{"page_number": v["page_number"], "quote": v["verbatim"]}])
-        self.assertEqual(root_parse(ann, "pdf").meta["ingest"]["images"],
-                         doc.meta["ingest"]["images"])
-
-
-class TestScripts(unittest.TestCase):
-    def test_matrix(self):
-        en = " ".join(["the quick brown fox jumps over the lazy dog"] * 12)
-        self.assertEqual(ingest_scripts._scripts_of(en, set())[0], ["latin"])
-        self.assertEqual(ingest_scripts._scripts_of(" ".join(["le renard brun"] * 12), set())[0], ["latin"])
-        self.assertEqual(ingest_scripts._scripts_of(" ".join(["быстрая лиса"] * 12), set())[0], ["cyrillic"])
-        self.assertEqual(ingest_scripts._scripts_of("快速棕色狐狸" * 12, set()), (["cjk"], 1.0))
-        self.assertEqual(ingest_scripts._scripts_of("hi", set())[0], ["unknown"])
-        top, share = ingest_scripts._scripts_of(en + " " + "快速棕色狐狸" * 12, set())
-        self.assertEqual(top, ["latin", "cjk"])
-        self.assertGreater(share, 0)
-
-    @unittest.skipUnless(cjk_font(), "no CJK font on this machine")
-    def test_cjk_pdf(self):
-        font = cjk_font()
-        doc = fitz.open()
-        pg = doc.new_page()
-        pg.insert_text((72, 72), "快速的棕色狐狸跳过懒狗" * 20, fontname="song",
-                       fontfile=font, fontsize=12)
-        pg.insert_text((72, 400), "governing law Texas agreement here", fontsize=12)
-        d = root_parse(doc.tobytes(), "pdf")
-        self.assertIn("cjk", d.meta["ingest"]["scripts"][0])
-        self.assertNotIn(1, d.meta["ingest"]["sparse_pages"])
-
+        pg.insert_image(fitz.Rect(50, 50, 150, 150), pixmap=solid(100, 100, 255, 0, 0))
+        inv = root_parse(doc.tobytes(), "pdf").meta["ingest"]["images"]
+        self.assertEqual(inv, [{"total": 0, "images": []}])
 
 class TestContract(unittest.TestCase):
     def test_error_hierarchy(self):
@@ -295,7 +184,7 @@ class TestContract(unittest.TestCase):
         self.assertIs(Document, ingest.types.Document)
 
     def test_meta_shape(self):
-        d = root_parse(open("samples/corpus/con_000.pdf", "rb").read(), "pdf")
+        d = root_parse(open("samples/golden/con_000.pdf", "rb").read(), "pdf")
         self.assertEqual(list(d.meta["ingest"].keys()),
                          ["parser", "ocr_pages", "ocr_attempted", "ocr_rotated",
                           "ocr_engine", "ocr_ms", "sparse_pages", "reading_order",

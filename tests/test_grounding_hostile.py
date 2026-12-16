@@ -7,9 +7,8 @@ from __future__ import annotations
 
 import unittest
 
-from qleric import grounding, query
-from qleric.documents import Document, Page
-from qleric.packs import CONTRACT_FIELDS, RESUME_FIELDS
+from qleric import grounding
+from qleric.documents import Page
 
 
 class TestHostileGrounding(unittest.TestCase):
@@ -46,18 +45,6 @@ class TestHostileGrounding(unittest.TestCase):
         hit = grounding.locate("Delaware", pages, context=operative_clause)
         self.assertIsNotNone(hit)
         self.assertEqual(hit["page_number"], 12)
-
-        # Also verify end-to-end query disambiguation when a short line matches Page 1.
-        short_decoy = Page(
-            number=1,
-            text="14. Governing Law\nDelaware summary notice only.",
-        )
-        doc = Document(format="TXT", pages=[short_decoy, *filler, operative_page])
-        gov_field = next(f for f in CONTRACT_FIELDS if f["name"] == "governing_law")
-        res = query(doc, [gov_field], None, deep=False)["fields"]["governing_law"]
-        self.assertTrue(res["grounded"])
-        self.assertEqual(res["value"], "Delaware")
-        self.assertEqual(res["page_number"], 12)
 
     def test_mutated_digit_and_currency_rejected(self):
         page_50m = "In no event shall aggregate liability exceed $50,000,000 under this agreement."
@@ -102,13 +89,6 @@ class TestHostileGrounding(unittest.TestCase):
         normed = grounding.normalize_text_for_matching(raw)
         self.assertNotIn("--qualifications", normed)
         self.assertIn("qualifications", normed)
-
-        doc = Document(format="TXT", pages=[Page(number=1, text=raw)])
-        edu = next(f for f in RESUME_FIELDS if f["name"] == "education")
-        res = query(doc, [edu], None, deep=False)["fields"]["education"]
-        self.assertTrue(res["grounded"])
-        self.assertEqual(res["page_number"], 1)
-        self.assertIn("bsc computer science, mit 2019", res["value"])
 
     def test_positive_controls_hyphenation_ligature_and_ocr(self):
         self.assertTrue(grounding.fuzzy_text_exists(
