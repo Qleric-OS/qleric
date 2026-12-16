@@ -1,2 +1,0 @@
-Amendment 1 to Acme API Specification.
-The rate limit is increased to 3,000 requests per hour.

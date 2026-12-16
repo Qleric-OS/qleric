@@ -1,4 +1,0 @@
-Acme API Specification, version 1.0.
-Rate limit: 1,000 requests per hour.
-Burst allowance: 50 requests.
-All clients must authenticate with an API key.

@@ -1,4 +1,0 @@
-Acme API Specification, version 1.0.
-Rate limit: 500 requests per day.
-Burst allowance: 50 requests.
-All clients must authenticate with an API key.

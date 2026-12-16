@@ -1,3 +1,0 @@
-Exhibit C: historical load test (informational only).
-During the 2023 soak test the harness sustained 99,000 requests per minute.
-This exhibit states no operative limit.

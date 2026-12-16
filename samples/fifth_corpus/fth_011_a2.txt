@@ -1,4 +1,0 @@
-Amendment 2 to Acme API Specification.
-Dated March 4, 2025.
-The rate limit is increased to 12,000 requests per minute.
-All other terms remain unchanged.

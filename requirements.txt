@@ -1,5 +1,5 @@
 # Core: the only two mandatory packages (see v1.0 closing §13.3).
-# Optional extras live in pyproject.toml: [ocr], [dense], [api], [cli], [all].
+# Optional extras live in pyproject.toml: [cli], [all].
 # Pinned: table API (find_tables/cells) and fuzzy scoring break across minors.
 pymupdf==1.27.2.2
 rapidfuzz==3.14.6

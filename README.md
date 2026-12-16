@@ -1,94 +1,131 @@
 # qleric
 
-**Neuro-symbolic financial & legal document analysis: Parse → Reconcile → Synthesize → Solve → Discover.**
+**Turn dense SEC filings and credit agreements into a local, queryable financial model — compiled once, queried in milliseconds for `$0`.**
 
-qleric reads filings, credit agreements, and other dense documents the deterministic way first: structured code extracts tables, values, and dates with exact verbatim grounding; a compiler then turns operative prose into executable rule programs; a solver answers counterfactuals (tipping points, capacity, temporal cliffs, sweeps) at $0. A small model is used only where compilation needs it, fails closed without credentials, and every number it touches is re-grounded against the raw document. A zero-query discovery layer scans whole filing bundles for silent numeric drift, formula/definition changes, internal table↔prose breaks, and covenant-capacity shifts — no question required.
+Most AI document tools re-read raw PDFs and HTML filings on every turn. That works for simple lookups, but breaks down across multi-turn credit and financial work: numbers drift between tables, nested sublimits get double-counted, amendments get misread, and re-sending filings every turn burns time and tokens.
+
+`qleric` separates reading from calculating:
+
+- **Compile once, ask infinitely:** Parse 10-Ks, 10-Qs, 10-K/As, and 150-page credit agreements once into a compact, SHA-256-pinned local state file (`IssuerState`). Every follow-up runs locally with zero re-parsing and zero LLM calls.
+- **Exact math where raw models slip:** Nested sublimits, coupled pro-forma leverage ratios, multi-step entity transfers, waiver expiration cliffs, LTM roll-ups, and ambiguous clause ranges are solved deterministically in code (~6 ms, `$0`).
+- **Plug into any AI assistant:** Runs as a CLI, Python library, or MCP server (`qleric mcp`) — giving any general-purpose model the precision, state tracking, and speed of a dedicated vertical finance platform without locking into one.
+
+---
+
+## Measured Results
+
+Every number below is reproducible offline or via `--live` against SHA-256-pinned SEC EDGAR filings. Zero LLM-as-judge grading; every failure on both arms is published verbatim.
+
+### 1. Multi-Turn Analyst Benchmark (`gpt-6.2-sol`, 20 SEC Companies × 5 Turns)
+
+Five-turn sessions over 20 distinct public companies (baseline compliance → new 10-Q/8-K event propagation → breach tipping point → optimal structuring path → post-waiver cliff + ambiguous clause spread). Full breakdown and every verbatim failure: [`artifacts/agent_arena/ARENA_REPORT.md`](artifacts/agent_arena/ARENA_REPORT.md) | [`REPLAY.md`](artifacts/agent_arena/REPLAY.md).
+
+| Metric | Raw `gpt-6.2-sol` | `gpt-6.2-sol` + `qleric mcp` | Difference |
+|---|---:|---:|---:|
+| **Accuracy (100 graded turns)** | 83.0% (83/100) | **100.0%** (100/100) | **+17.0 pp** |
+| **Hard turns (Turns 3–5)** | 91.7% (55/60) | **100.0%** (60/60) | **+8.3 pp** |
+| **Total API cost (20 five-turn sessions)** | `$1.3246` | **`$0.0743`** | **17.8× cheaper** |
+| **Local calculation time (Turns 2–5)** | — | **`6.2 ms` median** | `$0` per query |
+| **Ungrounded fabrications** | — | **`0`** | — |
+
+### 2. Cold-Start 150-Page Credit Agreements (6 Real SEC Exhibit 10.1 Filings)
+
+Compiling full 112–177 page credit agreements (`SAIA`, `KR`, `NI`, `LYB`, `J.Jill`, `Vertiv`) from raw HTML into verified covenant models (`python3 evals/eval_coldstart.py --live`):
+
+- **Agreements compiled:** **6 / 6** (`19 / 21` covenant articles converged in `<= 3` repair rounds)
+- **Sublimit double-counts / fabrications:** **`0`** / **`0`**
+- **Cost:** **`$0.0052` median per agreement** (`$0.0295` total across all 6 agreements)
+
+---
 
 ## Install
 
 ```bash
-pip install -e .          # core: pymupdf + rapidfuzz (PDF/DOCX/HTML, tables, keyless $0 lanes)
-pip install -e ".[cli]"   # + python-dotenv for .env credential loading
-pip install -e ".[ocr]"   # + rapidocr/onnxruntime for scanned pages
-pip install -e ".[all]"   # everything
-python3 -m qleric --smoke # import spine + one parse/IR pass; exit 0/1
+pip install -e .          # core: PDF/DOCX/HTML parsing, tables, keyless $0 engine
+pip install -e ".[cli]"   # + python-dotenv for .env API key loading
+python3 -m qleric --smoke # quick sanity check (exit 0/1)
 ```
 
-Requires Python ≥ 3.10. No API key is needed for parse, tables, reconcile, discover, program-mode synth, or any solve operation.
+Requires Python ≥ 3.10. No API key is needed for `--no-llm` compilation, table/amendment diffing, live event propagation, or any local solver call.
 
-## CLI
+---
+
+## Quickstart
+
+### CLI & MCP (`compile` → `diff` → `stress`)
+
+The CLI and `qleric mcp` call the exact same core and return identical JSON:
 
 ```bash
-qleric ir filing.htm [--markdown] [-o ir.json]        # DocumentIR JSON or grounded Markdown ([p.N @ bbox] citations)
-qleric tables filing.htm [-o tables.json]              # stitched hierarchical tables with footnotes + bboxes
-qleric reconcile 10k.htm 10ka.htm                      # restated-table reconciliation across ordered filings ($0)
-qleric discover 10k.htm 10ka.htm [--top-k 25]          # zero-query discovery over a same-issuer bundle ($0)
-qleric synth agreement.pdf amendment.pdf --query "..." # compile a rule program (--dossier-only = $0; --program FILE compiles raw JSON at $0; otherwise proposer loop, spend-capped, fails closed without credentials)
-qleric solve program.json --op tipping --target leverage_ratio   # simulate|tipping|capacity|cliffs|sweep at $0
-qleric mcp                                             # MCP stdio server (same shared core as the CLI)
+# 1. Compile filings once into a local state file
+qleric compile 10k.htm credit_agreement.htm [-o state.json]
+
+# 2. Diff & propagate a new filing (10-Q, 10-K/A, or 8-K amendment)
+qleric diff state.json q1_10q.htm [-o next_state.json]
+
+# 3. Run counterfactuals locally at $0 in milliseconds
+qleric stress state.json --op simulate
+qleric stress state.json --op tipping --target ebitda
+qleric stress state.json --op path        # max legal capacity + verified step sequence
+qleric stress state.json --op spread      # dollar range across ambiguous clauses
+qleric stress state.json --op cliffs      # waiver expiration snap-backs
+
+# Run as an MCP server for Claude / Cursor / Codex / custom agents
+qleric mcp
 ```
 
-## Python
+### Python
 
 ```python
 import qleric
 
-data = open("filing.htm", "rb").read()
-doc = qleric.parse(data, "html")            # PDF/DOCX/HTML/TXT/image
-tables = qleric.tables_to_json(doc)         # stitched tables, printed-precision intervals, bboxes
+# 1. Compile initial filing + covenant rules once ($0 keyless)
+d0 = qleric.parse(open("fy24_10k.htm", "rb").read(), "html")
+state = qleric.compile_docs({"fy24": d0}, issuer_id="ADBE", program=rules, no_llm=True)["state"]
 
-report = qleric.discover_docs([doc])        # zero-query ranked findings at $0 (drift + formulas + internal breaks)
-for f in report["findings"][:10]:
-    print(f["kind"], f["title"], f["impact_usd"], f["score"])
+# 2. Propagate a new 10-Q or 8-K amendment -> compliance flip + exact headroom shift
+d1 = qleric.parse(open("q1_10q.htm", "rb").read(), "html")
+card = qleric.propagate_filing(state, {"q1": d1}, target_field="cash_and_cash_equivalents", no_llm=True)
+print(card["any_breach_flip"], card["program_transitions"][0]["headroom_delta"])
 
-# Multi-filing: covenant capacity delta across amendments (deterministic, $0)
-diff = qleric.diff_covenant_capacity(doc_a, doc_b)
-print(diff["direction"], diff["delta_usd"])  # e.g. LOOSENED +125,000,000.0
+# 3. Ask follow-up structuring & sensitivity questions locally at $0
+path = qleric.stress_state(card["state"], op="path")
+spread = qleric.stress_state(card["state"], op="spread")
 ```
 
-Public API is lazy-loaded from `qleric/__init__.py`: Parse (`parse`, `to_ir`, `tables_to_json`), Reconcile (`reconcile_tables`, `scan_comparative_drift`, `diff_reconciliation_formulas`, `diff_defined_terms`, `locate_covenant_deltas`, `diff_covenant_capacity`), Synthesize (`compile_from_docs`, `compile_rule_program`, `evaluate_program`), Solve (`simulate_program`, `solve_tipping_point`, `solve_max_capacity`, `find_temporal_cliffs`, `sensitivity_sweep`), Discover (`rank_findings`, `discover_internal_breaks`, `confirm_ambiguous_findings`), plus the shared CLI/MCP core (`discover_docs`, `synth_docs`, `solve_program`).
+---
 
-## MCP tools
+## Verification
 
-`qleric mcp` serves: `read_pages`, `find_quote`, `parse_ir`, `extract_tables`, `build_dependency_graph`, `reconcile_corpus_tables`, `discover`, `synth`, `solve` — designed to be driven by external agents over stdio JSON-RPC. CLI and MCP parity is covered in `tests/test_leg47_surface.py`.
+```bash
+python3 -m pytest -q                              # 700+ unit tests + structural locks
+python3 evals/fetch_edgar_corpus.py --verify-only # verify SHA-256 pins on cached SEC filings
+python3 evals/run_battery.py                      # 12 deterministic $0 evaluation suites
+```
 
-## How it works
+See [`evals/README.md`](evals/README.md) for the full suite index.
 
-1. **Parse** — documents become a typed IR; tables are stitched across pages with hierarchical headers, footnote identity, printed-precision (half-ULP) intervals, and bboxes.
-2. **Reconcile** — claims are aligned across filings (restatements, amendments, renamed rows, segment scopes); comparisons fire only when printed-precision intervals are disjoint, so rounding re-presentations (`$412.8M` vs `412,847` thousands) never read as contradictions.
-3. **Synthesize** — operative clauses compile into verified rule programs (`program.py`); unchanged clauses share one compiled AST across amendments so diffs stay symmetric.
-4. **Solve** — exact counterfactuals on compiled state at $0: breach tipping points, stackable capacity, waiver snap-back cliffs, scenario sweeps.
-5. **Discover** — with no query at all, bundles are scanned for silent drift, Non-GAAP formula/definition shifts, internal breaks, and covenant-capacity deltas, then precision-ranked with suppression of cosmetic/rounding noise.
-
-Every numeric claim carries its verbatim span, page, and position; unverifiable claims fail closed (`UNVERIFIABLE` / suppressed) rather than being guessed. Costs are reported per call; the deterministic lanes cost $0.
-
-## Evidence
-
-- Capability ladder (non-gated thermometer, L0–L5): `.agents/task-rubric.md`
-- Leg-47 public discovery audit (36 issuers / 115 SEC filings): `artifacts/v6_edgar_discoveries/DISCOVERY_REPORT.md` — on the definitive post-guards scan (prose lane excluded from ranking) mechanical precision 0.96 (24/25), **agent-analyst precision 0.16** (4/25 verified: ADBE FY2023/FY2024 other-non-cash comparative revisions + EQT/TALO covenant-capacity amendments with deduped basket derivations): the residual gap is pairing identity (cross-table row collisions, incomplete child blocks), published verbatim with zero cherry-picking. The analyst layer is agent adjudication encoded in `evals/eval_v6_discovery.py`, not independent human annotation.
-- Standing suites: `evals/run_battery.py`, `evals/eval_leg44.py` (silent-drift discovery), `evals/eval_leg45.py`, `evals/eval_leg46.py`, `evals/eval_v6_discovery.py` (this audit, replayable via `--write-report`).
-- EDGAR corpus is SHA-256-pinned and reproducible offline: `python3 evals/fetch_edgar_corpus.py --verify-only`
-
-## Repository layout
+## Layout
 
 ```
 qleric/
-  ingest/         parse: PDF/DOCX/HTML/image -> Document
-  ir.py           DocumentIR + grounded Markdown renderers
-  tables/         stitch, hierarchy, claims, reconcile/drift, breaks, formulas
-  corpus/         dependency graph, closure, operative resolution
-  temporal/       validity, defined-term diffs, covenant locator + capacity diff
-  synth/          dossier building for compilation
-  program.py      rule-program compiler + evaluator
-  solve/          simulate, tipping points, capacity, cliffs, sweeps, stacking
-  discover.py     zero-query ranking: suppression + materiality + dedupe
-  surface.py      shared CLI/MCP core (discover_docs / synth_docs / solve_program)
-  cli.py, mcp.py  qleric command + MCP stdio server
-evals/            leg suites + EDGAR fetch/verify + scan runner
-tests/            pytest suites incl. structural ceilings (test_resolve_lock.py)
-artifacts/        published reports (v6 discovery audit, arena results)
+  ingest/         PDF, DOCX, HTML (incl. iXBRL scale metadata), TXT parsing
+  tables/         cross-page table stitching, hierarchy, claim extraction, reconciliation
+  identity.py     statement-type classification & canonical financial metrics
+  corpus/         cross-reference graph & operative section resolution
+  diff/           defined-term diffs, redlines, patch amendments, live event propagation
+  synth/          dossier building, section-sharded compiler, solver-in-the-loop verification
+  program.py      covenant rule compiler, evaluator & trace validator
+  program_ir.py   growers, nested sublimits, pro-forma ratios, entity scopes, LTM binding
+  solve/          simulation, tipping points, stacking, optimal paths, clause-spread solver
+  state.py        persistent SHA-256-pinned IssuerState
+  surface.py      shared CLI / MCP execution layer
+  cli.py, mcp.py  CLI entrypoint & stdio JSON-RPC MCP server
+evals/            12 standing $0 regression suites + live benchmarks + EDGAR manifest
+tests/            unit tests organized by subsystem
+artifacts/        published benchmark report & replay instructions
 ```
 
 ## License
 
-MIT — see `LICENSE`.
+MIT — see [`LICENSE`](LICENSE).
