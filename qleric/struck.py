@@ -1,6 +1,6 @@
 """Page-scoped strikethrough redline index and spatial exclusion helpers.
 
-Pure mechanism: stdlib plus internal grounding/layout/span modules only.
+Pure mechanism: stdlib only.
 Zero fitz import (vector I/O stays quarantined in qleric/ingest/vectors.py),
 zero mandatory ML deps, zero domain vocabulary.
 """
@@ -8,25 +8,20 @@ from __future__ import annotations
 
 import re as _re
 
-from . import grounding
-from .layout.kv import find_kv
-
 __all__ = [
     "_clean_pages_for_span",
     "_ensure_struck_spans",
     "_entry_in_span",
     "_field_allows_struck",
-    "_find_kv_clean",
-    "_find_span_skip_struck",
     "_get_struck_index",
     "_get_text_index",
-    "_kv_result_struck",
     "_norm_ws_lower",
     "_occurrence_struck",
     "_overlap_ratio",
     "_span_hits_struck",
     "_span_is_struck",
     "_span_occurrences",
+    "_struck_span_substantive",
     "_struck_text_set",
     "_table_item_struck",
     "_tok_set",
@@ -74,6 +69,20 @@ _STRUCK_OVERLAP = 0.25
 
 def _norm_ws_lower(s: object) -> str:
     return " ".join(str(s or "").split()).lower()
+
+
+def _struck_span_substantive(text: str) -> bool:
+    """True when a struck span carries operative substance.
+
+    Digit-bearing (amounts, dates) or at least 4 alphanumeric chars.
+    Punctuation-only / very short spans (pkg02 meta fragments "," and
+    "or") carry no operative text: with ``bbox=None`` they match every
+    same-page sentence holding that token/substring via the page-text
+    fallback in :func:`_occurrence_struck`, poisoning struck-verbatim
+    checks in synth dossier filtering and the solve guard.
+    """
+    s = text or ""
+    return any(ch.isdigit() for ch in s) or sum(ch.isalnum() for ch in s) >= 4
 
 
 def _tok_set(s_low: str) -> set[str]:
@@ -127,6 +136,14 @@ def _get_struck_index(doc) -> dict[int, list[dict]]:
                     bbox = (x0, y0, x1, y1)
         except Exception:
             bbox = None
+        if not any(ch.isalnum() for ch in norm):
+            continue  # punctuation-only ink never excludes operative text
+        if bbox is None and not _struck_span_substantive(norm):
+            # No spatial provenance + no substance (","/"or" fragments,
+            # incl. synthetic mini-doc copies): page-text fallback would
+            # strike every sentence containing the token. Short spans
+            # with a real bbox (e.g. PDF "not") are unaffected.
+            continue
         is_phrase = " " in norm.strip()
         toks = _tok_set(norm) if not is_phrase else set()
         out.setdefault(pno, []).append({"bbox": bbox, "norm": norm,
@@ -368,127 +385,3 @@ def _table_item_struck(item: dict, sidx: dict[int, list[dict]]) -> bool:
     return False
 
 
-def _kv_result_struck(res: dict, sidx: dict[int, list[dict]]) -> bool:
-    if not sidx or not isinstance(res, dict):
-        return False
-    try:
-        pno = int(res.get("page_number") or 0)
-    except Exception:
-        return False
-    entries = sidx.get(pno) or []
-    if not entries:
-        return False
-    verb = _norm_ws_lower(res.get("verbatim") or "")
-    toks = _tok_set(verb)
-    raw_bb = res.get("bbox")
-    boxes: list = []
-    if isinstance(raw_bb, (list, tuple)) and raw_bb and isinstance(raw_bb[0], (list, tuple)):
-        boxes = list(raw_bb)
-    elif isinstance(raw_bb, (list, tuple)) and len(raw_bb) == 4:
-        boxes = [raw_bb]
-    for e in entries:
-        if verb and not _entry_in_span(verb, toks, e):
-            continue
-        ebb = e.get("bbox")
-        if ebb is None or not boxes:
-            if verb:
-                return True
-            continue
-        for b in boxes:
-            if _overlap_ratio(ebb, tuple(float(v) for v in b) if len(b) == 4 else None) >= _STRUCK_OVERLAP:
-                return True
-    return False
-
-
-def _find_kv_clean(doc, field: dict, sidx: dict[int, list[dict]], skip_page=None):
-    try:
-        pages = [p.number for p in (getattr(doc, "pages", None) or ())]
-    except Exception:
-        return None
-    for pno in pages:
-        if skip_page is not None:
-            try:
-                if int(pno) == int(skip_page):
-                    continue
-            except Exception:
-                pass
-        try:
-            f2 = dict(field)
-            f2["pages"] = [int(pno)]
-            kv = find_kv(doc, f2)
-        except Exception:
-            continue
-        if not kv:
-            continue
-        cand = {"value": kv.get("value"), "verbatim": kv.get("verbatim"),
-                "page_number": kv.get("page_number"), "bbox": kv.get("bbox")}
-        if _kv_result_struck(cand, sidx):
-            continue
-        try:
-            tpage = [doc.pages[kv["page_number"] - 1]] if 1 <= kv["page_number"] <= len(doc.pages) else doc.pages
-        except Exception:
-            tpage = doc.pages
-        lines = kv.get("lines") or []
-        multi = [grounding.locate(ln, tpage) for ln in lines] if len(lines) > 1 else []
-        hit = None if (multi and all(multi)) else grounding.locate(kv["verbatim"], tpage)
-        if multi and all(multi):
-            out_pno, snip, spans = kv["page_number"], multi[0].get("snippet", lines[0]), lines
-        elif hit:
-            out_pno, snip, spans = hit["page_number"], hit.get("snippet", kv["verbatim"]), None
-        else:
-            continue
-        out = {"value": kv["value"], "verbatim": kv["verbatim"], "page_number": out_pno,
-               "snippet": snip, "bbox": kv["bbox"], "grounded": True,
-               "source": "kv", "confidence": kv.get("confidence", "high")}
-        if spans:
-            out["_spans"] = spans
-        return out
-    return None
-
-def _find_span_skip_struck(doc, body: str, f: dict, sidx: dict, tidx: tuple) -> str | None:
-    from qleric.layout.windows import candidates as _cands
-    from qleric.span.scoring import score_lowered as _sc_low
-    from qleric.span.types import SPAN_DEFAULTS as _defs
-    try:
-        pat = _re.compile(f.get("normalize"), _re.IGNORECASE)
-    except Exception:
-        return None
-    rej = f.get("reject")
-    try:
-        rej_re = _re.compile(rej, _re.IGNORECASE) if rej else None
-    except Exception:
-        rej_re = None
-    anchors_low = [(a or "").lower() for a in (f.get("anchors") or [])]
-    try:
-        thresh = float(_defs.get("anchor_similarity", 30.0))
-    except Exception:
-        thresh = 30.0
-    anchored: list[tuple[float, str]] = []
-    bare: str | None = None
-    allows = _field_allows_struck(f)
-    for s in _cands(body):
-        if not allows and _span_is_struck(doc, s, struck_index=sidx, text_index=tidx):
-            continue
-        try:
-            hit_pat = bool(pat.search(s))
-        except Exception:
-            hit_pat = False
-        if not hit_pat:
-            continue
-        if rej_re is not None:
-            try:
-                if rej_re.search(s):
-                    continue
-            except Exception:
-                pass
-        if bare is None:
-            bare = s
-        try:
-            sc = _sc_low(s, anchors_low)
-        except Exception:
-            sc = 0.0
-        if sc > thresh:
-            anchored.append((sc, s))
-    if anchored:
-        return max(anchored, key=lambda p: p[0])[1]
-    return bare

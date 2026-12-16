@@ -11,13 +11,14 @@ from dataclasses import dataclass
 import functools
 import re
 from statistics import median
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from ..ingest.types import Document, Page, Table, TextBlock
 from .stitch import (
     StitchedTable,
     _cell_rect_bbox,
     _flatten_header_cols,
+    _full_cell_meta,
     _merge_label_wrap,
     _page_height,
     _split_header_and_body,
@@ -160,6 +161,25 @@ def _except_scope(text: str) -> str:
         return "mixed"
     return kinds[0] if len(kinds) == 1 else "mixed"
 
+def _unit_dict_from_match(s: str, m: re.Match[str]) -> dict[str, Any] | None:
+    raw = m.group(0).strip()
+    groups = m.groups()
+    cur_raw = ""
+    unit_raw = ""
+    if len(groups) == 2:
+        cur_raw = (groups[0] or "").strip().lower()
+        unit_raw = (groups[1] or "").strip().lower()
+    elif len(groups) == 1:
+        unit_raw = _WS_COLLAPSE_RE.sub(" ", (groups[0] or "").strip().lower())
+    mult = _UNIT_MULT.get(unit_raw)
+    if mult is None: return None
+    currency = _CURRENCY_MAP.get(cur_raw) if cur_raw else None
+    if currency is None and "%" in unit_raw:
+        currency = "%"
+    return {"raw": raw, "currency": currency, "unit": unit_raw,
+            "multiplier": mult, "except_scope": _except_scope(s)}
+
+
 @functools.lru_cache(maxsize=2048)
 def _parse_unit_match(text: str) -> dict[str, Any] | None:
     # Pure text->dict memo (callers read-only / spread-copy, never mutate).
@@ -169,27 +189,23 @@ def _parse_unit_match(text: str) -> dict[str, Any] | None:
     for pat in _UNIT_PATTERNS:
         m = pat.search(s)
         if not m: continue
-        raw = m.group(0).strip()
-        groups = m.groups()
-        cur_raw = ""
-        unit_raw = ""
-        if len(groups) == 2:
-            cur_raw = (groups[0] or "").strip().lower()
-            unit_raw = (groups[1] or "").strip().lower()
-        elif len(groups) == 1:
-            unit_raw = _WS_COLLAPSE_RE.sub(" ", (groups[0] or "").strip().lower())
-        mult = _UNIT_MULT.get(unit_raw)
-        if mult is None: continue
-        currency = _CURRENCY_MAP.get(cur_raw) if cur_raw else None
-        if currency is None and "%" in unit_raw:
-            currency = "%"
-        return {
-            "raw": raw,
-            "currency": currency,
-            "unit": unit_raw,
-            "multiplier": mult,
-            "except_scope": _except_scope(s),
-        }
+        _d = _unit_dict_from_match(s, m)
+        if _d is not None: return _d
+    return None
+
+
+def _search_unit_text(text: str) -> dict[str, Any] | None:
+    """Banner search inside long prose blocks (no 120-char cap): first unit
+    pattern match whose vicinity is not a $-amount phrase (H1.1 MD&A)."""
+    s = " ".join((text or "").split())
+    if not s: return None
+    for pat in _UNIT_PATTERNS:
+        m = pat.search(s)
+        if not m: continue
+        if _DOLLAR_NUM_UNIT_RE.search(s[max(0, m.start() - 40):m.end()]):
+            continue
+        _d = _unit_dict_from_match(s, m)
+        if _d is not None: return _d
     return None
 
 def _all_table_boxes_by_page(doc: Document | None) -> dict[int, list[tuple[float, float, float, float]]]:
@@ -207,6 +223,7 @@ def _extract_scale_unit(
     page_start: int,
     bboxes_by_page: dict[int, tuple[float, float, float, float]],
     all_tboxes: dict[int, list[tuple[float, float, float, float]]],
+    preceding_context: str = "",
 ) -> tuple[dict[str, Any] | None, list[list[str]]]:
     """Detect currency/scale caption in page blocks above table or inside header rows."""
     cleaned_headers = [list(r) for r in header_rows]
@@ -237,6 +254,19 @@ def _extract_scale_unit(
     if drop_rows:
         cleaned_headers = [r for i, r in enumerate(cleaned_headers) if i not in drop_rows]
 
+    # 1b. Heading-reset preceding-block context (H1.1): sequential sibling
+    # blocks attached at ingest beat geometry (single-page HTML y is synthetic
+    # and banners often sit >110pt above the table top).
+    if found is None and preceding_context:
+        for _blk in reversed(preceding_context.split("\n")):
+            _txt = " ".join(_blk.split()).strip()
+            if not _txt:
+                continue
+            parsed = _parse_unit_match(_txt) or _parse_unit_match(_txt[-120:]) or _search_unit_text(_txt)
+            if parsed is not None:
+                found = {**parsed, "page_number": page_start, "bbox": list(bboxes_by_page[page_start]) if page_start in bboxes_by_page else [], "source": "preceding_context"}
+                break
+
     # 2. Inspect TextBlocks directly above table on page_start
     page = pages_by_num.get(page_start)
     tbox = bboxes_by_page.get(page_start)
@@ -255,15 +285,200 @@ def _extract_scale_unit(
             and b.bbox[2] >= tx0 - 25.0
             and b.bbox[0] <= tx1 + 25.0
         ]
+        # Heading reset (H1.1): blocks before the last heading-like block
+        # (font >=12pt) belong to the previous section and never bleed in.
+        cands.sort(key=lambda b: (b.bbox[1], b.bbox[0]))
+        _last_hdr = -1
+        for _hi, _hb in enumerate(cands):
+            if _hb.font_size >= 12.0:
+                _last_hdr = _hi
+        if _last_hdr > 0:
+            cands = cands[_last_hdr:]
         # Prefer nearest block strictly above table top
         cands.sort(key=lambda b: abs(ty0 - b.bbox[3]))
         for b in cands:
-            parsed = _parse_unit_match(b.text)
+            parsed = _parse_unit_match(b.text) or _search_unit_text(b.text)
             if parsed is not None:
                 found = {**parsed, "page_number": page_start, "bbox": list(b.bbox)}
                 break
 
     return found, cleaned_headers
+
+_IX_SCALE_WORDS = {2: "hundreds", 3: "thousands", 6: "millions", 9: "billions", 12: "trillions"}
+_IX_UNIT_CURRENCY = (("usd", "USD"), ("eur", "EUR"), ("gbp", "GBP"), ("cad", "CAD"), ("jpy", "JPY"))
+
+def _ix_dominant_scale_unit(body_meta: Sequence[Sequence[tuple[int | None, str, str, str]]],
+                            body_rows: Sequence[Sequence[str]],
+                            banner: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Table-level scale from iXBRL ground truth (H1.1): plurality scale over
+    tagged numeric cells (>=2 cells). Per-cell meta still overrides in claims;
+    this covers untagged remainder cells and banner-missed tables."""
+    counts: dict[int, int] = {}
+    units_by_scale: dict[int, list[str]] = {}
+    for ri, mrow in enumerate(body_meta or ()):
+        row = body_rows[ri] if ri < len(body_rows) else ()
+        for cj, meta in enumerate(mrow or ()):
+            if not meta or meta[0] is None or cj == 0:
+                continue
+            _txt = str(row[cj] if cj < len(row) else "")
+            if not any(ch.isdigit() for ch in _txt):
+                continue
+            counts[meta[0]] = counts.get(meta[0], 0) + 1
+            if meta[1]:
+                units_by_scale.setdefault(meta[0], []).append(str(meta[1]).lower())
+    if not counts:
+        return None
+    mode_scale, mode_n = max(counts.items(), key=lambda kv: kv[1])
+    if mode_n < 2 or not (-9 <= mode_scale <= 15):
+        return None
+    currency = None
+    _units = units_by_scale.get(mode_scale) or []
+    for _tok, _cur in _IX_UNIT_CURRENCY:
+        if any(_tok in u for u in _units):
+            currency = _cur
+            break
+    return {
+        "raw": f"ixbrl scale={mode_scale}",
+        "currency": currency,
+        "unit": _IX_SCALE_WORDS.get(mode_scale, "scale"),
+        "multiplier": float(10 ** mode_scale),
+        "except_scope": str((banner or {}).get("except_scope") or ""),
+        "source": "ixbrl",
+    }
+
+# --- Structural non-financial table gate (H1.2) ---
+_GATE_PAGE_COL_RE = re.compile(r"(?i)^\s*(?:page|page\s*no\.?|page\s*number|pg\.?)\s*(?:\(\d+\))?\s*$")
+_GATE_FISCAL_RE = re.compile(r"\b(?:19|20)\d{2}\b|\bq[1-4]\s*(?:19|20)\d{2}\b", re.I)
+_GATE_SMALL_INT_RE = re.compile(r"^\(?\d{1,3}\)?$")
+_GATE_ITEM_RE = re.compile(r"(?i)^\s*(?:part|item)\s+(?:\d+|[ivx]+)\b")
+_GATE_EIN_RE = re.compile(r"\b\d{2}-\d{7}\b")
+_GATE_ZIP_RE = re.compile(r"\b\d{5}(?:-\d{4})?\b")
+_GATE_PHONE_RE = re.compile(r"\b\d{3}[-.]\d{3}[-.]\d{4}\b")
+_GATE_MONEY_RE = re.compile(r"[$€£¥]\s*\(?\d|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\(\s*[$€£¥]?\d[\d,]*\s*\)")
+_GATE_ADDR_CUE_RE = re.compile(r"(?i)\b(?:address|street|avenue|road|boulevard|drive|suite|zip|postal|jurisdiction|incorporat|employer identification)\b")
+_GATE_DUP_SUFFIX_RE = re.compile(r"\s*\(\d+\)\s*$")
+
+def nonfinancial_gate(tbl: Mapping[str, Any]) -> str | None:
+    """Structural pre-claim gate (H1.2): pure TOC / cover-address / signature
+    tables -> reason, else None. Zero domain vocabulary beyond the printed
+    artifacts themselves; any fiscal-period column keeps the table (compact
+    debt-maturity and covenant schedules are never gated)."""
+    cols = [str(c or "") for c in (tbl.get("columns") or [])]
+    rows = list(tbl.get("rows") or [])
+    if not rows or len(cols) < 1:
+        return None
+    if any(_GATE_FISCAL_RE.search(c) for c in cols[1:]):
+        return None
+    data_keys = cols[1:]
+    density = 0
+    text_parts: list[str] = list(cols)
+    for r in rows[:40]:
+        if not isinstance(r, Mapping):
+            continue
+        text_parts.append(str(r.get("label") or ""))
+        vals = r.get("values") or {}
+        for k in data_keys:
+            v = str(vals.get(k) or "")
+            text_parts.append(v)
+            if v and _GATE_MONEY_RE.search(v):
+                density += 1
+    if density >= 3:
+        return None
+    text = " ".join(text_parts)[:20000]
+    low = text.lower()
+    n = len(rows)
+    # TOC: page-number column (header is "Page"/pg or a bare small-int page
+    # number from a first-row-as-header fragment) with page-int values.
+    _last_frac_cache: list[float] = []
+
+    def _last_page_frac() -> float:
+        if _last_frac_cache:
+            return _last_frac_cache[0]
+        hits = tot = 0
+        for r in rows:
+            if not isinstance(r, Mapping):
+                continue
+            vals = r.get("values") or {}
+            last = ""
+            for k in reversed(data_keys):
+                v = str(vals.get(k) or "").strip()
+                if v:
+                    last = v
+                    break
+            if last:
+                tot += 1
+                if _GATE_SMALL_INT_RE.match(last):
+                    hits += 1
+        _last_frac_cache.append(hits / tot if tot else 0.0)
+        return _last_frac_cache[0]
+    smallint_col = False
+    for k in data_keys:
+        hdr = _GATE_DUP_SUFFIX_RE.sub("", k).strip()
+        if _GATE_PAGE_COL_RE.match(hdr) or _GATE_SMALL_INT_RE.match(hdr):
+            hits = tot = 0
+            for r in rows:
+                if not isinstance(r, Mapping):
+                    continue
+                v = str((r.get("values") or {}).get(k) or "").strip()
+                if v:
+                    tot += 1
+                    if _GATE_SMALL_INT_RE.match(v):
+                        hits += 1
+            if tot >= 2 and hits / tot >= 0.8:
+                smallint_col = True
+                break
+    item_frac = 0.0
+    if n:
+        item_frac = sum(
+            1 for r in rows
+            if isinstance(r, Mapping) and _GATE_ITEM_RE.match(str(r.get("label") or ""))
+        ) / n
+    heading_toc = "table of contents" in str(tbl.get("preceding_context") or "").lower()
+    # TOC vetoes: a repeated stub is a projected row header (scientific
+    # rating tables), and real page numbers ascend down the rows.
+    _stubs = [str(r.get("label") or "").strip() for r in rows if isinstance(r, Mapping)]
+    _top_stub_frac = 0.0
+    if _stubs:
+        _counts: dict[str, int] = {}
+        for _s in _stubs:
+            _counts[_s] = _counts.get(_s, 0) + 1
+        _top_stub_frac = max(_counts.values()) / len(_stubs)
+    def _page_col_ordered() -> bool:
+        vals: list[int] = []
+        for r in rows:
+            if not isinstance(r, Mapping):
+                continue
+            _v = ((r.get("values") or {}).get(data_keys[-1]) if data_keys else "")
+            _v = str(_v or "").strip()
+            if _GATE_SMALL_INT_RE.match(_v):
+                try:
+                    vals.append(int(_v.strip("()")))
+                except ValueError:
+                    pass
+        if len(vals) < 2:
+            return False
+        _asc = sum(1 for a, b in zip(vals, vals[1:]) if a <= b) / (len(vals) - 1)
+        return _asc >= 0.8 and len(set(vals)) / len(vals) >= 0.5
+    if n >= 2 and smallint_col and _top_stub_frac < 0.5 and _page_col_ordered() and _last_page_frac() >= 0.5:
+        return "toc"
+    if n >= 3 and density == 0 and _top_stub_frac < 0.5 and _page_col_ordered() and _last_page_frac() >= 0.8 and (heading_toc or item_frac >= 0.4):
+        return "toc"
+    # Cover/address box: EIN, or ZIP/phone with printed address cues, small.
+    if n <= 6:
+        if _GATE_EIN_RE.search(text):
+            return "cover_address"
+        if _GATE_ADDR_CUE_RE.search(text) and (
+            _GATE_ZIP_RE.search(text) or _GATE_PHONE_RE.search(text)
+        ):
+            return "cover_address"
+    # Signature block: /s/ runs or >=2 printed signature cues.
+    if n <= 24:
+        cues = sum(1 for c in ("signature", "duly authorized",
+                               "pursuant to the requirements of the securities exchange act")
+                   if c in low)
+        if "/s/" in low or cues >= 2:
+            return "signature"
+    return None
 
 def _build_column_paths(header_rows: Sequence[Sequence[str]], ncol: int) -> tuple[list[list[str]], list[str]]:
     if ncol <= 0: return [], []
@@ -516,95 +731,12 @@ def _matches_ancestor(target_norm: str, anc_label: str) -> bool:
     if not target_norm or not an: return False
     return target_norm == an or target_norm in an or an in target_norm
 
-def table_to_json(
-    table: Table | StitchedTable,
-    doc: Document | None = None,
-    *,
-    pages_by_num: dict[int, Page] | None = None,
-    boxes_by_page: dict[int, list[tuple[float, float, float, float]]] | None = None,
-) -> dict[str, Any]:
-    """Convert a Table or StitchedTable into lossless hierarchical JSON at $0."""
-    if isinstance(table, StitchedTable):
-        raw_headers = [list(r) for r in table.header_rows]
-        body_rows = [list(r) for r in table.rows]
-        body_cells = [list(r) for r in table.cells]
-        row_pages = list(table.row_pages)
-        bboxes_by_page = dict(table.bboxes_by_page or {})
-        pages = list(table.pages)
-        page_start, page_end = table.page_start, table.page_end
-        stitched_count = len(table.source_indices)
-        continued_cap = table.continued_caption
-    else:
-        raw_h = [str(c or "") for c in (table.headers or ())]
-        raw_r = [[str(c or "") for c in r] for r in (table.rows or ())]
-        raw_headers, body_rows, n_fused = _split_header_and_body(raw_h, raw_r)
-        raw_cells = [list(r) for r in (table.cells or ())]
-        body_cells = raw_cells[n_fused:] if raw_h else raw_cells
-        row_pages = [table.page_number] * len(body_rows)
-        bb = _cell_rect_bbox(table)
-        bboxes_by_page = {table.page_number: bb} if bb is not None else {}
-        pages = [table.page_number]
-        page_start = page_end = table.page_number
-        stitched_count = 1
-        continued_cap = None
-
-    # Per-doc indexes are hoistable by tables_to_json (computed once per doc,
-    # never cached module-globally); defaults preserve legacy per-call builds.
-    if pages_by_num is None:
-        pages_by_num = {p.number: p for p in doc.pages} if doc is not None else {}
-    all_tboxes = boxes_by_page if boxes_by_page is not None else _all_table_boxes_by_page(doc)
-
-    # 1. Scale / unit caption extraction & header cleanup
-    scale_unit, clean_headers = _extract_scale_unit(
-        raw_headers, pages_by_num, page_start, bboxes_by_page, all_tboxes
-    )
-    ncol = max(
-        [len(r) for r in clean_headers] + [len(r) for r in body_rows],
-        default=0,
-    )
-    col_paths, col_keys = _build_column_paths(clean_headers, ncol)
-
-    # 2. Recover per-row stub indent geometry and collapse wrapped 2nd-line continuations
-    raw_geoms: list[tuple[float, float, float, bool, list[float], int]] = []
-    cx0_by_page: dict[int, list[float]] = {}
-    font_sizes: list[float] = []
-    for ri, row in enumerate(body_rows):
-        pg_no = row_pages[ri] if ri < len(row_pages) else page_start
-        lbl = row[0] if row else ""
-        gx0, cx0, fs, is_bold, cb = _row_stub_geometry(
-            ri, lbl, body_cells, pages_by_num.get(pg_no)
-        )
-        raw_geoms.append((gx0, cx0, fs, is_bold, cb, pg_no))
-        if cb:
-            cx0_by_page.setdefault(pg_no, []).append(cx0)
-        if fs > 0:
-            font_sizes.append(fs)
-
-    tight_origin_by_page: dict[int, float] = {}
-    for pg_no, xs in cx0_by_page.items():
-        pg_obj = pages_by_num.get(pg_no)
-        is_ocr_pg = bool(pg_obj is not None and getattr(pg_obj, "ocr", False))
-        if xs and (is_ocr_pg or (len(xs) >= 2 and (max(xs) - min(xs)) > 2.5)):
-            tight_origin_by_page[pg_no] = min(xs)
-
-    geoms: list[tuple[float, float, float, bool, list[float]]] = []
-    rel_by_page: dict[int, list[float]] = {}
-    for gx0, cx0, fs, is_bold, cb, pg_no in raw_geoms:
-        origin_x0 = tight_origin_by_page.get(pg_no, cx0)
-        rel = max(0.0, gx0 - origin_x0)
-        geoms.append((rel, fs, 1.0 if is_bold else 0.0, is_bold, cb))
-        rel_by_page.setdefault(pg_no, []).append(rel)
-
-    med_fs = median(font_sizes) if font_sizes else 9.0
-    any_ocr = any(
-        pages_by_num.get(pg) is not None and getattr(pages_by_num.get(pg), "ocr", False)
-        for pg in pages
-    )
-    quantum = max(4.5, 0.45 * med_fs) if any_ocr else max(3.0, 0.35 * med_fs)
-    base_rel_by_page = {pg: min(xs) for pg, xs in rel_by_page.items() if xs}
-
+def _table_merge_wrapped_rows(body_rows: Any, body_cells: Any, row_pages: Any, geoms: Any,
+                                base_rel_by_page: Any, page_start: int,
+                                body_meta: Any = ()) -> tuple[list[Any], list[Any], list[Any], list[float], list[bool], list[Any]]:
     merged_rows: list[list[str]] = []
     merged_cells: list[list[list[float]]] = []
+    merged_meta: list[Any] = []
     merged_pages: list[int] = []
     merged_indents: list[float] = []
     merged_bold: list[bool] = []
@@ -657,38 +789,17 @@ def table_to_json(
 
         merged_rows.append(list(row))
         merged_cells.append(list(cells_ri))
+        merged_meta.append(list(body_meta[ri]) if ri < len(body_meta) else [])
         merged_pages.append(pg_no)
         merged_indents.append(eff_indent)
         merged_bold.append(is_bold)
+    return merged_rows, merged_cells, merged_pages, merged_indents, merged_bold, merged_meta
 
-    # 3. Parse footnote definitions directly beneath the table
-    fn_defs = _parse_footnote_defs(pages_by_num, bboxes_by_page, all_tboxes, med_fs)
-    fn_geom_pages: set[int] = set()
-    if fn_defs:
-        for _pg_k, _tbb in bboxes_by_page.items():
-            _pg_o = pages_by_num.get(_pg_k)
-            if _pg_o is None or not _pg_o.blocks:
-                continue
-            _tx0_2, _ty0_2 = (_tbb[0] - 2.0) * 2.0, (_tbb[1] - 2.0) * 2.0
-            _tx1_2, _ty1_2 = (_tbb[2] + 2.0) * 2.0, (_tbb[3] + 2.0) * 2.0
-            for _blk in _pg_o.blocks:
-                _t = _blk.text.strip()
-                if not _t or len(_t) > 6:
-                    continue
-                _bbb = _blk.bbox
-                if not (_tx0_2 <= _bbb[0] + _bbb[2] <= _tx1_2 and _ty0_2 <= _bbb[1] + _bbb[3] <= _ty1_2):
-                    continue
-                _m_sup = _ONLY_MARKER_RE.match(_t)
-                if not _m_sup:
-                    continue
-                _rt = next(g for g in _m_sup.groups() if g is not None)
-                _cs = ([_SUPERSCRIPT_CHARS[ch] for ch in _rt]
-                       if all(ch in _SUPERSCRIPT_CHARS for ch in _rt)
-                       else [_SUPERSCRIPT_CHARS.get(_rt, _rt.lower())])
-                if any(c in fn_defs for c in _cs):
-                    fn_geom_pages.add(_pg_k)
-                    break
 
+def _table_emit_rows(merged_rows: Any, merged_cells: Any, merged_pages: Any, merged_indents: Any,
+                     col_paths: Any, col_keys: Any, quantum: float, fn_defs: Any,
+                     fn_geom_pages: Any, ncol: int, pages_by_num: Any,
+                     merged_meta: Any = ()) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
     # 4. Quantize row indent tiers & emit compound subtables + hierarchical rows
     tiers = _cluster_indent_tiers(merged_indents, quantum)
     rows_out: list[dict[str, Any]] = []
@@ -819,6 +930,8 @@ def table_to_json(
         pg_obj = pages_by_num.get(pg_no)
         row_footnotes: list[str] = []
         values_dict: dict[str, Any] = {}
+        cell_meta_dict: dict[str, Any] = {}
+        _meta_row = merged_meta[i] if i < len(merged_meta) else ()
         cell_bboxes_map: dict[str, list[float]] = {}
         row_clean_lbl = clean_lbl
         _row_len = len(row)
@@ -846,6 +959,10 @@ def table_to_json(
                 row_clean_lbl = cleaned_cell
             if cb:
                 cell_bboxes_map[key] = list(cb)
+            if j < len(_meta_row):
+                _m = _meta_row[j]
+                if _m and (_m[0] is not None or _m[1] or _m[2] or _m[3]):
+                    cell_meta_dict[key] = {"scale": _m[0], "unit": _m[1], "decimals": _m[2], "sign": _m[3]}
 
         if row_clean_lbl != clean_lbl:
             clean_lbl = row_clean_lbl
@@ -866,10 +983,148 @@ def table_to_json(
             "values": values_dict,
             "bboxes": cell_bboxes_map,
             "footnotes": row_footnotes,
+            "cell_meta": cell_meta_dict,
         })
         i += 1
 
     _flush_subtable()
+    return rows_out, subtables_out, used_fn_keys
+
+
+def table_to_json(
+    table: Table | StitchedTable,
+    doc: Document | None = None,
+    *,
+    pages_by_num: dict[int, Page] | None = None,
+    boxes_by_page: dict[int, list[tuple[float, float, float, float]]] | None = None,
+) -> dict[str, Any]:
+    """Convert a Table or StitchedTable into lossless hierarchical JSON at $0."""
+    if isinstance(table, StitchedTable):
+        raw_headers = [list(r) for r in table.header_rows]
+        body_rows = [list(r) for r in table.rows]
+        body_cells = [list(r) for r in table.cells]
+        row_pages = list(table.row_pages)
+        bboxes_by_page = dict(table.bboxes_by_page or {})
+        pages = list(table.pages)
+        page_start, page_end = table.page_start, table.page_end
+        stitched_count = len(table.source_indices)
+        continued_cap = table.continued_caption
+        preceding_context = str(getattr(table, "preceding_context", "") or "")
+        body_meta: list[list[tuple[int | None, str, str, str]]] = [list(r) for r in (table.cell_meta or ())]
+    else:
+        raw_h = [str(c or "") for c in (table.headers or ())]
+        raw_r = [[str(c or "") for c in r] for r in (table.rows or ())]
+        raw_headers, body_rows, n_fused = _split_header_and_body(raw_h, raw_r)
+        raw_cells = [list(r) for r in (table.cells or ())]
+        body_cells = raw_cells[n_fused:] if raw_h else raw_cells
+        row_pages = [table.page_number] * len(body_rows)
+        bb = _cell_rect_bbox(table)
+        bboxes_by_page = {table.page_number: bb} if bb is not None else {}
+        pages = [table.page_number]
+        page_start = page_end = table.page_number
+        stitched_count = 1
+        continued_cap = None
+        preceding_context = str(getattr(table, "preceding_context", "") or "")
+        _full_meta = _full_cell_meta(table)
+        body_meta = [list(r) for r in _full_meta[1 + n_fused:]] if _full_meta and raw_h else []
+    while len(body_meta) < len(body_rows):
+        body_meta.append([])
+
+    # Per-doc indexes are hoistable by tables_to_json (computed once per doc,
+    # never cached module-globally); defaults preserve legacy per-call builds.
+    if pages_by_num is None:
+        pages_by_num = {p.number: p for p in doc.pages} if doc is not None else {}
+    all_tboxes = boxes_by_page if boxes_by_page is not None else _all_table_boxes_by_page(doc)
+
+    # 1. Scale / unit caption extraction & header cleanup
+    scale_unit, clean_headers = _extract_scale_unit(
+        raw_headers, pages_by_num, page_start, bboxes_by_page, all_tboxes,
+        preceding_context=preceding_context,
+    )
+    # iXBRL ground truth (H1.1): dominant tagged scale beats a missed/rendered
+    # banner for the untagged remainder; per-cell meta overrides in claims.
+    _ix_scale = _ix_dominant_scale_unit(body_meta, body_rows, scale_unit)
+    if _ix_scale is not None:
+        scale_unit = _ix_scale
+    ncol = max(
+        [len(r) for r in clean_headers] + [len(r) for r in body_rows],
+        default=0,
+    )
+    col_paths, col_keys = _build_column_paths(clean_headers, ncol)
+
+    # 2. Recover per-row stub indent geometry and collapse wrapped 2nd-line continuations
+    raw_geoms: list[tuple[float, float, float, bool, list[float], int]] = []
+    cx0_by_page: dict[int, list[float]] = {}
+    font_sizes: list[float] = []
+    for ri, row in enumerate(body_rows):
+        pg_no = row_pages[ri] if ri < len(row_pages) else page_start
+        lbl = row[0] if row else ""
+        gx0, cx0, fs, is_bold, cb = _row_stub_geometry(
+            ri, lbl, body_cells, pages_by_num.get(pg_no)
+        )
+        raw_geoms.append((gx0, cx0, fs, is_bold, cb, pg_no))
+        if cb:
+            cx0_by_page.setdefault(pg_no, []).append(cx0)
+        if fs > 0:
+            font_sizes.append(fs)
+
+    tight_origin_by_page: dict[int, float] = {}
+    for pg_no, xs in cx0_by_page.items():
+        pg_obj = pages_by_num.get(pg_no)
+        is_ocr_pg = bool(pg_obj is not None and getattr(pg_obj, "ocr", False))
+        if xs and (is_ocr_pg or (len(xs) >= 2 and (max(xs) - min(xs)) > 2.5)):
+            tight_origin_by_page[pg_no] = min(xs)
+
+    geoms: list[tuple[float, float, float, bool, list[float]]] = []
+    rel_by_page: dict[int, list[float]] = {}
+    for gx0, cx0, fs, is_bold, cb, pg_no in raw_geoms:
+        origin_x0 = tight_origin_by_page.get(pg_no, cx0)
+        rel = max(0.0, gx0 - origin_x0)
+        geoms.append((rel, fs, 1.0 if is_bold else 0.0, is_bold, cb))
+        rel_by_page.setdefault(pg_no, []).append(rel)
+
+    med_fs = median(font_sizes) if font_sizes else 9.0
+    any_ocr = any(
+        pages_by_num.get(pg) is not None and getattr(pages_by_num.get(pg), "ocr", False)
+        for pg in pages
+    )
+    quantum = max(4.5, 0.45 * med_fs) if any_ocr else max(3.0, 0.35 * med_fs)
+    base_rel_by_page = {pg: min(xs) for pg, xs in rel_by_page.items() if xs}
+
+    merged_rows, merged_cells, merged_pages, merged_indents, merged_bold, merged_meta = _table_merge_wrapped_rows(
+        body_rows, body_cells, row_pages, geoms, base_rel_by_page, page_start, body_meta=body_meta)
+
+    # 3. Parse footnote definitions directly beneath the table
+    fn_defs = _parse_footnote_defs(pages_by_num, bboxes_by_page, all_tboxes, med_fs)
+    fn_geom_pages: set[int] = set()
+    if fn_defs:
+        for _pg_k, _tbb in bboxes_by_page.items():
+            _pg_o = pages_by_num.get(_pg_k)
+            if _pg_o is None or not _pg_o.blocks:
+                continue
+            _tx0_2, _ty0_2 = (_tbb[0] - 2.0) * 2.0, (_tbb[1] - 2.0) * 2.0
+            _tx1_2, _ty1_2 = (_tbb[2] + 2.0) * 2.0, (_tbb[3] + 2.0) * 2.0
+            for _blk in _pg_o.blocks:
+                _t = _blk.text.strip()
+                if not _t or len(_t) > 6:
+                    continue
+                _bbb = _blk.bbox
+                if not (_tx0_2 <= _bbb[0] + _bbb[2] <= _tx1_2 and _ty0_2 <= _bbb[1] + _bbb[3] <= _ty1_2):
+                    continue
+                _m_sup = _ONLY_MARKER_RE.match(_t)
+                if not _m_sup:
+                    continue
+                _rt = next(g for g in _m_sup.groups() if g is not None)
+                _cs = ([_SUPERSCRIPT_CHARS[ch] for ch in _rt]
+                       if all(ch in _SUPERSCRIPT_CHARS for ch in _rt)
+                       else [_SUPERSCRIPT_CHARS.get(_rt, _rt.lower())])
+                if any(c in fn_defs for c in _cs):
+                    fn_geom_pages.add(_pg_k)
+                    break
+
+    rows_out, subtables_out, used_fn_keys = _table_emit_rows(
+        merged_rows, merged_cells, merged_pages, merged_indents, col_paths, col_keys,
+        quantum, fn_defs, fn_geom_pages, ncol, pages_by_num, merged_meta=merged_meta)
 
     footnotes_out = {k: fn_defs[k] for k in sorted(used_fn_keys) if k in fn_defs}
     return {
@@ -878,6 +1133,7 @@ def table_to_json(
         "pages": pages,
         "stitched_count": stitched_count,
         "continued_caption": continued_cap,
+        "preceding_context": preceding_context,
         "scale_unit": scale_unit,
         "column_paths": col_paths,
         "columns": col_keys,
@@ -918,6 +1174,9 @@ def tables_to_json(doc: Document) -> list[dict[str, Any]]:
             boxes_by_page.setdefault(_pk, []).append(_bb)
     result = [table_to_json(tbl, doc=doc, pages_by_num=pages_by_num,
                             boxes_by_page=boxes_by_page) for tbl in stitched]
+    # H1.2 structural gate: pure TOC/cover/signature tables never reach
+    # classification, claims, or IssuerState.
+    result = [t for t in result if nonfinancial_gate(t) is None]
     if isinstance(_cache, dict):
         _cache["_tables_json_cache"] = (_guard, result)
     return result
@@ -1003,7 +1262,12 @@ def _table_scope_fingerprint(
     rows = list(tbl.get("rows") or [])
     labels = [str(r.get("label") or "") for r in rows]
     heading = ""
-    if doc is not None and rows:
+    # H1.1: ingest-attached heading-reset context replaces the per-table
+    # geometry/line scans (latency + no cross-section bleed).
+    _prec = str(tbl.get("preceding_context") or "")
+    if _prec:
+        heading = " ".join(_prec.replace("\n", " ").split())[-240:]
+    if doc is not None and rows and not heading:
         if pages_by_num is None:
             pages_by_num = {p.number: p for p in doc.pages}
         # Geometry first: heading blocks sitting above this table's bbox

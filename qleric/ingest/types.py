@@ -12,6 +12,15 @@ class Table:
     rows: list[list[str]] = field(default_factory=list)
     cells: list[list[list[float]]] = field(default_factory=list)  # per-row cell rects
     header_cells: list[list[float]] = field(default_factory=list)  # row-0 header rects
+    # Heading-reset context: last <=3 blocks before this table since the last
+    # heading/section break, <=400 chars, newline-joined (H1.1 fallback).
+    preceding_context: str = ""
+    # iXBRL ground truth per cell (HTML only; empty elsewhere): aligned with
+    # [headers] + rows. scale=None means untagged.
+    cell_scales: tuple[tuple[int | None, ...], ...] = ()
+    cell_units: tuple[tuple[str, ...], ...] = ()
+    cell_decimals: tuple[tuple[str, ...], ...] = ()
+    cell_signs: tuple[tuple[str, ...], ...] = ()
 
 
 @dataclass(frozen=True)

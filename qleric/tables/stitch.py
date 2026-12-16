@@ -52,6 +52,9 @@ class StitchedTable:
     source_indices: tuple[int, ...]
     continued_caption: str | None = None
     bboxes_by_page: dict[int, tuple[float, float, float, float]] | None = None
+    preceding_context: str = ""
+    # Combined per-cell iXBRL meta (scale, unit, decimals, sign) aligned rows.
+    cell_meta: tuple[tuple[tuple[int | None, str, str, str], ...], ...] = ()
 
 @dataclass
 class _TablePart:
@@ -64,6 +67,7 @@ class _TablePart:
     body_cells: list[list[list[float]]]
     bbox: tuple[float, float, float, float] | None
     col_xs: list[tuple[float, float] | None]
+    body_meta: tuple[tuple[tuple[int | None, str, str, str], ...], ...] = ()
 
 def _flatten_header_cols(header_rows: list[list[str]]) -> list[str]:
     if not header_rows: return []
@@ -166,11 +170,39 @@ def _split_header_and_body(
             else: break
     return header_rows, raw_rows[kept:], kept
 
+def _full_cell_meta(tbl: Table) -> list[list[tuple[int | None, str, str, str]]]:
+    """Combined iXBRL meta grid aligned [headers]+rows, or [] when untagged."""
+    scales = getattr(tbl, "cell_scales", ()) or ()
+    if not scales or len(scales) != 1 + len(tbl.rows or ()):
+        return []
+    units = getattr(tbl, "cell_units", ()) or ()
+    decs = getattr(tbl, "cell_decimals", ()) or ()
+    signs = getattr(tbl, "cell_signs", ()) or ()
+    empty = (None, "", "", "")
+    out: list[list[tuple[int | None, str, str, str]]] = []
+    for r, srow in enumerate(scales):
+        urow = units[r] if r < len(units) else ()
+        drow = decs[r] if r < len(decs) else ()
+        grow = signs[r] if r < len(signs) else ()
+        out.append([
+            (srow[c],
+             urow[c] if c < len(urow) else "",
+             drow[c] if c < len(drow) else "",
+             grow[c] if c < len(grow) else "")
+            if srow[c] is not None or (c < len(urow) and urow[c]) or (c < len(grow) and grow[c])
+            else empty
+            for c in range(len(srow))
+        ])
+    return out
+
+
 def _to_part(src_idx: int, tbl: Table, *, need_col_xs: bool = False) -> _TablePart:
     raw_headers = [str(c or "") for c in (tbl.headers or ())]
     raw_rows = [[str(c or "") for c in r] for r in (tbl.rows or ())]
     raw_cells = [list(r) for r in (tbl.cells or ())]
     header_rows, body_rows, n_fused = _split_header_and_body(raw_headers, raw_rows)
+    _full_meta = _full_cell_meta(tbl)
+    body_meta = tuple(tuple(r) for r in _full_meta[1 + n_fused:]) if _full_meta else ()
 
     header_cells: list[list[list[float]]] = []
     if tbl.header_cells:
@@ -198,6 +230,7 @@ def _to_part(src_idx: int, tbl: Table, *, need_col_xs: bool = False) -> _TablePa
         body_cells=body_cells,
         bbox=bbox,
         col_xs=col_xs,
+        body_meta=body_meta,
     )
 
 def _x_interval_iou(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -485,9 +518,9 @@ def _attempt_stitch(
     boxes_by_page: dict[int, list[tuple[float, float, float, float]]],
     heading_nodes_by_page: dict[int, list[SectionNode]],
     body_fs: float,
-) -> tuple[bool, list[list[str]], list[list[list[float]]], str | None]:
+) -> tuple[bool, list[list[str]], list[list[list[float]]], str | None, list[list[tuple[int | None, str, str, str]]]]:
     """Check whether ``nxt_part`` cleanly continues ``last_part`` across a page break."""
-    if not _columns_compatible(last_part, nxt_part): return False, [], [], None
+    if not _columns_compatible(last_part, nxt_part): return False, [], [], None, []
 
     blocked, cont_cap = _has_barrier(
         doc,
@@ -500,7 +533,7 @@ def _attempt_stitch(
         heading_nodes_by_page,
         body_fs,
     )
-    if blocked: return False, [], [], None
+    if blocked: return False, [], [], None, []
 
     # Combine raw rows of nxt_part ([nxt.headers] + nxt.rows) to decide header strip vs body wrap
     nxt_raw_hdr = [str(c or "") for c in (nxt_part.raw_table.headers or ())]
@@ -515,14 +548,19 @@ def _attempt_stitch(
         )
     nxt_all_cells.extend(list(c) for c in (nxt_part.raw_table.cells or ()))
 
+    nxt_all_meta = _full_cell_meta(nxt_part.raw_table)
+    if len(nxt_all_meta) != len(nxt_all_rows):
+        nxt_all_meta = []
     matched_k = _headers_match(acc_headers, nxt_all_rows)
     if matched_k > 0:
         cand_rows = nxt_all_rows[matched_k:]
         cand_cells = nxt_all_cells[matched_k:] if len(nxt_all_cells) >= matched_k else []
+        cand_meta = nxt_all_meta[matched_k:] if nxt_all_meta else []
     elif _is_data_row(nxt_raw_hdr):
         # Headerless direct continuation
         cand_rows = nxt_all_rows
         cand_cells = nxt_all_cells
+        cand_meta = nxt_all_meta
     elif (
         nxt_raw_hdr
         and (nxt_raw_hdr[0] or "").strip()
@@ -532,17 +570,20 @@ def _attempt_stitch(
         # Mid-row wrapped continuation landed inside headers[0]
         cand_rows = nxt_all_rows
         cand_cells = nxt_all_cells
+        cand_meta = nxt_all_meta
     elif cont_cap is not None and nxt_all_rows:
         # Explicit "(continued)" caption allows section-banner continuation if not conflicting headers
         if (nxt_raw_hdr[0] or "").strip() and not any((c or "").strip() for c in nxt_raw_hdr[1:]):
             cand_rows = nxt_all_rows
             cand_cells = nxt_all_cells
+            cand_meta = nxt_all_meta
         else:
             cand_rows = nxt_all_rows[1:]
             cand_cells = nxt_all_cells[1:] if nxt_all_cells else []
-    else: return False, [], [], None
+            cand_meta = nxt_all_meta[1:] if nxt_all_meta else []
+    else: return False, [], [], None, []
 
-    if not cand_rows: return False, [], [], None
+    if not cand_rows: return False, [], [], None, []
 
     # Merge mid-row page-break continuation label onto last accumulated body row if triggered
     if acc_body_rows and cand_rows:
@@ -576,8 +617,10 @@ def _attempt_stitch(
             cand_rows = cand_rows[1:]
             if cand_cells:
                 cand_cells = cand_cells[1:]
+            if cand_meta:
+                cand_meta = cand_meta[1:]
 
-    return True, cand_rows, cand_cells, cont_cap
+    return True, cand_rows, cand_cells, cont_cap, cand_meta
 
 def stitch_tables(
     doc: Document,
@@ -680,6 +723,9 @@ def stitch_tables(
         acc_header_cells = [list(r) for r in pt.header_cells]
         acc_rows = [list(r) for r in pt.body_rows]
         acc_cells = [list(r) for r in pt.body_cells]
+        acc_meta: list[tuple[tuple[int | None, str, str, str], ...]] = [tuple(r) for r in pt.body_meta]
+        while len(acc_meta) < len(acc_rows):
+            acc_meta.append(())
         acc_row_pages = [pt.page_number] * len(acc_rows)
         acc_pages = [pt.page_number]
         acc_src = [pt.src_idx]
@@ -701,7 +747,7 @@ def stitch_tables(
             if not _columns_compatible(cur_last, nxt_cand): break
 
             eff_body_fs = _get_body_fs()
-            ok, add_rows, add_cells, cap = _attempt_stitch(
+            ok, add_rows, add_cells, cap, add_meta = _attempt_stitch(
                 doc,
                 acc_rows,
                 acc_cells,
@@ -726,6 +772,10 @@ def stitch_tables(
                     acc_cells.extend(list(c) for c in add_cells)
                 else:
                     acc_cells.extend([] for _ in add_rows)
+            if len(add_meta) == len(add_rows):
+                acc_meta.extend(tuple(r) for r in add_meta)
+            else:
+                acc_meta.extend(() for _ in add_rows)
             acc_row_pages.extend([nxt_cand.page_number] * len(add_rows))
             if nxt_cand.page_number not in acc_pages:
                 acc_pages.append(nxt_cand.page_number)
@@ -750,6 +800,8 @@ def stitch_tables(
                 source_indices=tuple(acc_src),
                 continued_caption=cont_caps[-1] if cont_caps else None,
                 bboxes_by_page=bboxes_map or None,
+                preceding_context=getattr(pt.raw_table, "preceding_context", "") or "",
+                cell_meta=tuple(acc_meta),
             )
         )
 

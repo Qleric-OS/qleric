@@ -8,7 +8,6 @@ import zipfile
 
 from .errors import IngestError, NoTextLayer
 from .provenance import PageImages, Provenance
-from .scripts import _scripts_of
 from .types import Document, Page, Table, TextBlock
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -249,6 +248,7 @@ def _extract_table(
     styles: dict[str, tuple[str, int | None, bool, float]],
     page_number: int,
     y_cursor: float,
+    preceding_context: str = "",
 ) -> tuple[Table | None, float, list[dict]]:
     """Parse a w:tbl resolving w:gridSpan, w:vMerge, and Track Changes in cells."""
     raw_rows: list[list[tuple[str, int, str | None]]] = []
@@ -332,7 +332,8 @@ def _extract_table(
         for ri in range(len(body))
     ]
     new_y = round(y_cursor + (len(body) + 1) * row_h + 8.0, 2)
-    tbl = Table(page_number=page_number, headers=headers, rows=body, cells=cells, header_cells=header_cells)
+    tbl = Table(page_number=page_number, headers=headers, rows=body, cells=cells,
+                header_cells=header_cells, preceding_context=preceding_context)
     return tbl, new_y, revisions
 
 
@@ -364,6 +365,20 @@ def parse_docx(data: bytes) -> Document:
     pages_data: list[dict] = [{"blocks": [], "table_lines": [], "y": 50.0}]
     tables: list[Table] = []
     revisions: list[dict] = []
+    # Heading-reset preceding-block context (H1.1): sibling paras since the
+    # last heading/page break; a banner never bleeds across either.
+    recent_blocks: list[str] = []
+
+    def _context_snapshot() -> str:
+        out: list[str] = []
+        total = 0
+        for txt in reversed(recent_blocks[-3:]):
+            total += len(txt) + 1
+            if total > 401 and out:
+                break
+            out.append(txt)
+        out.reverse()
+        return "\n".join(out)[:400]
 
     def _start_page() -> None:
         cur = pages_data[-1]
@@ -373,6 +388,8 @@ def parse_docx(data: bytes) -> Document:
     for elem in body:
         if elem.tag == f"{_W}p":
             op_t, orig_t, is_heading, bold, fs, pbrk, evs = _extract_paragraph(elem, styles)
+            if pbrk:
+                recent_blocks.clear()
             if pbrk or (not explicit_breaks and is_heading):
                 _start_page()
             pno = len(pages_data)
@@ -392,10 +409,16 @@ def parse_docx(data: bytes) -> Document:
                     )
                 )
                 pg["y"] = y1 + 4.0
+                if is_heading:
+                    recent_blocks.clear()
+                recent_blocks.append(op_t)
+                del recent_blocks[:-3]
         elif elem.tag == f"{_W}tbl":
             pg = pages_data[-1]
             pno = len(pages_data)
-            tbl, new_y, trevs = _extract_table(elem, styles, pno, pg["y"])
+            tbl, new_y, trevs = _extract_table(elem, styles, pno, pg["y"],
+                                               preceding_context=_context_snapshot())
+            recent_blocks.clear()
             if trevs:
                 revisions.extend(trevs)
             if tbl is not None:
@@ -419,16 +442,11 @@ def parse_docx(data: bytes) -> Document:
     if not pages:
         raise NoTextLayer("No text content found.")
 
-    got = [_scripts_of(p.text, set()) for p in pages]
-    scripts = [g[0] for g in got]
-    shares = [round(g[1], 3) for g in got]
     prov = Provenance(
         parser="docx",
         sparse_pages=(),
         reading_order=tuple(["legacy"] * len(pages)),
         images=tuple(PageImages(total=0, placements=()) for _ in pages),
-        scripts=tuple(scripts),
-        cjk_share=tuple(shares),
     )
     meta: dict = {"ingest": prov.as_dict()}
     if revisions:

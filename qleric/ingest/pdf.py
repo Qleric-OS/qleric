@@ -6,11 +6,8 @@ from contextlib import redirect_stdout
 from typing import Iterable
 
 from .columns import _MAX_TABLE_DRAWINGS, _reorder_page
-from .errors import EncryptedPDF, LowQualityScan, NoTextLayer
-from .images import _page_images
-from .ocr import OcrEngine, _ocr_page_rich, _tesseract_version, ocr_words_to_tables
+from .errors import EncryptedPDF, NoTextLayer
 from .provenance import PageImages, Provenance
-from .scripts import _scripts_of, _units
 from .types import Document, Page, Table, TextBlock
 from qleric.tables.segments import (
     _rect_band,
@@ -296,9 +293,8 @@ def _extract_blocks(page, reading_order: str,
     return tuple(TextBlock(text=b.text, bbox=b.bbox, font_size=b.font_size, bold=b.bold, line_no=idx)
                  for idx, b in enumerate(ordered_blocks))
 
-def _extract_pdf_page_full(page, page_num: int, ocr_lang: str, *, legacy_text: str | None = None,
-                            ocr_engine: OcrEngine | None = None):
-    """Run full PDF extraction (tables, column reorder, spatial blocks, OCR) on one PyMuPDF page."""
+def _extract_pdf_page_full(page, page_num: int, *, legacy_text: str | None = None):
+    """Run full PDF extraction (tables, column reorder, spatial blocks) on one PyMuPDF page."""
     if legacy_text is None:
         try:
             legacy = page.get_text("text") or ""
@@ -322,19 +318,43 @@ def _extract_pdf_page_full(page, page_num: int, ocr_lang: str, *, legacy_text: s
         if rcs:
             pg_trects.append((min(r[0] for r in rcs), min(r[1] for r in rcs),
                               max(r[2] for r in rcs), max(r[3] for r in rcs)))
-    img_count = _page_images(page)
     if has_text:
         text, order = _reorder_page(page, legacy, words=page_words)
         blocks = _extract_blocks(page, order, table_rects=pg_trects)
-        return text, order, False, blocks, pg_tables, img_count, False, False, False, 0.0, None
-    ores = _ocr_page_rich(page, ocr_lang, engine=ocr_engine)
-    if ores.status == "ok" and ores.text.strip():
-        rot = bool(getattr(page, "rotation", 0) % 360)
-        ocr_tables = ocr_words_to_tables(ores.words, page_num, float(page.rect.height or 792.0))
-        return (ores.text, "ocr", True, ores.blocks, ocr_tables, img_count, True, True, rot, ores.ms,
-                round(ores.mean_conf, 3))
-    return ("", f"ocr-{ores.status}", False, (), [], img_count, True, False, False, ores.ms,
-            round(ores.mean_conf, 3) if ores.status == "low-quality" else None)
+        _attach_pdf_preceding_context(pg_tables, blocks, pg_trects)
+        return text, order, blocks, pg_tables
+    return "", "no-text-layer", (), []
+
+def _attach_pdf_preceding_context(tables: list, blocks: tuple, rects: list) -> None:
+    """Heading-reset preceding context per table (H1.1 PDF fallback): blocks
+    above the table since the previous table, reset at the last heading-like
+    block (font >= 12pt); last <=3 blocks, <=400 chars."""
+    if not tables or not blocks or len(rects) != len(tables):
+        return
+    for idx, tbl in enumerate(tables):
+        top = rects[idx][1]
+        prev_bottom = max(
+            (r[3] for j, r in enumerate(rects) if j != idx and r[3] <= top - 1.0),
+            default=-1e9,
+        )
+        above = [b for b in blocks
+                 if b.text.strip() and b.bbox[3] <= top + 2.0 and b.bbox[1] >= prev_bottom - 1.0]
+        above.sort(key=lambda b: (b.bbox[1], b.bbox[0]))
+        last_heading = -1
+        for i, b in enumerate(above):
+            if b.font_size >= 12.0:
+                last_heading = i
+        if last_heading > 0:
+            above = above[last_heading:]
+        picked: list[str] = []
+        total = 0
+        for b in reversed(above[-3:]):
+            total += len(b.text) + 1
+            if total > 401 and picked:
+                break
+            picked.append(b.text)
+        picked.reverse()
+        object.__setattr__(tbl, "preceding_context", "\n".join(picked)[:400])
 
 def materialize_pages(document: Document, page_numbers: Iterable[int] | None = None) -> Document:
     """Pass-2 lazy PDF materializer: populate blocks, tables, and column order on target pages."""
@@ -354,8 +374,6 @@ def materialize_pages(document: Document, page_numbers: Iterable[int] | None = N
 
     fitz = _import_fitz()
 
-    ocr_lang = document.__dict__.get("_lazy_ocr_lang", "eng")
-    ocr_engine = document.__dict__.get("_lazy_ocr_engine")
     page_tables_map: dict[int, list[Table]] = document.__dict__.setdefault("_lazy_page_tables", {})
     fitz_doc = fitz.open(stream=io.BytesIO(data), filetype="pdf")
     try:
@@ -364,14 +382,13 @@ def materialize_pages(document: Document, page_numbers: Iterable[int] | None = N
                 materialized.add(pno)
                 continue
             existing = document.pages[pno - 1]
-            text, _order, is_ocr_p, blocks, pg_tables, _img, _att, _pg, _rot, _ms, _conf = _extract_pdf_page_full(
-                fitz_doc[pno - 1], pno, ocr_lang, legacy_text=existing.text, ocr_engine=ocr_engine,
+            text, _order, blocks, pg_tables = _extract_pdf_page_full(
+                fitz_doc[pno - 1], pno, legacy_text=existing.text,
             )
             document.pages[pno - 1] = Page(
                 number=pno,
                 text=text,
                 sparse=existing.sparse,
-                ocr=is_ocr_p,
                 blocks=blocks,
             )
             page_tables_map[pno] = pg_tables
@@ -387,7 +404,7 @@ def materialize_pages(document: Document, page_numbers: Iterable[int] | None = N
     for cache_key in ("_boilerplate_cache", "_body_text_cache", "_sec_tree_cache", "_stitched_tables_cache"):
         document.__dict__.pop(cache_key, None)
     if len(materialized) >= len(document.pages):
-        for lazy_key in ("_lazy_pdf_bytes", "_lazy_ocr_lang", "_lazy_ocr_engine", "_lazy_page_tables", "_lazy_materialized", "_lazy_reordered"):
+        for lazy_key in ("_lazy_pdf_bytes", "_lazy_page_tables", "_lazy_materialized", "_lazy_reordered"):
             document.__dict__.pop(lazy_key, None)
     return document
 
@@ -447,25 +464,11 @@ def check_reorder_lazy_pages(document: Document, page_numbers: Iterable[int]) ->
             document.__dict__.pop(cache_key, None)
     return changed
 
-def _select_ocr_pages(total_pages: int, max_pages: int | None) -> set[int] | None:
-    """When capping OCR pages on very long scans, cover front summaries plus tail financial schedules."""
-    if max_pages is None or max_pages <= 0 or total_pages <= max_pages:
-        return None
-    front = max(1, (max_pages * 2 + 2) // 3)
-    tail = max_pages - front
-    picked = set(range(1, min(total_pages, front) + 1))
-    if tail > 0:
-        for pno in range(max(1, total_pages - tail + 1), total_pages + 1):
-            picked.add(pno)
-    return picked
 
 def parse_pdf(
     data: bytes,
-    ocr_lang: str = "eng",
     *,
     lazy: bool = False,
-    ocr_engine: OcrEngine | None = None,
-    ocr_max_pages: int | None = None,
     detect_strikethroughs: bool = False,
     extract_vectors: bool = False,
 ) -> Document:
@@ -476,13 +479,9 @@ def parse_pdf(
         if doc.is_encrypted:
             raise EncryptedPDF("PDF is encrypted.")
         pages, tables = [], []
-        raw, orders, is_ocr, imagelist, page_blocks = [], [], [], [], []
-        ocr_pages, ocr_attempted, ocr_rotated, ocr_ms = [], [], [], 0.0
-        ocr_conf_map: dict[int, float] = {}
-        low_quality_pages: list[int] = []
+        raw, orders, imagelist, page_blocks = [], [], [], []
         materialized: set[int] = set()
         page_tables_map: dict[int, list[Table]] = {}
-        ocr_allow = _select_ocr_pages(len(doc), ocr_max_pages)
         for i, page in enumerate(doc, start=1):
             if lazy:
                 try:
@@ -492,98 +491,41 @@ def parse_pdf(
                 if legacy.split():
                     raw.append(legacy)
                     orders.append("lazy")
-                    is_ocr.append(False)
                     page_blocks.append(())
                     imagelist.append(PageImages(total=0, placements=()))
                     continue
-            if ocr_allow is not None and i not in ocr_allow:
-                try:
-                    legacy_chk = page.get_text("text") or ""
-                except Exception:
-                    legacy_chk = ""
-                if not legacy_chk.split():
-                    img_cnt = _page_images(page)
-                    page_tables_map[i] = []
-                    imagelist.append(img_cnt)
-                    raw.append("")
-                    orders.append("ocr-skipped")
-                    is_ocr.append(False)
-                    page_blocks.append(())
-                    continue
-            text, order, is_ocr_p, blocks, pg_tables, img_cnt, o_att, o_pg, o_rot, o_ms, o_conf = _extract_pdf_page_full(
-                page, i, ocr_lang, ocr_engine=ocr_engine,
-            )
+            text, order, blocks, pg_tables = _extract_pdf_page_full(page, i)
             tables.extend(pg_tables)
             page_tables_map[i] = pg_tables
             materialized.add(i)
-            imagelist.append(img_cnt)
+            imagelist.append(PageImages(total=0, placements=()))
             raw.append(text)
             orders.append(order)
-            is_ocr.append(is_ocr_p)
             page_blocks.append(blocks)
-            ocr_ms += o_ms
-            if o_att:
-                ocr_attempted.append(i)
-            if o_pg:
-                ocr_pages.append(i)
-            if o_rot:
-                ocr_rotated.append(i)
-            if o_conf is not None:
-                ocr_conf_map[i] = o_conf
-            if order == "ocr-low-quality":
-                low_quality_pages.append(i)
         multi = len(raw) > 1
-        # Throwaway doc: boilerplate needs Document shape; skip set feeds scripts.
+        # Throwaway doc: boilerplate needs Document shape; skip caches boilerplate.
         probe = Document(format="PDF",
                          pages=[Page(number=i, text=t) for i, t in enumerate(raw, start=1)],
                          tables=tables)
         skip = probe.boilerplate_lines
-        scripts, shares, raw_shares = [], [], []
-        for p in probe.pages:
-            s, share = _scripts_of(p.text, skip)
-            scripts.append(s)
-            raw_shares.append(share)
-            shares.append(round(share, 3))
-        counts = [_units(t, sh) for t, sh in zip(raw, raw_shares)]
+        counts = [len(t.split()) for t in raw]
         total_words = sum(counts)
-        pages = [Page(number=i, text=t, ocr=is_ocr[i - 1],
+        pages = [Page(number=i, text=t,
                       # sparse only if tiny AND a small fraction (covers/maps, not short docs)
-                      sparse=bool((i in low_quality_pages) or (multi and n < 30 and n < total_words * 0.1)),
+                      sparse=bool(multi and n < 30 and n < total_words * 0.1),
                       blocks=page_blocks[i - 1])
                  for i, (t, n) in enumerate(zip(raw, counts), start=1)]
         if not any(p.text.strip() for p in pages):
-            if low_quality_pages:
-                raise LowQualityScan("OCR quality below confidence floor (< 0.45).")
-            eng_avail = ocr_engine.is_available() if ocr_engine is not None else (_tesseract_version() is not None)
-            if ocr_attempted and not eng_avail:
-                raise NoTextLayer("No text content found (scanned image? "
-                                  "install tesseract for OCR fallback).")
-            if ocr_attempted:
-                raise NoTextLayer("No text content found (OCR fallback found no text).")
-            raise NoTextLayer("No text content found (scanned image? OCR not yet supported).")
-        eng_name = (
-            (ocr_engine.name if ocr_engine.is_available() else "none")
-            if ocr_engine is not None
-            else (_tesseract_version() or "none")
-        )
+            raise NoTextLayer("No text content found (scanned image? OCR not supported).")
         prov = Provenance(
-            reading_order=tuple(orders), ocr_pages=tuple(ocr_pages),
-            ocr_attempted=tuple(ocr_attempted), ocr_rotated=tuple(ocr_rotated),
-            ocr_engine=eng_name, ocr_ms=round(ocr_ms),
+            reading_order=tuple(orders),
             sparse_pages=tuple(p.number for p in pages if p.sparse),
-            images=tuple(imagelist), scripts=tuple(scripts),
-            cjk_share=tuple(shares))
+            images=tuple(imagelist))
         meta: dict = {"ingest": prov.as_dict()}
-        if ocr_conf_map:
-            meta["ocr_confidence"] = ocr_conf_map
-        if low_quality_pages:
-            meta["low_quality_pages"] = list(low_quality_pages)
         result_doc = Document(format="PDF", pages=pages, tables=tables, meta=meta)
         result_doc.__dict__["_boilerplate_cache"] = skip
         if lazy and len(materialized) < len(pages):
             result_doc.__dict__["_lazy_pdf_bytes"] = data
-            result_doc.__dict__["_lazy_ocr_lang"] = ocr_lang
-            result_doc.__dict__["_lazy_ocr_engine"] = ocr_engine
             result_doc.__dict__["_lazy_materialized"] = materialized
             result_doc.__dict__["_lazy_page_tables"] = page_tables_map
         if detect_strikethroughs or extract_vectors:

@@ -31,7 +31,7 @@ from ..layout.graph import (
     expand_dependency_closure,
 )
 from ..layout.tree import SectionNode, iter_nodes
-from ..resolve import _canon_sec_id, _extract_section_patches
+from .patches import _canon_sec_id, _extract_section_patches
 VALID_ROLES = frozenset({"base", "amendment", "attachment", "supplement"})
 
 _QUALIFIER_RE = r"(?:(?:Amended\s+and\s+Restated|Restated|Revised|Replacement|Updated|Supplemental)\s+)?"

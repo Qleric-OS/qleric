@@ -25,7 +25,7 @@ from ..layout.graph import (
     expand_dependency_closure,
 )
 from ..layout.tree import SectionNode, iter_nodes
-from ..resolve import _canon_sec_id, _extract_section_patches
+from .patches import _canon_sec_id, _extract_section_patches
 from .types import (
     VALID_ROLES,
     _QUALIFIER_RE,
@@ -95,6 +95,94 @@ def _pick_attachment_pages(doc: Document, start_page: int, query_terms: Sequence
         # Include start page right after highest-scoring hit page if budget allows
         return [ranked[0][2], by_num[start_page], *[r[2] for r in ranked[1:] if r[2].number != start_page]]
     return [r[2] for r in ranked]
+
+
+def _closure_pull_edge(edge: ResolvedGapEdge, depth: int, ctx: dict[str, Any]) -> None:
+    corpus = ctx["corpus"]; clean = ctx["clean"]; max_chars = ctx["max_chars"]
+    max_depth = ctx["max_depth"]; query_terms = ctx["query_terms"]
+    _used = ctx["used_fn"]; _emit = ctx["emit_fn"]
+    pulled_resolved = ctx["pulled_resolved"]
+    if (max_chars - _used()) < 60:
+        return
+    # Check whether target attachment itself was superseded by a newer Amended attachment
+    tgt_cdoc = corpus.docs.get(edge.target_doc_id)
+    if tgt_cdoc is None:
+        return
+    superseded_by = [
+        ov for ov in corpus.overrides_targeting_doc.get(edge.target_doc_id, ())
+        if ov.kind == "attachment_override" and ov.source_doc_id in corpus.docs
+    ]
+    eff_edge = edge
+    if superseded_by and depth < max_depth:
+        ov = superseded_by[-1]
+        sup_doc = corpus.docs[ov.source_doc_id]
+        sup_att = next(
+            (a for a in sup_doc.attachments if a.kind == edge.ref_kind and a.token == edge.ref_token),
+            None,
+        )
+        if sup_att is not None:
+            eff_edge = ResolvedGapEdge(
+                citing_doc_id=edge.citing_doc_id,
+                source_node_id=edge.source_node_id,
+                citing_page=edge.citing_page,
+                citing_verbatim=edge.citing_verbatim,
+                ref=sup_att.ref,
+                ref_kind=sup_att.kind,
+                ref_token=sup_att.token,
+                target_doc_id=sup_att.doc_id,
+                target_node_id=sup_att.node_id,
+                target_page=sup_att.page_number,
+                target_verbatim=sup_att.verbatim,
+                match_source=sup_att.match_source,
+                confidence="high" if sup_att.match_source != "filename" else "medium",
+            )
+            tgt_cdoc = sup_doc
+    t_doc = tgt_cdoc.doc
+    t_node = tgt_cdoc.graph.nodes_by_canon.get(_canon_nid(eff_edge.target_node_id))
+    emitted = False
+    if t_node is not None and not eff_edge.target_node_id.startswith("Page "):
+        body = t_node.full_body() or eff_edge.target_verbatim
+        title = _norm_ws(clean(t_node.title or ""))
+        full = f"{title}: {body}" if title and title.lower() not in body.lower() else body
+        if _emit(
+            eff_edge.target_doc_id,
+            eff_edge.target_page,
+            "CrossRef",
+            eff_edge.ref,
+            full,
+            eff_edge.target_verbatim,
+        ):
+            emitted = True
+    else:
+        for pg in _pick_attachment_pages(t_doc, eff_edge.target_page, query_terms):
+            if (max_chars - _used()) < 60:
+                break
+            v_line = None
+            for raw_ln in (pg.text or "").splitlines():
+                cand_v = _verify_line_in_doc(raw_ln.strip(), [pg], t_doc.pages)
+                if cand_v:
+                    v_line = cand_v
+                    break
+            if not v_line:
+                continue
+            if _emit(
+                eff_edge.target_doc_id,
+                pg.number,
+                "CrossRef",
+                eff_edge.ref,
+                pg.text or "",
+                v_line,
+            ):
+                emitted = True
+            break  # one top-ranked page per attachment unless needed
+    if emitted:
+        pulled_resolved.append(eff_edge)
+        # Hop 2: follow further resolved gaps inside the target attachment if budget remains
+        if depth + 1 <= max_depth:
+            for sub_edge in corpus.resolved_by_doc.get(eff_edge.target_doc_id, ()):
+                if (max_chars - _used()) < 60:
+                    break
+                _closure_pull_edge(sub_edge, depth + 1, ctx)
 
 
 def expand_corpus_closure(
@@ -229,89 +317,12 @@ def expand_corpus_closure(
 
     # 2. Resolved attachments cited by seed nodes, intra-doc hops, or cited texts (with depth=2 supersession follow-through)
     def _pull_edge(edge: ResolvedGapEdge, depth: int) -> None:
-        if (max_chars - used_chars) < 60:
-            return
-        # Check whether target attachment itself was superseded by a newer Amended attachment
-        tgt_cdoc = corpus.docs.get(edge.target_doc_id)
-        if tgt_cdoc is None:
-            return
-        superseded_by = [
-            ov for ov in corpus.overrides_targeting_doc.get(edge.target_doc_id, ())
-            if ov.kind == "attachment_override" and ov.source_doc_id in corpus.docs
-        ]
-        eff_edge = edge
-        if superseded_by and depth < max_depth:
-            ov = superseded_by[-1]
-            sup_doc = corpus.docs[ov.source_doc_id]
-            sup_att = next(
-                (a for a in sup_doc.attachments if a.kind == edge.ref_kind and a.token == edge.ref_token),
-                None,
-            )
-            if sup_att is not None:
-                eff_edge = ResolvedGapEdge(
-                    citing_doc_id=edge.citing_doc_id,
-                    source_node_id=edge.source_node_id,
-                    citing_page=edge.citing_page,
-                    citing_verbatim=edge.citing_verbatim,
-                    ref=sup_att.ref,
-                    ref_kind=sup_att.kind,
-                    ref_token=sup_att.token,
-                    target_doc_id=sup_att.doc_id,
-                    target_node_id=sup_att.node_id,
-                    target_page=sup_att.page_number,
-                    target_verbatim=sup_att.verbatim,
-                    match_source=sup_att.match_source,
-                    confidence="high" if sup_att.match_source != "filename" else "medium",
-                )
-                tgt_cdoc = sup_doc
-
-        t_doc = tgt_cdoc.doc
-        t_node = tgt_cdoc.graph.nodes_by_canon.get(_canon_nid(eff_edge.target_node_id))
-        emitted = False
-        if t_node is not None and not eff_edge.target_node_id.startswith("Page "):
-            body = t_node.full_body() or eff_edge.target_verbatim
-            title = _norm_ws(clean(t_node.title or ""))
-            full = f"{title}: {body}" if title and title.lower() not in body.lower() else body
-            if _emit_cross(
-                eff_edge.target_doc_id,
-                eff_edge.target_page,
-                "CrossRef",
-                eff_edge.ref,
-                full,
-                eff_edge.target_verbatim,
-            ):
-                emitted = True
-        else:
-            for pg in _pick_attachment_pages(t_doc, eff_edge.target_page, query_terms):
-                if (max_chars - used_chars) < 60:
-                    break
-                v_line = None
-                for raw_ln in (pg.text or "").splitlines():
-                    cand_v = _verify_line_in_doc(raw_ln.strip(), [pg], t_doc.pages)
-                    if cand_v:
-                        v_line = cand_v
-                        break
-                if not v_line:
-                    continue
-                if _emit_cross(
-                    eff_edge.target_doc_id,
-                    pg.number,
-                    "CrossRef",
-                    eff_edge.ref,
-                    pg.text or "",
-                    v_line,
-                ):
-                    emitted = True
-                break  # one top-ranked page per attachment unless needed
-
-        if emitted:
-            pulled_resolved.append(eff_edge)
-            # Hop 2: follow further resolved gaps inside the target attachment if budget remains
-            if depth + 1 <= max_depth:
-                for sub_edge in corpus.resolved_by_doc.get(eff_edge.target_doc_id, ()):
-                    if (max_chars - used_chars) < 60:
-                        break
-                    _pull_edge(sub_edge, depth + 1)
+        _closure_pull_edge(edge, depth, {
+            "corpus": corpus, "clean": clean, "max_chars": max_chars,
+            "max_depth": max_depth, "query_terms": query_terms,
+            "used_fn": lambda: used_chars, "emit_fn": _emit_cross,
+            "pulled_resolved": pulled_resolved,
+        })
 
     for edge in doc_resolved:
         if (max_chars - used_chars) < 60:

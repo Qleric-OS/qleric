@@ -1,45 +1,16 @@
-"""Compositional rule-exception-basket programs: pure-data AST + compiler.
+"""Compositional rule-exception-basket programs: AST, compiler & $0 evaluator.
 
-Leg 39.1. Typed, JSON-portable nodes for nested legal/financial rules of the form
-"prohibited unless Exception E, capped at the greater of $X and Y% of
-Metric M as measured before giving effect to E, provided Condition C
-holds as of Date D":
-
-* ``base_rule``: ``ALLOW`` | ``DENY`` | ``REQUIRE`` at the root.
-* ``exceptions``: ordered hierarchical carve-outs (and
-  carve-outs-of-carve-outs) via nesting; each carries an explicit
-  ``effect``, ``condition_ids`` guards, an optional ``basket_id`` cap,
-  and an optional ``temporal_window_id``.
-* ``baskets``: ``per_item_cap`` and/or ``aggregate_cap`` expression
-  trees over ``qleric.algebra`` plus sugar ``greater_of`` (-> ``max``),
-  ``lesser_of`` (-> ``min``), and cap-only ``pct_of``
-  (``[pct_expr, base_expr]`` -> ``mul``; distinct from the algebra
-  ``pct_of`` ratio op). ``cycle_mode`` is required and explicit:
-  ``pre_cap`` measures cap metrics before the guarded item is applied,
-  ``post_cap`` measures them after. Aggregation/evaluation of baskets
-  is a later slice; this compiler only validates and stores it.
-* ``conditions``: boolean/comparison guard expressions over algebra.
-* ``temporal_windows``: ``as_of``/``filed_as_of`` stamps plus optional
-  ``valid_from``/``valid_to`` bounds, normalized through
-  ``qleric.temporal.normalize_as_of``; :func:`resolve_temporal_window`
-  wires a window to ``qleric.temporal.resolve_as_of``.
-
-Fail-closed: unknown keys, duplicate ids, unresolved references,
-missing ``cycle_mode``/caps/effects, and arithmetic (non-boolean)
-condition roots all raise :class:`LogicError` at compile time. The
-program carries only lightweight optional metadata (``predicate``
-dict: ``predicate_id``/``name``/``statement``/``as_of_date``/
-``threshold_ast``); legacy ``{predicate: {...}}`` fixtures are
-accepted and reduced to that metadata.
+Pure-data AST & compiler live in :mod:`qleric.program_ir` (re-exported here);
+this module implements the deterministic $0 evaluator and :class:`ProgramTrace`.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import copy
 import json
 import re
 import time
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 from .algebra import (
     AlgebraError,
@@ -48,36 +19,30 @@ from .algebra import (
     evaluate_compiled,
     evaluate_derived_fields,
 )
-
-RULE_PROGRAM_VERSION = "1.0"
-RULE_UNDERSPECIFIED = "RULE_UNDERSPECIFIED"
-
-BASE_RULES = frozenset({"ALLOW", "DENY", "REQUIRE"})
-CYCLE_MODES = frozenset({"pre_cap", "post_cap"})
-
-MAX_EXCEPTION_DEPTH = 8
-_MAX_EXCEPTIONS = 64
-_MAX_BASKETS = 32
-_MAX_CONDITIONS = 64
-_MAX_WINDOWS = 32
-_MAX_REFS = 16
-_MAX_LABEL_LEN = 200
-
-_BOOL_OPS = frozenset({"gt", "ge", "lt", "le", "eq", "ne", "and", "or", "not"})
-
-_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,63}$")
-
-_PROGRAM_KEYS = frozenset({
-    "program_id", "base_rule", "exceptions", "baskets", "conditions",
-    "temporal_windows", "name", "statement", "as_of_date", "threshold_ast",
-    "predicate_id",
-})
-# Flat metadata beside a rule_program fragment, plus legacy predicate
-# fields accepted (and dropped) for backwards-compatible fixtures.
-_PREDICATE_KEYS = (
-    "predicate_id", "name", "statement", "polarity_mode", "target_entities",
-    "deontic_scope", "as_of_date", "threshold_ast", "exclusion_criteria",
-    "human_kappa_floor", "predicate_version",
+from .program_ir import (
+    ACTION_KINDS,
+    BASE_RULES,
+    CYCLE_MODES,
+    MAX_EXCEPTION_DEPTH,
+    RULE_PROGRAM_VERSION,
+    RULE_UNDERSPECIFIED,
+    AssumptionSpec,
+    BasketSpec,
+    ConditionSpec,
+    ExceptionSpec,
+    LogicError,
+    RuleProgram,
+    RuleProgramError,
+    TemporalWindowSpec,
+    _expand_cap_sugar,
+    _fail,
+    _sublimit_maps,
+    _validate_sublimit_links,
+    apply_assumptions,
+    bind_state_facts,
+    compile_rule_program,
+    resolve_temporal_window,
+    validate_rule_program,
 )
 
 __all__ = [
@@ -85,9 +50,11 @@ __all__ = [
     "RULE_UNDERSPECIFIED",
     "BASE_RULES",
     "CYCLE_MODES",
+    "ACTION_KINDS",
     "MAX_EXCEPTION_DEPTH",
     "LogicError",
     "RuleProgramError",
+    "AssumptionSpec",
     "ConditionSpec",
     "TemporalWindowSpec",
     "BasketSpec",
@@ -96,700 +63,9 @@ __all__ = [
     "compile_rule_program",
     "validate_rule_program",
     "resolve_temporal_window",
+    "apply_assumptions",
+    "bind_state_facts",
 ]
-
-
-class LogicError(ValueError):
-    """Raised when a rule program fails compile-time validation (fail-closed)."""
-
-    def __init__(self, message: str, *, code: str = RULE_UNDERSPECIFIED) -> None:
-        super().__init__(message)
-        self.code = code
-
-
-RuleProgramError = LogicError
-
-
-# ---------------------------------------------------------------------------
-# Typed nodes (pure data, JSON-portable)
-# ---------------------------------------------------------------------------
-
-@dataclass(frozen=True)
-class ConditionSpec:
-    """One boolean/comparison guard over an algebra expression."""
-
-    condition_id: str
-    expr: dict[str, Any]
-    label: str = ""
-    temporal_window_id: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "condition_id": self.condition_id,
-            "expr": self.expr,
-            "label": self.label,
-            "temporal_window_id": self.temporal_window_id,
-        }
-
-
-@dataclass(frozen=True)
-class TemporalWindowSpec:
-    """One bitemporal resolution window for ``qleric.temporal.resolve_as_of``."""
-
-    window_id: str
-    field: dict[str, Any]
-    as_of: str
-    filed_as_of: str | None = None
-    valid_from: str | None = None
-    valid_to: str | None = None
-    label: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "window_id": self.window_id,
-            "field": dict(self.field),
-            "as_of": self.as_of,
-            "filed_as_of": self.filed_as_of,
-            "valid_from": self.valid_from,
-            "valid_to": self.valid_to,
-            "label": self.label,
-        }
-
-
-@dataclass(frozen=True)
-class BasketSpec:
-    """Per-item and/or aggregate cap with an explicit measurement cycle.
-
-    ``sublimit_of`` names a parent basket when this basket is a
-    sublimit carved out of the parent commitment (e.g. a $250M
-    letter-of-credit sublimit inside a $700M revolver): items routed
-    here also count against every ancestor's ``aggregate_cap`` (see
-    :func:`evaluate_program`), never in place of the parent pool.
-    """
-
-    basket_id: str
-    cycle_mode: str
-    per_item_cap: dict[str, Any] | None = None
-    aggregate_cap: dict[str, Any] | None = None
-    condition_ids: tuple[str, ...] = ()
-    temporal_window_id: str | None = None
-    label: str = ""
-    sublimit_of: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "basket_id": self.basket_id,
-            "label": self.label,
-            "per_item_cap": self.per_item_cap,
-            "aggregate_cap": self.aggregate_cap,
-            "cycle_mode": self.cycle_mode,
-            "conditions": list(self.condition_ids),
-            "temporal_window_id": self.temporal_window_id,
-            "sublimit_of": self.sublimit_of,
-        }
-
-
-@dataclass(frozen=True)
-class ExceptionSpec:
-    """One ordered carve-out; ``exceptions`` nests carve-out-of-carve-outs."""
-
-    exception_id: str
-    effect: str
-    condition_ids: tuple[str, ...] = ()
-    basket_id: str | None = None
-    temporal_window_id: str | None = None
-    exceptions: tuple["ExceptionSpec", ...] = ()
-    label: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "exception_id": self.exception_id,
-            "label": self.label,
-            "effect": self.effect,
-            "conditions": list(self.condition_ids),
-            "basket_id": self.basket_id,
-            "temporal_window_id": self.temporal_window_id,
-            "exceptions": [e.to_dict() for e in self.exceptions],
-        }
-
-
-@dataclass(frozen=True)
-class RuleProgram:
-    """Compiled compositional rule program with optional metadata."""
-
-    program_id: str
-    predicate: dict[str, Any] = field(default_factory=dict)
-    base_rule: str = ""
-    exceptions: tuple[ExceptionSpec, ...] = ()
-    baskets: tuple[BasketSpec, ...] = ()
-    conditions: tuple[ConditionSpec, ...] = ()
-    temporal_windows: tuple[TemporalWindowSpec, ...] = ()
-    # id(expr) -> (expr_ref, compiled_expr). Holding expr_ref prevents id
-    # reuse; compiled program exprs are treated as immutable. compare/
-    # repr excluded so equality/to_dict are unaffected.
-    _expr_cache: dict[int, tuple[Any, dict[str, Any]]] = field(
-        default_factory=dict, compare=False, repr=False)
-    _static_refs: Any = field(default=None, compare=False, repr=False)
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "predicate", _compile_metadata(self.predicate))
-        _validate_sublimit_links(self.baskets)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "program_version": RULE_PROGRAM_VERSION,
-            "program_id": self.program_id,
-            "predicate": copy.deepcopy(self.predicate),
-            "base_rule": self.base_rule,
-            "exceptions": [e.to_dict() for e in self.exceptions],
-            "baskets": [b.to_dict() for b in self.baskets],
-            "conditions": [c.to_dict() for c in self.conditions],
-            "temporal_windows": [w.to_dict() for w in self.temporal_windows],
-        }
-
-    def window_by_id(self, window_id: str) -> TemporalWindowSpec | None:
-        for w in self.temporal_windows:
-            if w.window_id == window_id:
-                return w
-        return None
-
-    def condition_by_id(self, condition_id: str) -> ConditionSpec | None:
-        for c in self.conditions:
-            if c.condition_id == condition_id:
-                return c
-        return None
-
-    def basket_by_id(self, basket_id: str) -> BasketSpec | None:
-        for b in self.baskets:
-            if b.basket_id == basket_id:
-                return b
-        return None
-
-    def iter_exceptions(self) -> Iterator[tuple[int, ExceptionSpec]]:
-        """Yield ``(depth, spec)`` preorder; top-level exceptions are depth 1."""
-
-        def _walk(nodes: tuple[ExceptionSpec, ...], depth: int) -> Iterator[tuple[int, ExceptionSpec]]:
-            for node in nodes:
-                yield depth, node
-                yield from _walk(node.exceptions, depth + 1)
-
-        return _walk(self.exceptions, 1)
-
-    def find_exception(self, exception_id: str) -> ExceptionSpec | None:
-        for _, node in self.iter_exceptions():
-            if node.exception_id == exception_id:
-                return node
-        return None
-
-
-def resolve_temporal_window(window: TemporalWindowSpec, corpus: Any) -> dict[str, Any]:
-    """Resolve one compiled window via ``qleric.temporal.resolve_as_of``."""
-    from .temporal import resolve_as_of
-
-    return resolve_as_of(corpus, dict(window.field), window.as_of,
-                         filed_as_of=window.filed_as_of)
-
-
-# ---------------------------------------------------------------------------
-# Compiler helpers (fail-closed)
-# ---------------------------------------------------------------------------
-
-def _fail(reason: str) -> LogicError:
-    return LogicError(f"{RULE_UNDERSPECIFIED}: {reason}")
-
-
-def _check_id(raw: Any, label: str) -> str:
-    if not isinstance(raw, str) or not _ID_RE.match(raw):
-        raise _fail(f"{label} must match [A-Za-z0-9._-]{{1,64}}, got {raw!r}")
-    return raw
-
-
-def _check_label(raw: Any, label: str) -> str:
-    if raw is None:
-        return ""
-    if not isinstance(raw, str):
-        raise _fail(f"{label} must be a string, got {type(raw).__name__}")
-    out = " ".join(raw.strip().split())
-    if len(out) > _MAX_LABEL_LEN:
-        raise _fail(f"{label} exceeds {_MAX_LABEL_LEN} chars")
-    return out
-
-
-def _check_effect(raw: Any, label: str) -> str:
-    if not isinstance(raw, str) or raw.strip().upper() not in BASE_RULES:
-        raise _fail(f"{label} must be one of {sorted(BASE_RULES)}, got {raw!r}")
-    return raw.strip().upper()
-
-
-def _check_date(raw: Any, label: str) -> str:
-    if not isinstance(raw, str) or not raw.strip():
-        raise _fail(f"{label} must be a date string, got {raw!r}")
-    from .temporal import normalize_as_of
-
-    try:
-        return normalize_as_of(raw)
-    except ValueError:
-        raise _fail(f"{label} must be a parseable date, got {raw!r}") from None
-
-
-def _compile_metadata(raw: Any) -> dict[str, Any]:
-    """Lightweight optional ``RuleProgram.predicate`` metadata dict.
-
-    Keeps only ``predicate_id``/``name``/``statement``/``as_of_date``/
-    ``threshold_ast``. Legacy predicate dicts and objects with
-    ``to_dict()`` (old PredicateSpec) are reduced to those keys; all
-    other legacy fields are dropped, never validated.
-    """
-    if raw is None:
-        return {}
-    if not isinstance(raw, Mapping):
-        if hasattr(raw, "to_dict"):
-            raw = raw.to_dict()
-        else:
-            raise _fail(f"predicate metadata must be an object, got {type(raw).__name__}")
-    if not isinstance(raw, Mapping):
-        raise _fail(f"predicate metadata must be an object, got {type(raw).__name__}")
-    out: dict[str, Any] = {}
-    if raw.get("predicate_id") is not None:
-        out["predicate_id"] = _check_id(raw.get("predicate_id"), "predicate_id")
-    for key in ("name", "statement"):
-        val = raw.get(key)
-        if val is None:
-            continue
-        if not isinstance(val, str):
-            raise _fail(f"predicate {key} must be a string, got {type(val).__name__}")
-        collapsed = " ".join(val.strip().split())
-        if collapsed:
-            out[key] = collapsed
-    if raw.get("as_of_date") is not None:
-        out["as_of_date"] = _check_date(raw.get("as_of_date"), "predicate as_of_date")
-    thr = raw.get("threshold_ast")
-    if thr is not None:
-        if not isinstance(thr, dict):
-            raise _fail(f"predicate threshold_ast must be an algebra expression object, got {type(thr).__name__}")
-        try:
-            out["threshold_ast"] = compile_expr(thr)
-        except AlgebraError as e:
-            raise _fail(f"predicate threshold_ast is not algebra-compatible: {e}") from e
-    return out
-
-
-def _node_dict(raw: Any, label: str) -> dict[str, Any]:
-    if not isinstance(raw, dict):
-        raise _fail(f"{label} must be a JSON object/dict, got {type(raw).__name__}")
-    return raw
-
-
-def _unknown_keys(raw: dict[str, Any], allowed: frozenset[str], label: str) -> None:
-    unknown = set(raw) - allowed
-    if unknown:
-        raise _fail(f"{label} has unknown keys {sorted(unknown)}")
-
-
-def _check_list(raw: Any, label: str, cap: int) -> list[Any]:
-    if raw is None:
-        return []
-    if not isinstance(raw, list):
-        raise _fail(f"{label} must be a list, got {type(raw).__name__}")
-    if len(raw) > cap:
-        raise _fail(f"{label} exceeds {cap} entries")
-    return raw
-
-
-def _check_ref_list(raw: Any, label: str, *, known: frozenset[str] | set[str]) -> tuple[str, ...]:
-    if raw is None:
-        return ()
-    if not isinstance(raw, list):
-        raise _fail(f"{label} must be a list of id references, got {type(raw).__name__}")
-    if len(raw) > _MAX_REFS:
-        raise _fail(f"{label} exceeds {_MAX_REFS} references")
-    out: list[str] = []
-    seen: set[str] = set()
-    for item in raw:
-        ref = _check_id(item, f"{label} reference")
-        if ref in seen:
-            raise _fail(f"{label} duplicates reference {ref!r}")
-        if ref not in known:
-            raise _fail(f"{label} references unknown id {ref!r}")
-        seen.add(ref)
-        out.append(ref)
-    return tuple(out)
-
-
-def _check_ref(raw: Any, label: str, *, known: frozenset[str] | set[str]) -> str | None:
-    if raw is None:
-        return None
-    ref = _check_id(raw, label)
-    if ref not in known:
-        raise _fail(f"{label} references unknown id {ref!r}")
-    return ref
-
-
-def _claim_id(raw_id: str, seen: set[str], label: str) -> None:
-    if raw_id in seen:
-        raise _fail(f"duplicate {label} id {raw_id!r}")
-    seen.add(raw_id)
-
-
-def _sublimit_maps(baskets: Any) -> tuple[dict[str, tuple[str, ...]], dict[str, frozenset[str]]]:
-    """(ancestors, descendants) per basket from ``sublimit_of`` links.
-
-    Ancestors are ordered parent-first up to the root commitment.
-    Unknown parents and cycles (including self-reference) fail closed
-    with :class:`LogicError` at compile time.
-    """
-    basket_list = list(baskets or ())
-    by_id: dict[str, Any] = {}
-    for b in basket_list:
-        bid = getattr(b, "basket_id", None)
-        if bid is not None:
-            by_id[str(bid)] = b
-    ancestors: dict[str, tuple[str, ...]] = {}
-    for b in basket_list:
-        bid = str(getattr(b, "basket_id", ""))
-        chain: list[str] = []
-        seen = {bid}
-        cur = getattr(b, "sublimit_of", None)
-        while cur is not None:
-            cur_s = str(cur)
-            if cur_s in seen:
-                raise _fail(
-                    f"basket {bid!r} sublimit_of cycle detected at {cur_s!r}")
-            parent = by_id.get(cur_s)
-            if parent is None:
-                raise _fail(
-                    f"basket {bid!r} sublimit_of references unknown id {cur_s!r}")
-            seen.add(cur_s)
-            chain.append(cur_s)
-            cur = getattr(parent, "sublimit_of", None)
-        ancestors[bid] = tuple(chain)
-    descendants: dict[str, set[str]] = {bid: set() for bid in by_id}
-    for bid, chain in ancestors.items():
-        for anc in chain:
-            descendants.setdefault(anc, set()).add(bid)
-    return ancestors, {k: frozenset(v) for k, v in descendants.items()}
-
-
-def _validate_sublimit_links(baskets: Any) -> None:
-    """Fail closed on dangling or cyclic ``sublimit_of`` links."""
-    if any(getattr(b, "sublimit_of", None) is not None for b in (baskets or ())):
-        _sublimit_maps(baskets)
-
-
-def _expand_cap_sugar(node: Any, label: str) -> Any:
-    """Expand basket-cap sugar (``greater_of``/``lesser_of``/cap ``pct_of``)."""
-    if not isinstance(node, dict):
-        return node
-    keys = set(node)
-    if keys == {"greater_of"} or keys == {"lesser_of"}:
-        sugar = next(iter(keys))
-        args = node[sugar]
-        if not isinstance(args, list) or not args:
-            raise _fail(f"{label}: {sugar} requires a non-empty list of expressions")
-        return {"op": "max" if sugar == "greater_of" else "min",
-                "args": [_expand_cap_sugar(a, label) for a in args]}
-    if keys == {"pct_of"}:
-        val = node["pct_of"]
-        if isinstance(val, dict):
-            if set(val) - {"pct", "percent", "of", "base"}:
-                raise _fail(f"{label}: pct_of object form takes 'pct'/'percent' and 'of'/'base'")
-            pct = val.get("pct", val.get("percent"))
-            base = val.get("of", val.get("base"))
-            if pct is None or base is None:
-                raise _fail(f"{label}: pct_of object form requires a pct and a base expression")
-        elif isinstance(val, list) and len(val) == 2:
-            pct, base = val
-        else:
-            raise _fail(f"{label}: pct_of requires [pct_expr, base_expr] or {{pct, of}}")
-        # Cap sugar means "pct of base" (a product), unlike algebra pct_of.
-        return {"op": "mul", "args": [_expand_cap_sugar(pct, label),
-                                       _expand_cap_sugar(base, label)]}
-    out = dict(node)
-    if isinstance(out.get("args"), list):
-        out["args"] = [_expand_cap_sugar(a, label) for a in out["args"]]
-    for key in ("cond", "then", "else"):
-        if key in out:
-            out[key] = _expand_cap_sugar(out[key], label)
-    if len(out) == 1:
-        only = next(iter(out))
-        if isinstance(out[only], list):
-            out[only] = [_expand_cap_sugar(a, label) for a in out[only]]
-        elif isinstance(out[only], dict):
-            out[only] = _expand_cap_sugar(out[only], label)
-    return out
-
-
-def _compile_cap_expr(raw: Any, label: str) -> dict[str, Any]:
-    if not isinstance(raw, dict):
-        raise _fail(f"{label} must be an algebra expression object, got {type(raw).__name__}")
-    try:
-        compiled = compile_expr(_expand_cap_sugar(raw, label))
-    except AlgebraError as e:
-        raise _fail(f"{label} is not algebra-compatible: {e}") from e
-    if compiled.get("op") in _BOOL_OPS:
-        raise _fail(f"{label} must be a numeric cap expression, got boolean op {compiled.get('op')!r}")
-    if "const" in compiled and (compiled["const"] is None or isinstance(compiled["const"], bool)):
-        raise _fail(f"{label} must be a numeric cap expression, got const {compiled['const']!r}")
-    return compiled
-
-
-def _compile_condition_expr(raw: Any, label: str) -> dict[str, Any]:
-    if not isinstance(raw, dict):
-        raise _fail(f"{label} must be an algebra expression object, got {type(raw).__name__}")
-    try:
-        compiled = compile_expr(raw)
-    except AlgebraError as e:
-        raise _fail(f"{label} is not algebra-compatible: {e}") from e
-    if compiled.get("op") in _BOOL_OPS:
-        return compiled
-    if "const" in compiled and isinstance(compiled["const"], bool):
-        return compiled
-    if "field" in compiled or "table" in compiled:
-        return compiled
-    raise _fail(f"{label} must be a boolean/comparison guard, got {compiled!r}")
-
-
-def _compile_window(raw: Any, seen: set[str]) -> TemporalWindowSpec:
-    node = _node_dict(raw, "temporal_windows entry")
-    _unknown_keys(node, frozenset({
-        "window_id", "field", "as_of", "filed_as_of", "valid_from", "valid_to", "label",
-    }), "temporal window")
-    window_id = _check_id(node.get("window_id"), "temporal window window_id")
-    _claim_id(window_id, seen, "temporal window")
-    field_raw = node.get("field")
-    if isinstance(field_raw, str):
-        if not field_raw.strip():
-            raise _fail("temporal window field must be a non-empty name or field object")
-        field: dict[str, Any] = {"name": field_raw.strip()}
-    elif isinstance(field_raw, dict):
-        if not isinstance(field_raw.get("name"), str) or not field_raw.get("name", "").strip():
-            raise _fail("temporal window field object requires a non-empty 'name'")
-        field = dict(field_raw)
-    else:
-        raise _fail(f"temporal window field must be a name or field object, got {field_raw!r}")
-    as_of = _check_date(node.get("as_of"), "temporal window as_of")
-    filed_raw = node.get("filed_as_of")
-    filed_as_of = _check_date(filed_raw, "temporal window filed_as_of") if filed_raw is not None else None
-    from_raw = node.get("valid_from")
-    valid_from = _check_date(from_raw, "temporal window valid_from") if from_raw is not None else None
-    to_raw = node.get("valid_to")
-    valid_to = _check_date(to_raw, "temporal window valid_to") if to_raw is not None else None
-    if valid_from is not None and valid_to is not None and valid_from > valid_to:
-        raise _fail(f"temporal window {window_id!r}: valid_from {valid_from} after valid_to {valid_to}")
-    return TemporalWindowSpec(
-        window_id=window_id,
-        field=field,
-        as_of=as_of,
-        filed_as_of=filed_as_of,
-        valid_from=valid_from,
-        valid_to=valid_to,
-        label=_check_label(node.get("label"), "temporal window label"),
-    )
-
-
-def _compile_condition(raw: Any, seen: set[str], window_ids: set[str]) -> ConditionSpec:
-    node = _node_dict(raw, "conditions entry")
-    _unknown_keys(node, frozenset({
-        "condition_id", "expr", "label", "temporal_window_id",
-    }), "condition")
-    condition_id = _check_id(node.get("condition_id"), "condition condition_id")
-    _claim_id(condition_id, seen, "condition")
-    if "expr" not in node:
-        raise _fail(f"condition {condition_id!r} requires an 'expr' boolean/comparison guard")
-    return ConditionSpec(
-        condition_id=condition_id,
-        expr=_compile_condition_expr(node["expr"], f"condition {condition_id!r} expr"),
-        label=_check_label(node.get("label"), "condition label"),
-        temporal_window_id=_check_ref(
-            node.get("temporal_window_id"), "condition temporal_window_id", known=window_ids),
-    )
-
-
-def _compile_basket(
-    raw: Any,
-    seen: set[str],
-    condition_ids: set[str],
-    window_ids: set[str],
-) -> BasketSpec:
-    node = _node_dict(raw, "baskets entry")
-    _unknown_keys(node, frozenset({
-        "basket_id", "label", "per_item_cap", "aggregate_cap", "cycle_mode",
-        "conditions", "temporal_window_id", "sublimit_of",
-    }), "basket")
-    basket_id = _check_id(node.get("basket_id"), "basket basket_id")
-    _claim_id(basket_id, seen, "basket")
-    cycle_raw = node.get("cycle_mode")
-    if not isinstance(cycle_raw, str) or cycle_raw.strip().lower() not in CYCLE_MODES:
-        raise _fail(
-            f"basket {basket_id!r} requires explicit cycle_mode one of "
-            f"{sorted(CYCLE_MODES)}, got {cycle_raw!r}")
-    per_item = node.get("per_item_cap")
-    aggregate = node.get("aggregate_cap")
-    if per_item is None and aggregate is None:
-        raise _fail(f"basket {basket_id!r} requires at least one of per_item_cap/aggregate_cap")
-    sublimit_raw = node.get("sublimit_of")
-    sublimit_of = (
-        _check_id(sublimit_raw, f"basket {basket_id!r} sublimit_of")
-        if sublimit_raw is not None else None)
-    return BasketSpec(
-        basket_id=basket_id,
-        cycle_mode=cycle_raw.strip().lower(),
-        per_item_cap=(
-            _compile_cap_expr(per_item, f"basket {basket_id!r} per_item_cap")
-            if per_item is not None else None),
-        aggregate_cap=(
-            _compile_cap_expr(aggregate, f"basket {basket_id!r} aggregate_cap")
-            if aggregate is not None else None),
-        condition_ids=_check_ref_list(
-            node.get("conditions"), f"basket {basket_id!r} conditions", known=condition_ids),
-        temporal_window_id=_check_ref(
-            node.get("temporal_window_id"), f"basket {basket_id!r} temporal_window_id",
-            known=window_ids),
-        sublimit_of=sublimit_of,
-        label=_check_label(node.get("label"), "basket label"),
-    )
-
-
-def _compile_exception(
-    raw: Any,
-    *,
-    depth: int,
-    seen: set[str],
-    condition_ids: set[str],
-    basket_ids: set[str],
-    window_ids: set[str],
-    counter: list[int],
-) -> ExceptionSpec:
-    if depth > MAX_EXCEPTION_DEPTH:
-        raise _fail(f"exception nesting exceeds depth {MAX_EXCEPTION_DEPTH}")
-    counter[0] += 1
-    if counter[0] > _MAX_EXCEPTIONS:
-        raise _fail(f"exceptions exceed {_MAX_EXCEPTIONS} nodes")
-    node = _node_dict(raw, "exceptions entry")
-    _unknown_keys(node, frozenset({
-        "exception_id", "label", "effect", "conditions", "basket_id",
-        "temporal_window_id", "exceptions",
-    }), "exception")
-    exception_id = _check_id(node.get("exception_id"), "exception exception_id")
-    _claim_id(exception_id, seen, "exception")
-    if "effect" not in node:
-        raise _fail(f"exception {exception_id!r} requires an explicit effect (ALLOW | DENY | REQUIRE)")
-    nested_raw = _check_list(node.get("exceptions"), f"exception {exception_id!r} exceptions",
-                             _MAX_EXCEPTIONS)
-    return ExceptionSpec(
-        exception_id=exception_id,
-        effect=_check_effect(node.get("effect"), f"exception {exception_id!r} effect"),
-        condition_ids=_check_ref_list(
-            node.get("conditions"), f"exception {exception_id!r} conditions",
-            known=condition_ids),
-        basket_id=_check_ref(
-            node.get("basket_id"), f"exception {exception_id!r} basket_id", known=basket_ids),
-        temporal_window_id=_check_ref(
-            node.get("temporal_window_id"), f"exception {exception_id!r} temporal_window_id",
-            known=window_ids),
-        exceptions=tuple(
-            _compile_exception(
-                child, depth=depth + 1, seen=seen, condition_ids=condition_ids,
-                basket_ids=basket_ids, window_ids=window_ids, counter=counter)
-            for child in nested_raw),
-        label=_check_label(node.get("label"), "exception label"),
-    )
-
-
-# ---------------------------------------------------------------------------
-# Compiler entry points
-# ---------------------------------------------------------------------------
-
-def compile_rule_program(raw: Any) -> RuleProgram:
-    """Validate a raw dict into a ``RuleProgram``; fail closed.
-
-    Accepts the canonical ``{program_id, predicate, base_rule, ...}``
-    shape, a clean flat shape (``statement``/``as_of_date``/
-    ``threshold_ast`` beside ``base_rule``), flat fields beside a
-    ``rule_program`` fragment, or an already-compiled ``to_dict()``
-    payload (recompilation is idempotent). Predicate metadata is
-    optional and reduced by :func:`_compile_metadata`.
-    """
-    if isinstance(raw, RuleProgram):
-        return raw
-    if not isinstance(raw, dict):
-        raise _fail(f"rule program must be a JSON object/dict, got {type(raw).__name__}")
-    work: dict[str, Any] = dict(raw)
-    frag = work.pop("rule_program", None)
-    if frag is not None:
-        if not isinstance(frag, dict):
-            raise _fail(f"rule_program must be a JSON object/dict, got {type(frag).__name__}")
-        merged: dict[str, Any] = dict(frag)
-        for key in (*_PROGRAM_KEYS, "program_version", "predicate"):
-            if key in work:
-                merged[key] = work.pop(key)
-        if any(key in work for key in _PREDICATE_KEYS):
-            # Flat top-level predicate fields win over an embedded copy.
-            merged.pop("predicate", None)
-        work = {**work, **merged}
-    predicate_present = "predicate" in work
-    if predicate_present:
-        predicate_raw = work.pop("predicate")
-        if any(key in work for key in _PREDICATE_KEYS):
-            raise _fail("'predicate' object and flat predicate fields are ambiguous; send one")
-    else:
-        predicate_raw = {key: work.pop(key) for key in _PREDICATE_KEYS if key in work}
-    version = work.pop("program_version", None)
-    if version is not None and version != RULE_PROGRAM_VERSION:
-        raise _fail(f"unsupported program_version {version!r}")
-    unknown = set(work) - _PROGRAM_KEYS
-    if unknown:
-        raise _fail(f"rule program has unknown keys {sorted(unknown)}")
-    metadata = _compile_metadata(predicate_raw)
-    program_id = _check_id(work.get("program_id", metadata.get("predicate_id")), "program_id")
-    if "base_rule" not in work:
-        raise _fail("base_rule is required (ALLOW | DENY | REQUIRE)")
-    base_rule = _check_effect(work.get("base_rule"), "base_rule")
-
-    seen_windows: set[str] = set()
-    windows = tuple(
-        _compile_window(w, seen_windows)
-        for w in _check_list(work.get("temporal_windows"), "temporal_windows", _MAX_WINDOWS))
-    seen_conditions: set[str] = set()
-    conditions = tuple(
-        _compile_condition(c, seen_conditions, seen_windows)
-        for c in _check_list(work.get("conditions"), "conditions", _MAX_CONDITIONS))
-    seen_baskets: set[str] = set()
-    baskets = tuple(
-        _compile_basket(b, seen_baskets, seen_conditions, seen_windows)
-        for b in _check_list(work.get("baskets"), "baskets", _MAX_BASKETS))
-    # Parent refs may point at later-declared baskets; validate the
-    # whole link graph (unknown ids, self-loops, cycles) now that every
-    # basket id is known.
-    _validate_sublimit_links(baskets)
-    seen_exceptions: set[str] = set()
-    counter = [0]
-    exceptions = tuple(
-        _compile_exception(
-            e, depth=1, seen=seen_exceptions, condition_ids=seen_conditions,
-            basket_ids=seen_baskets, window_ids=seen_windows, counter=counter)
-        for e in _check_list(work.get("exceptions"), "exceptions", _MAX_EXCEPTIONS))
-
-    return RuleProgram(
-        program_id=program_id,
-        predicate=metadata,
-        base_rule=base_rule,
-        exceptions=exceptions,
-        baskets=baskets,
-        conditions=conditions,
-        temporal_windows=windows,
-    )
-
-
-def validate_rule_program(raw: Any) -> dict[str, Any]:
-    """Non-raising validation: {ok, code, reason, program?}."""
-    try:
-        program = compile_rule_program(raw)
-    except LogicError as e:
-        return {"ok": False, "code": e.code, "reason": str(e)}
-    except ValueError as e:
-        return {"ok": False, "code": RULE_UNDERSPECIFIED, "reason": str(e)}
-    return {"ok": True, "code": "RULE_OK", "reason": "", "program": program.to_dict()}
 
 # ---------------------------------------------------------------------------
 # Slice 39.2: deterministic $0 evaluator, ProgramTrace
@@ -1483,6 +759,40 @@ def _eval_cap(ctx: _Ctx, cap_expr: Any, cap_fields: dict[str, dict[str, Any]],
 _AMOUNT_LEAF: dict[str, Any] = {"field": "__basket_amount__"}
 
 
+def _basket_relevant_items(ctx: _Ctx, basket: BasketSpec, items_all: list[dict[str, Any]],
+                           entry: dict[str, Any], bid: str) -> list[tuple[dict[str, Any], bool, str | None]]:
+    # (item, is_direct, routed_from): an item tagged with a descendant
+    # sublimit basket counts toward this ancestor's aggregate pool
+    # only (never its per-item cap); direct and untagged items count
+    # toward both caps exactly as before sublimits existed.
+    relevant: list[tuple[dict[str, Any], bool, str | None]] = []
+    for idx, item in enumerate(items_all):
+        iid = _item_id_of(item, idx)
+        item_bid = item.get("basket_id")
+        is_direct = True
+        routed_from: str | None = None
+        if item_bid is not None and str(item_bid) != bid:
+            if bid in ctx.sublimit_ancestors.get(str(item_bid), ()):
+                is_direct = False
+                routed_from = str(item_bid)
+            else:
+                entry["excluded_items"].append({"item_id": iid, "reason": "basket_mismatch"})
+                continue
+        if _is_struck_record(item):
+            ctx.excluded_struck.append({
+                "ref": iid, "source": "item", "basket_id": bid,
+                "doc_id": item.get("doc_id"), "page_number": item.get("page_number"),
+                "verbatim": (str(item.get("verbatim"))[:300] if item.get("verbatim") else None),
+            })
+            entry["excluded_items"].append({"item_id": iid, "reason": "struck"})
+            continue
+        if item.get("active") is False:
+            entry["excluded_items"].append({"item_id": iid, "reason": "inactive"})
+            continue
+        relevant.append((item, is_direct, routed_from))
+    return relevant
+
+
 def _eval_basket(ctx: _Ctx, basket: BasketSpec, items_all: list[dict[str, Any]],
                  item_expr: Any, is_winning: bool) -> dict[str, Any]:
     bid = basket.basket_id
@@ -1522,35 +832,7 @@ def _eval_basket(ctx: _Ctx, basket: BasketSpec, items_all: list[dict[str, Any]],
         if val is False:
             entry["status"] = "condition_false"
             return entry
-    # (item, is_direct, routed_from): an item tagged with a descendant
-    # sublimit basket counts toward this ancestor's aggregate pool
-    # only (never its per-item cap); direct and untagged items count
-    # toward both caps exactly as before sublimits existed.
-    relevant: list[tuple[dict[str, Any], bool, str | None]] = []
-    for idx, item in enumerate(items_all):
-        iid = _item_id_of(item, idx)
-        item_bid = item.get("basket_id")
-        is_direct = True
-        routed_from: str | None = None
-        if item_bid is not None and str(item_bid) != bid:
-            if bid in ctx.sublimit_ancestors.get(str(item_bid), ()):
-                is_direct = False
-                routed_from = str(item_bid)
-            else:
-                entry["excluded_items"].append({"item_id": iid, "reason": "basket_mismatch"})
-                continue
-        if _is_struck_record(item):
-            ctx.excluded_struck.append({
-                "ref": iid, "source": "item", "basket_id": bid,
-                "doc_id": item.get("doc_id"), "page_number": item.get("page_number"),
-                "verbatim": (str(item.get("verbatim"))[:300] if item.get("verbatim") else None),
-            })
-            entry["excluded_items"].append({"item_id": iid, "reason": "struck"})
-            continue
-        if item.get("active") is False:
-            entry["excluded_items"].append({"item_id": iid, "reason": "inactive"})
-            continue
-        relevant.append((item, is_direct, routed_from))
+    relevant = _basket_relevant_items(ctx, basket, items_all, entry, bid)
     item_ref_names = {"items", "amount", "value"}
     for it in items_all:
         item_ref_names |= {str(k) for k in it if str(k) not in _ITEM_META_KEYS}
@@ -1744,6 +1026,44 @@ def _eval_basket(ctx: _Ctx, basket: BasketSpec, items_all: list[dict[str, Any]],
     return entry
 
 
+def _eval_pre_struck(working: dict[str, Any], base_fields: dict[str, Any],
+                     struck_in: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Remove struck fact records from the working set; return (pre_struck, caller_struck)."""
+    pre_struck: list[dict[str, Any]] = []
+    for name in list(working):
+        rec = working[name]
+        if _is_struck_record(rec):
+            pre_struck.append({
+                "ref": name, "doc_id": rec.get("doc_id"), "page_number": rec.get("page_number"),
+                "unit_id": rec.get("unit_id") or rec.get("unit"),
+                "verbatim": (str(rec.get("verbatim"))[:300] if rec.get("verbatim") else None),
+                "source": "fact_record",
+            })
+            del working[name]
+            base_fields.pop(name, None)
+    return pre_struck, struck_in
+
+
+def _eval_temporal_rules(temporal_rules: Any, valid_as_of: Any, as_of: Any,
+                         filed_as_of: Any, eff_summary: bool) -> tuple[Any, Any, dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
+    """Normalize temporal-rule inputs: (eff_valid, eff_filed, rules_by_node, rules_snapshot)."""
+    eff_valid = _opt_eval_date(valid_as_of or as_of)
+    eff_filed = _opt_eval_date(filed_as_of)
+    rules_by_node: dict[str, list[dict[str, Any]]] = {}
+    rules_snapshot: list[dict[str, Any]] = []
+    for r in temporal_rules or []:
+        rd = r.to_dict() if hasattr(r, "to_dict") else (dict(r) if isinstance(r, Mapping) else None)
+        if rd is None:
+            continue
+        if not eff_summary:
+            rd = _jsonable(rd)
+            rules_snapshot.append(rd)
+        for key in ("node_id", "exception_id", "basket_id", "window_id", "section_id"):
+            if rd.get(key):
+                rules_by_node.setdefault(str(rd[key]), []).append(rd)
+    return eff_valid, eff_filed, rules_by_node, rules_snapshot
+
+
 def _assigned_breached(by_id: dict[str, Any], items_in: list[Any]) -> bool:
     # Explicit item->basket assignment asserts the operative pool; its
     # breach flips the verdict even if exception routing wins elsewhere.
@@ -1769,6 +1089,7 @@ def evaluate_program(
     docs: Any = None,
     temporal_rules: Sequence[Any] | None = None,
     summary_only: bool = False,
+    assumptions: Mapping[str, bool] | None = None,
 ) -> "ProgramTrace":
     """Evaluate a RuleProgram at $0 against grounded facts/tables.
 
@@ -1796,6 +1117,8 @@ def evaluate_program(
     t0 = time.perf_counter()
     eff_summary = bool(summary_only) and docs is None
     prog = compile_rule_program(program)
+    if prog.assumptions or assumptions:
+        prog = apply_assumptions(prog, assumptions)
     raw_fields: Any = fields if fields is not None else facts
     if isinstance(raw_fields, Mapping) and isinstance(raw_fields.get("fields"), Mapping) \
             and set(raw_fields) <= {"fields", "items", "tables_reconciliation", "item_expr"}:
@@ -1870,43 +1193,20 @@ def evaluate_program(
         snapshot_fields = _jsonable(norm_fields)
         working = copy.deepcopy(norm_fields)
         base_fields = copy.deepcopy(norm_fields)
-    pre_struck: list[dict[str, Any]] = []
-    for name in list(working):
-        rec = working[name]
-        if _is_struck_record(rec):
-            pre_struck.append({
-                "ref": name, "doc_id": rec.get("doc_id"), "page_number": rec.get("page_number"),
-                "unit_id": rec.get("unit_id") or rec.get("unit"),
-                "verbatim": (str(rec.get("verbatim"))[:300] if rec.get("verbatim") else None),
-                "source": "fact_record",
-            })
-            del working[name]
-            base_fields.pop(name, None)
-    caller_struck = struck_in
+    pre_struck, caller_struck = _eval_pre_struck(working, base_fields, struck_in)
     if derived_specs:
         try:
             derived = evaluate_derived_fields(
                 list(derived_specs), working, tables_reconciliation=tables_reconciliation)
         except AlgebraError as e:
-            if "cycle" in str(e).lower():
+            low = str(e).lower()
+            if "cycle" in low or "references itself" in low:
                 raise ProgramCycleError(f"{PROGRAM_CYCLE}: derived specs: {e}") from e
             raise
         working.update(derived)
 
-    eff_valid = _opt_eval_date(valid_as_of or as_of)
-    eff_filed = _opt_eval_date(filed_as_of)
-    rules_by_node: dict[str, list[dict[str, Any]]] = {}
-    rules_snapshot: list[dict[str, Any]] = []
-    for r in temporal_rules or []:
-        rd = r.to_dict() if hasattr(r, "to_dict") else (dict(r) if isinstance(r, Mapping) else None)
-        if rd is None:
-            continue
-        if not eff_summary:
-            rd = _jsonable(rd)
-            rules_snapshot.append(rd)
-        for key in ("node_id", "exception_id", "basket_id", "window_id", "section_id"):
-            if rd.get(key):
-                rules_by_node.setdefault(str(rd[key]), []).append(rd)
+    eff_valid, eff_filed, rules_by_node, rules_snapshot = _eval_temporal_rules(
+        temporal_rules, valid_as_of, as_of, filed_as_of, eff_summary)
     static_refs = prog._static_refs
     if static_refs is None:
         computed: set[str] = set()

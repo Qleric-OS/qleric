@@ -25,7 +25,7 @@ from ..layout.graph import (
     expand_dependency_closure,
 )
 from ..layout.tree import SectionNode, iter_nodes
-from ..resolve import _canon_sec_id, _extract_section_patches
+from .patches import _canon_sec_id, _extract_section_patches
 from .types import (
     VALID_ROLES,
     _QUALIFIER_RE,

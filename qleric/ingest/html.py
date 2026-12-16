@@ -8,7 +8,6 @@ from typing import Any
 
 from .errors import NoTextLayer
 from .provenance import PageImages, Provenance
-from .scripts import _scripts_of
 from .types import Document, Page, Table, TextBlock
 
 _SKIP_TAGS = frozenset({"script", "style", "noscript", "head", "title", "svg", "ix:header", "ix:hidden"})
@@ -47,6 +46,10 @@ class _HtmlCell:
     colspan: int
     rowspan: int
     tags: tuple[str, ...] = ()
+    ix_scale: int | None = None
+    ix_unit: str = ""
+    ix_decimals: str = ""
+    ix_sign: str = ""
 
 @dataclass
 class _HtmlTableFrame:
@@ -56,6 +59,7 @@ class _HtmlTableFrame:
     cur_row: list[_HtmlCell] | None = None
     cur_cell: dict[str, Any] | None = None
     in_thead: bool = False
+    preceding_context: str = ""
 class _DocHtmlParser(HTMLParser):
 
     def __init__(self) -> None:
@@ -70,6 +74,11 @@ class _DocHtmlParser(HTMLParser):
         self._cur_block_fs = 10.5
         self._table_stack: list[_HtmlTableFrame] = []
         self._ix_stack: list[str] = []
+        self._ix_meta_stack: list[dict[str, Any]] = []
+        # Heading-reset preceding-block context (H1.1): sibling blocks since
+        # the last h1-h4/section break; a banner never bleeds across either.
+        self._recent_blocks: list[str] = []
+        self._pending_heading_reset = False
         self._struck_stack: list[bool] = [False]
         self.struck_spans_raw: list[dict[str, Any]] = []
         self._struck_buf: list[str] = []
@@ -105,6 +114,27 @@ class _DocHtmlParser(HTMLParser):
         pg["y"] = y1 + 4.0
         self._cur_block_bold = False
         self._cur_block_fs = 10.5
+        if self._pending_heading_reset:
+            self._recent_blocks.clear()
+            self._pending_heading_reset = False
+        self._recent_blocks.append(txt)
+        del self._recent_blocks[:-3]
+
+    def _context_snapshot(self) -> str:
+        """Last <=3 sibling blocks (<=400 chars) since heading/section reset."""
+        out: list[str] = []
+        total = 0
+        for txt in reversed(self._recent_blocks[-3:]):
+            total += len(txt) + 1
+            if total > 401 and out:
+                break
+            out.append(txt)
+        out.reverse()
+        return "\n".join(out)[:400]
+
+    def _reset_context(self) -> None:
+        self._recent_blocks.clear()
+        self._pending_heading_reset = False
 
     def _append_text(self, text: str) -> None:
         if not text:
@@ -156,8 +186,25 @@ class _DocHtmlParser(HTMLParser):
         if t.startswith("ix:"):
             concept = (attr.get("name") or "").strip()
             self._ix_stack.append(concept)
+            _scale: int | None = None
+            _raw_scale = (attr.get("scale") or "").strip()
+            if _raw_scale:
+                try:
+                    _scale = int(float(_raw_scale))
+                except ValueError:
+                    _scale = None
+            _ix_meta = {
+                "scale": _scale,
+                "unit": (attr.get("unitref") or "").strip(),
+                "decimals": (attr.get("decimals") or "").strip(),
+                "sign": (attr.get("sign") or "").strip(),
+            }
+            self._ix_meta_stack.append(_ix_meta)
             if concept and self._table_stack and self._table_stack[-1].cur_cell is not None:
                 self._table_stack[-1].cur_cell.setdefault("tags", []).append(concept)
+            if self._table_stack and self._table_stack[-1].cur_cell is not None:
+                # First tagged fact in a cell owns its metadata (no nesting in EDGAR).
+                self._table_stack[-1].cur_cell.setdefault("ix", _ix_meta)
             parent_bold, parent_fs = self._style_stack[-1]
             self._style_stack.append((parent_bold, parent_fs))
             self._struck_stack.append(self._struck_stack[-1])
@@ -165,6 +212,7 @@ class _DocHtmlParser(HTMLParser):
 
         if style and _STYLE_PAGE_BREAK_RE.search(style) and not self._table_stack:
             self._flush_block()
+            self._reset_context()
             pg = self._cur_page()
             if pg["blocks"] or pg["tables"] or pg["table_lines"]:
                 self._new_page()
@@ -195,6 +243,7 @@ class _DocHtmlParser(HTMLParser):
             return
         if t == "hr" and not self._table_stack:
             self._flush_block()
+            self._reset_context()
             pg = self._cur_page()
             cls_attr = attr.get("class", "").lower()
             has_pb = ("break" in cls_attr) or bool(style and _STYLE_PAGE_BREAK_RE.search(style))
@@ -208,7 +257,10 @@ class _DocHtmlParser(HTMLParser):
                 self._table_stack[-1].has_nested = True
             else:
                 self._flush_block()
-            self._table_stack.append(_HtmlTableFrame(role=attr.get("role", "").lower()))
+            self._table_stack.append(_HtmlTableFrame(
+                role=attr.get("role", "").lower(),
+                preceding_context=self._context_snapshot() if not self._table_stack else "",
+            ))
             return
 
         if self._table_stack:
@@ -240,6 +292,10 @@ class _DocHtmlParser(HTMLParser):
 
         if t in _BLOCK_TAGS:
             self._flush_block()
+            if t in ("h1", "h2", "h3", "h4") and not self._table_stack:
+                # Set AFTER flushing the pre-heading block: that block belongs
+                # to the old section and must not consume the reset.
+                self._pending_heading_reset = True
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
         was_hidden = self._hidden_stack.pop() if self._hidden_stack else False
@@ -250,6 +306,8 @@ class _DocHtmlParser(HTMLParser):
         if t.startswith("ix:"):
             if self._ix_stack:
                 self._ix_stack.pop()
+            if self._ix_meta_stack:
+                self._ix_meta_stack.pop()
             if len(self._style_stack) > 1:
                 self._style_stack.pop()
             if len(self._struck_stack) > 1:
@@ -269,12 +327,17 @@ class _DocHtmlParser(HTMLParser):
                 # Soft hyphens are invisible wrap hints, never word breaks:
                 # "Accumu­lated" must stay one token for stub matching.
                 raw_txt = _WS_RE.sub(" ", "".join(frame.cur_cell["chunks"]).replace("\u00ad", "")).strip()
+                _ixm = frame.cur_cell.get("ix") or {}
                 cell = _HtmlCell(
                     text=raw_txt,
                     is_header=frame.cur_cell["is_header"],
                     colspan=frame.cur_cell["colspan"],
                     rowspan=frame.cur_cell["rowspan"],
                     tags=tuple(frame.cur_cell.get("tags") or ()),
+                    ix_scale=_ixm.get("scale"),
+                    ix_unit=str(_ixm.get("unit") or ""),
+                    ix_decimals=str(_ixm.get("decimals") or ""),
+                    ix_sign=str(_ixm.get("sign") or ""),
                 )
                 if frame.cur_row is not None:
                     frame.cur_row.append(cell)
@@ -307,6 +370,8 @@ class _DocHtmlParser(HTMLParser):
         self._append_text(data)
 
     def _emit_table_frame(self, frame: _HtmlTableFrame) -> None:
+        # A table is a context barrier: its banner must never bleed to the next.
+        self._reset_context()
         if not frame.rows:
             return
         if frame.has_nested or frame.role in ("presentation", "none"):
@@ -344,10 +409,13 @@ class _DocHtmlParser(HTMLParser):
             if tag:
                 self._cur_page().setdefault("fact_tags", []).append({"label": stub, "tag": tag})
 
-        grid, row_is_hdr = _expand_html_grid(frame.rows)
+        _has_ix = any(c.ix_scale is not None or c.ix_unit or c.ix_sign
+                      for _r in frame.rows for c in _r)
+        grid, row_is_hdr, meta_grid = _expand_html_grid(frame.rows, with_meta=_has_ix)
         if not grid:
             return
-        grid = _strip_empty_and_currency_cols(grid, row_is_hdr=row_is_hdr)
+        grid, meta_grid = _strip_empty_and_currency_cols(
+            grid, row_is_hdr=row_is_hdr, meta=meta_grid if _has_ix else None)
         if not grid or len(grid) < 2 or len(grid[0]) < 2 or _is_layout_grid(grid):
             self._flush_grid_as_blocks(grid)
             return
@@ -385,6 +453,11 @@ class _DocHtmlParser(HTMLParser):
                 rows=body,
                 cells=cells,
                 header_cells=header_cells,
+                preceding_context=frame.preceding_context,
+                cell_scales=tuple(tuple(m[0] for m in row) for row in meta_grid) if meta_grid else (),
+                cell_units=tuple(tuple(m[1] for m in row) for row in meta_grid) if meta_grid else (),
+                cell_decimals=tuple(tuple(m[2] for m in row) for row in meta_grid) if meta_grid else (),
+                cell_signs=tuple(tuple(m[3] for m in row) for row in meta_grid) if meta_grid else (),
             )
         )
         pg["table_lines"].append(" ".join(headers))
@@ -419,9 +492,13 @@ class _DocHtmlParser(HTMLParser):
             )
             pg["y"] = y1 + 4.0
 
-def _expand_html_grid(raw_rows: list[list[_HtmlCell]]) -> tuple[list[list[str]], list[bool]]:
-    """Expand colspan/rowspan cells into a rectangular string matrix and header-row flags."""
+_IX_EMPTY = (None, "", "", "")
+
+def _expand_html_grid(raw_rows: list[list[_HtmlCell]], *, with_meta: bool = True) -> tuple[list[list[str]], list[bool], list[list[tuple[int | None, str, str, str]]]]:
+    """Expand colspan/rowspan cells into a rectangular string matrix, header
+    flags, and the parallel iXBRL meta grid (scale, unit, decimals, sign)."""
     placed: dict[tuple[int, int], str] = {}
+    placed_meta: dict[tuple[int, int], tuple[int | None, str, str, str]] = {}
     row_is_hdr: dict[int, bool] = {}
     max_col = 0
     for r_idx, row in enumerate(raw_rows):
@@ -431,19 +508,41 @@ def _expand_html_grid(raw_rows: list[list[_HtmlCell]]) -> tuple[list[list[str]],
         for cell in row:
             while (r_idx, c_idx) in placed:
                 c_idx += 1
+            _meta = (cell.ix_scale, cell.ix_unit, cell.ix_decimals, cell.ix_sign) if with_meta else _IX_EMPTY
             for dr in range(cell.rowspan):
                 for dc in range(cell.colspan):
                     placed[(r_idx + dr, c_idx + dc)] = cell.text
+                    if with_meta:
+                        placed_meta[(r_idx + dr, c_idx + dc)] = _meta
                     if dr > 0 and cell.is_header and r_idx in row_is_hdr:
                         row_is_hdr[r_idx + dr] = True
             max_col = max(max_col, c_idx + cell.colspan)
             c_idx += cell.colspan
     nrows = (max((r for r, _ in placed), default=-1) + 1)
     if nrows <= 0 or max_col <= 0:
-        return [], []
+        return [], [], []
     grid = [[placed.get((r, c), "") for c in range(max_col)] for r in range(nrows)]
+    meta_grid = [[placed_meta.get((r, c), _IX_EMPTY) for c in range(max_col)] for r in range(nrows)] if with_meta else []
     hdr_flags = [row_is_hdr.get(r, r == 0) for r in range(nrows)]
-    return grid, hdr_flags
+    return grid, hdr_flags, meta_grid
+
+def _collapse_dup_cols_paired(work: list[list[str]], meta_work: list[list[tuple[int | None, str, str, str]]] | None) -> tuple[list[list[str]], list[list[tuple[int | None, str, str, str]]] | None]:
+    """_collapse_dup_cols on text, applying the identical keep-set to meta."""
+    if meta_work is None:
+        return _collapse_dup_cols(work), None
+    if not work or not work[0]:
+        return work, meta_work
+    ncols = len(work[0])
+    keep = [0]
+    for c in range(1, ncols):
+        prev = keep[-1]
+        if all(row[c] == row[prev] for row in work):
+            continue
+        keep.append(c)
+    if len(keep) == ncols:
+        return work, meta_work
+    return ([[row[c] for c in keep] for row in work],
+            [[row[c] if c < len(row) else _IX_EMPTY for c in keep] for row in meta_work])
 
 def _collapse_dup_cols(work: list[list[str]]) -> list[list[str]]:
     """Collapse consecutive columns that are identical in every row (colspan repeat artifacts)."""
@@ -461,10 +560,16 @@ def _collapse_dup_cols(work: list[list[str]]) -> list[list[str]]:
     return [[row[c] for c in keep] for row in work]
 
 def _strip_empty_and_currency_cols(grid: list[list[str]], *,
-                                    row_is_hdr: list[bool] | None = None) -> list[list[str]]:
-    """Drop empty spacer columns and merge EDGAR split currency/paren columns."""
+                                    row_is_hdr: list[bool] | None = None,
+                                    meta: list[list[tuple[int | None, str, str, str]]] | None = None) -> tuple[list[list[str]], list[list[tuple[int | None, str, str, str]]]]:
+    """Drop empty spacer columns and merge EDGAR split currency/paren columns.
+
+    The parallel iXBRL meta grid follows the identical column decisions; a
+    fused currency+number column keeps the NUMBER column's meta."""
     if not grid:
-        return []
+        return [], []
+    if meta is not None and len(meta) != len(grid):
+        meta = [[_IX_EMPTY] * len(row) for row in grid]
     flags = row_is_hdr if row_is_hdr and len(row_is_hdr) == len(grid) else [r == 0 for r in range(len(grid))]
     body_rows = [r for r, is_h in enumerate(flags) if not is_h]
     if not body_rows:
@@ -472,9 +577,13 @@ def _strip_empty_and_currency_cols(grid: list[list[str]], *,
     ncols = len(grid[0])
     keep_cols = [c for c in range(ncols) if any(row[c].strip() for row in grid)]
     if not keep_cols:
-        return []
-    work = _collapse_dup_cols([[row[c].strip() for c in keep_cols] for row in grid])
+        return [], []
+    work, mwork = _collapse_dup_cols_paired(
+        [[row[c].strip() for c in keep_cols] for row in grid],
+        [[(meta[r][c] if c < len(meta[r]) else _IX_EMPTY) for c in keep_cols] for r in range(len(grid))] if meta is not None else None,
+    )
     merged_cols: list[list[str]] = []
+    merged_meta: list[list[tuple[int | None, str, str, str]]] = []
     c = 0
     ncols = len(work[0])
 
@@ -490,6 +599,7 @@ def _strip_empty_and_currency_cols(grid: list[list[str]], *,
             nxt = [work[r][c + 1] for r in range(len(work))]
             fused = [(nxt[r] if flags[r] and nxt[r] else (f"{col_vals[r]}{nxt[r]}".strip() if col_vals[r] else nxt[r]))
                      for r in range(len(work))]
+            fused_meta = [mwork[r][c + 1] for r in range(len(work))] if mwork is not None else []
             c_prev = c + 1
             c += 2
             while c < ncols:
@@ -501,6 +611,8 @@ def _strip_empty_and_currency_cols(grid: list[list[str]], *,
                 else:
                     break
             merged_cols.append(fused)
+            if mwork is not None:
+                merged_meta.append(fused_meta)
             continue
         if (merged_cols and all(not work[r][c] for r in body_rows)
                 and all((not work[r][c]) or (not merged_cols[-1][r]) or work[r][c] == merged_cols[-1][r] for r, is_h in enumerate(flags) if is_h)):
@@ -515,10 +627,17 @@ def _strip_empty_and_currency_cols(grid: list[list[str]], *,
             c += 1
             continue
         merged_cols.append(col_vals)
+        if mwork is not None:
+            merged_meta.append([mwork[r][c] for r in range(len(work))])
         c += 1
     out = [[merged_cols[ci][r] for ci in range(len(merged_cols))] for r in range(len(work))]
-    out = _collapse_dup_cols(out)
-    return [row for row in out if any(cell for cell in row)]
+    if mwork is None:
+        out = _collapse_dup_cols(out)
+        return [row for row in out if any(cell for cell in row)], []
+    out_meta = [[merged_meta[ci][r] for ci in range(len(merged_meta))] for r in range(len(work))]
+    out, out_meta = _collapse_dup_cols_paired(out, out_meta)
+    keep_rows = [r for r, row in enumerate(out) if any(cell for cell in row)]
+    return [out[r] for r in keep_rows], [out_meta[r] for r in keep_rows]
 
 def _is_layout_grid(grid: list[list[str]]) -> bool:
     """Reject 2-col narrative/bullet indent tables disguised as HTML tables."""
@@ -568,6 +687,11 @@ def parse_html(data: bytes) -> Document:
                     rows=tbl.rows,
                     cells=tbl.cells,
                     header_cells=tbl.header_cells,
+                    preceding_context=tbl.preceding_context,
+                    cell_scales=tbl.cell_scales,
+                    cell_units=tbl.cell_units,
+                    cell_decimals=tbl.cell_decimals,
+                    cell_signs=tbl.cell_signs,
                 )
             )
         pages.append(Page(number=pno, text=pg_text, blocks=blocks))
@@ -576,16 +700,11 @@ def parse_html(data: bytes) -> Document:
     if not pages or not any(p.text.strip() for p in pages):
         raise NoTextLayer("No readable text or tables found in HTML input.")
 
-    got = [_scripts_of(p.text, set()) for p in pages]
-    scripts = [g[0] for g in got]
-    shares = [round(g[1], 3) for g in got]
     prov = Provenance(
         parser="html",
         sparse_pages=(),
         reading_order=tuple(["legacy"] * len(pages)),
         images=tuple(PageImages(total=0, placements=()) for _ in pages),
-        scripts=tuple(scripts),
-        cjk_share=tuple(shares),
     )
     fact_tags: list[dict[str, str]] = []
     for _pg in parser.pages:

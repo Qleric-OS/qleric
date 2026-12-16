@@ -1,0 +1,1294 @@
+"""stacking module (split from qleric/solve.py; see __init__)."""
+from __future__ import annotations
+
+import itertools
+import math
+from typing import Any, Mapping, Sequence
+from ..algebra import evaluate
+from ..program import RuleProgram, apply_assumptions, compile_rule_program, evaluate_program
+from .common import SOLVE_UNDERSPECIFIED, SOLVE_VERSION, SolveError, _fail, _finite_float, _round6
+from .simulate import _extract_boundaries, _norm_iso_date, _shift_iso
+from .tipping import _tip_is_num
+
+
+class _StackingPathList(list):
+    """list of path dicts carrying solve metadata as attributes."""
+
+
+_STK_EVAL_KEYS = frozenset({
+    "tables_reconciliation", "item_expr", "derived_specs", "holes",
+    "struck_spans", "temporal_rules", "docs",
+})
+_STK_DEFAULT_MAX_VERIFICATIONS = 512
+
+
+def _stk_fail(message: str) -> SolveError:
+    return _fail(f"{SOLVE_UNDERSPECIFIED}: {message}")
+
+
+def _stk_cap_sig(cap: Any) -> tuple[str | None, str | None, str | None]:
+    if not isinstance(cap, Mapping):
+        return (None, None, None)
+    kind = cap.get("kind") or None
+    currency = cap.get("currency") or None
+    if kind == "money" and currency is None:
+        currency = cap.get("unit") or None
+    if currency is not None:
+        currency = str(currency).strip().upper() or None
+    unit = cap.get("unit") if kind == "number" else None
+    if unit is not None:
+        unit = str(unit).strip() or None
+    return (str(kind) if kind else None, currency, unit)
+
+
+def _stk_fmt_num(value: float) -> str:
+    s = f"{float(value):.6f}".rstrip("0").rstrip(".")
+    return s if s and s != "-0" else "0"
+
+
+def _stk_format_amount(value: float, cap: Any) -> str:
+    """Amount string the algebra parser reads back at the cap's type."""
+    num = _stk_fmt_num(value)
+    if not isinstance(cap, Mapping):
+        return num
+    kind = cap.get("kind")
+    if kind == "money":
+        currency = str(cap.get("currency") or cap.get("unit") or "USD").strip().upper()
+        return f"{currency} {num}"
+    if kind == "pct":
+        return f"{num}%"
+    if kind == "dur":
+        unit = str(cap.get("unit") or "days").strip() or "days"
+        return f"{num} {unit}"
+    if kind == "number":
+        unit = str(cap.get("unit") or "").strip()
+        return f"{num} {unit}".strip()
+    return num
+
+
+def _stk_parse_anchor(raw: Any) -> tuple[float | None, tuple[str | None, str | None, str | None] | None]:
+    if raw is None:
+        return None, None
+    if isinstance(raw, bool):
+        raise _stk_fail(f"anchor threshold must be numeric, got {raw!r}")
+    if isinstance(raw, (int, float)):
+        return _round6(_finite_float(raw, "anchor_threshold")), None
+    if isinstance(raw, Mapping) and "value" in raw \
+            and not ({"op", "const", "field", "table"} & set(raw)):
+        val = raw.get("value")
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            raise _stk_fail(f"anchor threshold record needs a numeric value, got {raw!r}")
+        sig = _stk_cap_sig({"kind": raw.get("kind"), "currency": raw.get("currency"),
+                            "unit": raw.get("unit")})
+        return _round6(float(val)), (sig if sig != (None, None, None) else None)
+    expr = raw if isinstance(raw, Mapping) else {"const": raw}
+    try:
+        res = evaluate(expr, {})
+    except Exception as exc:
+        raise _stk_fail(f"anchor threshold {raw!r} does not resolve: {exc}") from exc
+    val = res.get("value")
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise _stk_fail(f"anchor threshold {raw!r} resolved to non-numeric {val!r}")
+    sig = _stk_cap_sig(res)
+    return _round6(float(val)), (sig if sig != (None, None, None) else None)
+
+
+def _stk_setup(program: Any, facts: Any, fields: Any, valid_as_of: Any, as_of: Any,
+               filed_as_of: Any, anchor_threshold: Any, root_threshold: Any,
+               threshold: Any, dates: Any, max_paths: Any, eval_kw: dict[str, Any],
+               max_verifications: Any) -> dict[str, Any]:
+    kw = dict(eval_kw)
+    if anchor_threshold is None:
+        anchor_threshold = root_threshold
+    if anchor_threshold is None:
+        anchor_threshold = threshold
+    for alias in ("root_cap", "anchor_cap"):
+        if anchor_threshold is None and alias in kw:
+            anchor_threshold = kw.pop(alias)
+        else:
+            kw.pop(alias, None)
+    if dates is None:
+        for alias in ("regime_dates", "valid_as_ofs"):
+            if alias in kw:
+                dates = kw.pop(alias)
+                break
+    if max_paths is None or isinstance(max_paths, bool) \
+            or not isinstance(max_paths, (int, float)):
+        for alias in ("limit", "top_k"):
+            if alias in kw:
+                max_paths = kw.pop(alias)
+                break
+        else:
+            kw.pop("limit", None)
+            kw.pop("top_k", None)
+    max_paths_v: int | None
+    if max_paths is None:
+        max_paths_v = 64
+    elif isinstance(max_paths, bool) or not isinstance(max_paths, (int, float)) \
+            or int(max_paths) != max_paths or int(max_paths) < 0:
+        raise _stk_fail(f"max_paths must be a non-negative integer or None, got {max_paths!r}")
+    else:
+        max_paths_v = int(max_paths)
+    if max_verifications is None:
+        for alias in ("verification_budget",):
+            if alias in kw:
+                max_verifications = kw.pop(alias)
+                break
+    if max_verifications is None:
+        max_verifications_v = _STK_DEFAULT_MAX_VERIFICATIONS
+    elif isinstance(max_verifications, bool) or not isinstance(max_verifications, (int, float)) \
+            or int(max_verifications) < 0:
+        raise _stk_fail(f"max_verifications must be a non-negative integer, got {max_verifications!r}")
+    else:
+        max_verifications_v = int(max_verifications)
+    base_items = kw.pop("items", None)
+    if base_items:
+        raise _stk_fail("items= is not accepted here: capacity is computed from an "
+                        "empty base and a fresh routed witness is built per path")
+    kw.pop("date_range", None)
+    assumptions = kw.pop("assumptions", None)
+    unknown = sorted(set(kw) - _STK_EVAL_KEYS)
+    if unknown:
+        raise _stk_fail(f"unknown argument(s) {unknown}")
+    eval_pass = {k: kw[k] for k in kw if k in _STK_EVAL_KEYS}
+    prog = program if isinstance(program, RuleProgram) else compile_rule_program(program)
+    if prog.assumptions or assumptions:
+        prog = apply_assumptions(prog, assumptions)
+    eff_facts = facts if facts is not None else fields
+    explicit_date: str | None = None
+    explicit_dates: list[str | None] | None = None
+    if dates is not None:
+        if not isinstance(dates, (list, tuple)):
+            raise _stk_fail(f"dates must be a list of dates, got {dates!r}")
+        explicit_dates = [None if d is None else _norm_iso_date(d, "dates entry")
+                          for d in dates]
+    raw_date = valid_as_of if valid_as_of is not None else as_of
+    if isinstance(raw_date, (list, tuple)):
+        if explicit_dates is None:
+            explicit_dates = [None if d is None else _norm_iso_date(d, "valid_as_of entry")
+                              for d in raw_date]
+    elif raw_date is not None:
+        explicit_date = _norm_iso_date(raw_date, "valid_as_of")
+    filed = _norm_iso_date(filed_as_of, "filed_as_of") if filed_as_of is not None else None
+    anchor_val, anchor_sig = _stk_parse_anchor(anchor_threshold)
+    return {
+        "prog": prog, "facts": eff_facts if eff_facts is not None else {},
+        "explicit_date": explicit_date, "explicit_dates": explicit_dates,
+        "filed_as_of": filed, "anchor_value": anchor_val, "anchor_sig": anchor_sig,
+        "max_paths": max_paths_v, "max_verifications": max_verifications_v,
+        "eval_kw": eval_pass,
+    }
+
+
+def _stk_regime_dates(cfg: Mapping[str, Any]) -> list[str | None]:
+    if cfg.get("explicit_dates") is not None:
+        seen: list[str | None] = []
+        for d in cfg["explicit_dates"]:
+            if d not in seen:
+                seen.append(d)
+        return seen if seen else [None]
+    if cfg.get("explicit_date") is not None:
+        return [cfg["explicit_date"]]
+    _boundaries, dates = _extract_boundaries(
+        cfg["prog"], cfg["eval_kw"].get("temporal_rules"), None, None)
+    return list(dates) if dates else [None]
+
+
+def _stk_subtree_ids(prog: RuleProgram) -> dict[str, frozenset[str]]:
+    out: dict[str, frozenset[str]] = {}
+
+    def _walk(node: Any) -> frozenset[str]:
+        ids = {node.exception_id}
+        for child in node.exceptions:
+            ids |= _walk(child)
+        out[node.exception_id] = frozenset(ids)
+        return out[node.exception_id]
+
+    for top in prog.exceptions:
+        _walk(top)
+    return out
+
+
+def _stk_chunks(aggregate: float | None, per_item: float | None) -> list[float]:
+    if aggregate is None:
+        return [per_item if per_item is not None else 1.0]
+    if aggregate <= 0:
+        return [0.0]
+    if per_item is None or per_item <= 0:
+        return [aggregate]
+    if aggregate / per_item > 1000:
+        return [aggregate]
+    out: list[float] = []
+    remaining = float(aggregate)
+    while remaining > 1e-9:
+        take = _round6(min(float(per_item), remaining))
+        out.append(take)
+        remaining = _round6(remaining - take)
+        if len(out) > 10000:  # pragma: no cover - guarded by the ratio check
+            break
+    return out or [0.0]
+
+
+def _stk_item_expr_fields(eval_kw: Mapping[str, Any]) -> set[str]:
+    expr = eval_kw.get("item_expr")
+    if expr is None:
+        return set()
+    try:
+        from ..algebra import collect_leaf_refs, compile_expr
+
+        compiled = compile_expr(expr)
+        return {str(x.get("field") or x.get("table"))
+                for x in collect_leaf_refs(compiled)
+                if (x.get("field") or x.get("table"))}
+    except Exception:
+        return set()
+
+
+def _stk_fact_keys(facts: Any) -> set[str]:
+    if isinstance(facts, Mapping):
+        inner = facts.get("fields")
+        if isinstance(inner, Mapping) and set(facts) <= {"fields", "items", "tables_reconciliation", "item_expr"}:
+            return {str(k) for k in inner}
+        return {str(k) for k in facts}
+    return set()
+
+
+def _stk_component_items(cand: Mapping[str, Any], item_fields: set[str],
+                         fact_keys: set[str]) -> list[dict[str, Any]]:
+    bid = cand.get("basket_id")
+    if bid is None:
+        return []
+    cap = cand.get("_agg_cap") or cand.get("_per_cap")
+    amounts = _stk_chunks(cand.get("_aggregate_value"), cand.get("_per_item_value"))
+    extra = {name for name in item_fields if name not in fact_keys}
+    items: list[dict[str, Any]] = []
+    for i, amt in enumerate(amounts):
+        item: dict[str, Any] = {
+            "item_id": f"{bid}-{i + 1}",
+            "amount": _stk_format_amount(float(amt), cap),
+            "basket_id": bid,
+        }
+        for name in sorted(extra):
+            item[name] = _stk_format_amount(float(amt), cap)
+        items.append(item)
+    return items
+
+
+def _stk_chain_of(cand: Mapping[str, Any]) -> tuple[str, ...]:
+    if cand.get("basket_id") is None:
+        return ()
+    return (str(cand["basket_id"]),) + tuple(str(a) for a in (cand.get("_ancestors") or ()))
+
+
+def _stk_capped_agg(cand: Mapping[str, Any]) -> float | None:
+    """Own aggregate cap capped by every ancestor pool (None=unbounded)."""
+    vals = [float(v) for v in [cand.get("_aggregate_value")]
+            + list((cand.get("_ancestor_agg") or {}).values())
+            if _tip_is_num(v)]
+    return _round6(min(vals)) if vals else None
+
+
+def _stk_capped_single(cand: Mapping[str, Any]) -> float | None:
+    """Max single transaction routed via ``cand``.
+
+    Sublimit-routed singles also consume ancestor aggregate pools, so
+    an ancestor cap bounds the single; independent candidates keep
+    their own per-item/aggregate single exactly as before.
+    """
+    own = cand.get("_max_single")
+    if not cand.get("_ancestors"):
+        return own
+    vals = [float(v) for v in [own]
+            + list((cand.get("_ancestor_agg") or {}).values())
+            if _tip_is_num(v)]
+    return _round6(min(vals)) if vals else None
+
+
+def _stk_subset_capacity(subset: Sequence[Mapping[str, Any]]) -> float | None:
+    """Max total routed amount over ``subset`` under sublimit pools.
+
+    Laminar pools: a subset node's direct items may fill its own pool,
+    so its subtree capacity is its aggregate cap (None=unbounded),
+    while a virtual (non-subset) ancestor caps the sum of its subtree
+    at its own pool. Returns None when unbounded. Never double-counts
+    a sublimit on top of its parent (parent+sublimit is impossible).
+    """
+    if any(c.get("basket_id") is None for c in subset):
+        return None
+    cands = [c for c in subset if c.get("basket_id") is not None]
+    if not cands:
+        return 0.0
+    pool: dict[str, Any] = {}
+    in_subset: set[str] = set()
+    parent: dict[str, str | None] = {}
+    for cand in cands:
+        bid = str(cand["basket_id"])
+        in_subset.add(bid)
+        own = cand.get("_aggregate_value")
+        pool[bid] = _round6(float(own)) if _tip_is_num(own) else None
+        chain = _stk_chain_of(cand)
+        for i, node in enumerate(chain):
+            parent[node] = chain[i + 1] if i + 1 < len(chain) else None
+            if node not in pool:
+                aval = (cand.get("_ancestor_agg") or {}).get(node)
+                pool[node] = _round6(float(aval)) if _tip_is_num(aval) else None
+    children: dict[str, list[str]] = {node: [] for node in pool}
+    roots: list[str] = []
+    for node, par in parent.items():
+        if par is None or par not in children:
+            roots.append(node)
+        else:
+            children[par].append(node)
+
+    def _cap(node: str, stack: frozenset[str]) -> float | None:
+        if node in stack:  # compile-time validation prevents cycles
+            own_v = pool.get(node)
+            return _round6(float(own_v)) if _tip_is_num(own_v) else None
+        child_vals = [_cap(ch, stack | {node}) for ch in children.get(node, [])]
+        if node in in_subset:
+            own_v = pool.get(node)
+            return _round6(float(own_v)) if _tip_is_num(own_v) else None
+        p = pool.get(node)
+        if any(v is None for v in child_vals):
+            return _round6(float(p)) if _tip_is_num(p) else None
+        total = _round6(sum(float(v) for v in child_vals))
+        return total if not _tip_is_num(p) else _round6(min(float(p), total))
+
+    total_cap = 0.0
+    for root in roots:
+        v = _cap(root, frozenset())
+        if v is None:
+            return None
+        total_cap = _round6(total_cap + float(v))
+    return total_cap
+
+
+def _stk_coupled_items(subset: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Witness items for a sublimit-coupled subset, pool-feasible.
+
+    Deepest baskets are served first within every pool on their chain,
+    then rootward direct fills top the routed total up to the subset
+    capacity; every claimed basket keeps at least one item.
+    """
+    cands = [dict(c) for c in subset if c.get("basket_id") is not None]
+    if not cands:
+        return []
+    pool: dict[str, float | None] = {}
+    for cand in cands:
+        own = cand.get("_aggregate_value")
+        pool[str(cand["basket_id"])] = _round6(float(own)) if _tip_is_num(own) else None
+        for aid, aval in (cand.get("_ancestor_agg") or {}).items():
+            if str(aid) not in pool:
+                pool[str(aid)] = _round6(float(aval)) if _tip_is_num(aval) else None
+    chains = {str(c["basket_id"]): _stk_chain_of(c) for c in cands}
+    alloc: dict[str, float] = {str(c["basket_id"]): 0.0 for c in cands}
+
+    def _usage(node: str) -> float:
+        return _round6(sum(alloc[str(c["basket_id"])] for c in cands
+                           if node in chains[str(c["basket_id"])]))
+
+    def _room(cand: Mapping[str, Any]) -> float:
+        room = math.inf
+        for node in chains[str(cand["basket_id"])]:
+            p = pool.get(node)
+            if p is not None:
+                room = min(room, float(p) - _usage(node))
+        return room
+
+    def _take(cand: Mapping[str, Any], want: float) -> None:
+        if want <= 0:
+            return
+        room = _room(cand)
+        add = want if math.isinf(room) else min(want, room)
+        if add > 0:
+            bid = str(cand["basket_id"])
+            alloc[bid] = _round6(alloc[bid] + add)
+
+    deepest_first = sorted(cands, key=lambda c: len(c.get("_ancestors") or ()),
+                           reverse=True)
+    for cand in deepest_first:  # $1 tokens so every claimed basket routes
+        eff = _stk_capped_agg(cand)
+        if eff is not None:
+            token = min(1.0, float(eff))
+        elif _tip_is_num(cand.get("_per_item_value")):
+            token = min(1.0, float(cand["_per_item_value"]))
+        else:
+            token = 1.0
+        _take(cand, token)
+    for cand in deepest_first:
+        eff = _stk_capped_agg(cand)
+        if eff is not None:
+            want = float(eff) - alloc[str(cand["basket_id"])]
+        elif _tip_is_num(cand.get("_per_item_value")):
+            want = float(cand["_per_item_value"]) - alloc[str(cand["basket_id"])]
+        else:
+            continue
+        _take(cand, want)
+    assign = _stk_subset_capacity(subset)
+    if assign is not None:
+        for cand in sorted(cands, key=lambda c: len(c.get("_ancestors") or ())):
+            current = _round6(sum(alloc.values()))
+            if assign is None or current >= assign - 1e-9:
+                break
+            _take(cand, float(assign) - current)
+    items: list[dict[str, Any]] = []
+    for cand in cands:
+        bid = str(cand["basket_id"])
+        cap = cand.get("_agg_cap") or cand.get("_per_cap")
+        amounts = _stk_chunks(_round6(alloc[bid]), cand.get("_per_item_value"))
+        for i, amt in enumerate(amounts):
+            items.append({
+                "item_id": f"{bid}-{i + 1}",
+                "amount": _stk_format_amount(float(amt), cap),
+                "basket_id": bid,
+            })
+    return items
+
+
+def _stk_public_component(cand: Mapping[str, Any]) -> dict[str, Any]:
+    per_v = cand.get("_per_item_value")
+    agg_v = cand.get("_aggregate_value")
+    single = _stk_capped_single(cand)
+    sig = cand.get("_sig") or (None, None, None)
+    uncapped = bool(cand.get("basket_id") is None or agg_v is None)
+    return {
+        "basket_id": cand.get("basket_id"),
+        "exception_id": cand.get("exception_id"),
+        "exception_ids": list(cand.get("exception_ids") or []),
+        "label": cand.get("label") or "",
+        "cycle_mode": cand.get("cycle_mode"),
+        "sublimit_of": cand.get("_sublimit_of"),
+        "sublimit_ancestors": list(cand.get("_ancestors") or ()),
+        "per_item_cap": per_v,
+        "per_item_cap_value": per_v,
+        "aggregate_cap": agg_v,
+        "aggregate_cap_value": agg_v,
+        "capped_aggregate_capacity": _stk_capped_agg(cand),
+        "per_item_max": single,
+        "max_single": single,
+        "max_single_transaction": single,
+        "aggregate_capacity": agg_v,
+        "capacity": agg_v if agg_v is not None else "UNBOUNDED",
+        "capacity_status": "UNBOUNDED" if agg_v is None else "FINITE",
+        "unbounded": agg_v is None,
+        "uncapped": uncapped,
+        "kind": sig[0], "currency": sig[1], "unit": sig[2],
+        "cap": (cand.get("_agg_cap") or cand.get("_per_cap")),
+        "per_item_cap_expr": cand.get("_per_expr"),
+        "aggregate_cap_expr": cand.get("_agg_expr"),
+        "witness_total": None, "witness_headroom": None, "witness_cap_value": None,
+    }
+
+
+def _stk_probe_candidates(prog: RuleProgram, payload: Mapping[str, Any],
+                          ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    branches = {str(b.get("node_id")): b for b in (payload.get("branches") or [])
+                if isinstance(b, Mapping)}
+    basket_entries = {str(b.get("basket_id")): b for b in (payload.get("baskets") or [])
+                      if isinstance(b, Mapping)}
+    candidates: list[dict[str, Any]] = []
+    by_basket: dict[str, dict[str, Any]] = {}
+    excluded: list[dict[str, Any]] = []
+    notes: list[str] = []
+    if prog.base_rule == "ALLOW" and not payload.get("winning_node_id"):
+        # Un-overridden base ALLOW is an uncapped permission, exactly
+        # like a basketless ALLOW exception. An active winning
+        # exception (allow or deny) means the base rule does not govern.
+        if str(payload.get("outcome") or "") == "ALLOW" \
+                and str(payload.get("verdict") or "") == "COMPLIANT_CERTIFIED" \
+                and not payload.get("errors"):
+            candidates.append({
+                "exception_id": prog.program_id,
+                "exception_ids": [prog.program_id],
+                "basket_id": None, "label": "base_rule", "cycle_mode": None,
+                "_per_item_value": None, "_aggregate_value": None, "_max_single": None,
+                "_per_cap": None, "_agg_cap": None, "_per_expr": None, "_agg_expr": None,
+                "_sig": (None, None, None),
+            })
+        elif str(payload.get("outcome") or "") == "ALLOW":
+            excluded.append({"exception_id": prog.program_id, "basket_id": None,
+                             "reason": f"base_rule_uncertified:{payload.get('verdict')}",
+                             "status": "NEEDS_REVIEW", "capacity": None})
+    for _depth, exc in prog.iter_exceptions():
+        if exc.effect != "ALLOW":
+            continue
+        branch = branches.get(exc.exception_id)
+        base_excl = {"exception_id": exc.exception_id, "basket_id": exc.basket_id}
+        if branch is None:
+            excluded.append({**base_excl, "reason": "missing_branch",
+                             "status": "NEEDS_REVIEW", "capacity": None})
+            continue
+        bstatus = str(branch.get("status") or "")
+        if bstatus == "needs_review":
+            # Uncertified guard leaf: distinct from a guard that is false.
+            excluded.append({**base_excl, "reason": f"guard_uncertified:{branch.get('reason')}",
+                             "status": "NEEDS_REVIEW", "capacity": None})
+            continue
+        if bstatus != "active":
+            excluded.append({**base_excl, "reason": f"branch_{bstatus}:{branch.get('reason')}",
+                             "status": "INACTIVE", "capacity": 0.0})
+            continue
+        if str(branch.get("outcome_effect") or "") != "ALLOW":
+            excluded.append({**base_excl,
+                             "reason": f"descendant_overrides_to_{branch.get('outcome_effect')}",
+                             "status": "INACTIVE", "capacity": 0.0})
+            continue
+        if exc.basket_id is None:
+            cand = {
+                "exception_id": exc.exception_id, "exception_ids": [exc.exception_id],
+                "basket_id": None, "label": exc.label, "cycle_mode": None,
+                "_per_item_value": None, "_aggregate_value": None, "_max_single": None,
+                "_per_cap": None, "_agg_cap": None, "_per_expr": None, "_agg_expr": None,
+                "_sig": (None, None, None),
+            }
+            candidates.append(cand)
+            continue
+        basket = prog.basket_by_id(exc.basket_id)
+        entry = basket_entries.get(exc.basket_id) or {}
+        per_sub = entry.get("per_item") if isinstance(entry.get("per_item"), Mapping) else None
+        agg_sub = entry.get("aggregate") if isinstance(entry.get("aggregate"), Mapping) else None
+        per_cap = per_sub.get("cap") if per_sub else None
+        agg_cap = agg_sub.get("cap") if agg_sub else None
+        if basket is not None and basket.per_item_cap is not None and per_cap is None:
+            excluded.append({**base_excl, "reason": "per_item_cap_unresolved",
+                             "status": "NEEDS_REVIEW", "capacity": None})
+            continue
+        if basket is not None and basket.aggregate_cap is not None and agg_cap is None:
+            excluded.append({**base_excl, "reason": "aggregate_cap_unresolved",
+                             "status": "NEEDS_REVIEW", "capacity": None})
+            continue
+        per_v = _round6(float(per_cap["value"])) if isinstance(per_cap, Mapping) else None
+        agg_v = _round6(float(agg_cap["value"])) if isinstance(agg_cap, Mapping) else None
+        if (per_v is not None and per_v < 0) or (agg_v is not None and agg_v < 0):
+            excluded.append({**base_excl, "reason": "negative_cap",
+                             "status": "NEEDS_REVIEW", "capacity": 0.0,
+                             "note": "negative cap clamped to zero capacity; no negative witness"})
+            notes.append(f"basket {exc.basket_id}: negative cap -> zero capacity, excluded")
+            continue
+        per_sig = _stk_cap_sig(per_cap)
+        agg_sig = _stk_cap_sig(agg_cap)
+        if per_cap is not None and agg_cap is not None and per_sig != agg_sig:
+            excluded.append({**base_excl, "reason": "per_item_aggregate_kind_mismatch",
+                             "status": "NEEDS_REVIEW", "capacity": None})
+            continue
+        sig = agg_sig if agg_cap is not None else per_sig
+        # Sublimit lineage: ancestor aggregate pools also bound every
+        # amount routed here, whether or not the ancestor is itself a
+        # stacking candidate in the subset being priced.
+        sub_top = getattr(basket, "sublimit_of", None) if basket else None
+        anc_chain: list[str] = []
+        anc_agg: dict[str, Any] = {}
+        if sub_top is not None:
+            _seen = {str(exc.basket_id)}
+            _cur: Any = sub_top
+            while _cur is not None and str(_cur) not in _seen:
+                _seen.add(str(_cur))
+                anc_chain.append(str(_cur))
+                _aent = basket_entries.get(str(_cur)) or {}
+                _asub = _aent.get("aggregate") if isinstance(
+                    _aent.get("aggregate"), Mapping) else None
+                _acap = _asub.get("cap") if _asub else None
+                _aval = _acap.get("value") if isinstance(_acap, Mapping) else None
+                anc_agg[str(_cur)] = (_round6(float(_aval))
+                                      if _tip_is_num(_aval) else None)
+                _ab = prog.basket_by_id(str(_cur))
+                _cur = getattr(_ab, "sublimit_of", None) if _ab else None
+        cand = {
+            "exception_id": exc.exception_id, "exception_ids": [exc.exception_id],
+            "basket_id": exc.basket_id,
+            "label": (basket.label if basket else "") or exc.label,
+            "cycle_mode": basket.cycle_mode if basket else None,
+            "_per_item_value": per_v, "_aggregate_value": agg_v,
+            "_max_single": per_v if per_v is not None else agg_v,
+            "_per_cap": dict(per_cap) if isinstance(per_cap, Mapping) else None,
+            "_agg_cap": dict(agg_cap) if isinstance(agg_cap, Mapping) else None,
+            "_per_expr": basket.per_item_cap if basket else None,
+            "_agg_expr": basket.aggregate_cap if basket else None,
+            "_sig": sig,
+            "_sublimit_of": sub_top,
+            "_ancestors": tuple(anc_chain),
+            "_ancestor_agg": anc_agg,
+        }
+        existing = by_basket.get(exc.basket_id)
+        if existing is not None:
+            # Shared basket_id: one capacity pool, counted once.
+            existing["exception_ids"].append(exc.exception_id)
+            notes.append(f"basket {exc.basket_id}: shared by {existing['exception_ids']}, counted once")
+            continue
+        by_basket[exc.basket_id] = cand
+        candidates.append(cand)
+    return candidates, excluded, notes
+
+
+def _stk_verify(prog: RuleProgram, facts: Any, items: list[dict[str, Any]],
+                subset: Sequence[Mapping[str, Any]], valid_as_of: str | None,
+                filed_as_of: str | None, eval_kw: Mapping[str, Any]) -> tuple[bool, dict[str, Any]]:
+    claimed_baskets = [c["basket_id"] for c in subset if c.get("basket_id") is not None]
+    claimed_exceptions: list[str] = []
+    for c in subset:
+        claimed_exceptions.extend(c.get("exception_ids") or [])
+    counts: dict[str, int] = {}
+    for it in items:
+        if it.get("basket_id") is not None:
+            counts[str(it["basket_id"])] = counts.get(str(it["basket_id"]), 0) + 1
+    try:
+        trace = evaluate_program(
+            prog, facts, items=[dict(i) for i in items],
+            valid_as_of=valid_as_of, filed_as_of=filed_as_of, **dict(eval_kw))
+        payload = trace.payload
+    except Exception as exc:
+        return False, {"ok": False, "error": f"{type(exc).__name__}: {exc}",
+                       "outcome": None, "verdict": None,
+                       "witness_mode": "single_call_strong"}
+    by_basket = {str(b.get("basket_id")): b for b in (payload.get("baskets") or [])
+                 if isinstance(b, Mapping)}
+    by_branch = {str(b.get("node_id")): b for b in (payload.get("branches") or [])
+                 if isinstance(b, Mapping)}
+    basket_details: dict[str, Any] = {}
+    baskets_ok = True
+    for bid in claimed_baskets:
+        entry = by_basket.get(str(bid)) or {}
+        basket_details[str(bid)] = {
+            "status": entry.get("status"), "breached": bool(entry.get("breached")),
+            "cap_value": entry.get("cap_value"), "total": entry.get("total"),
+            "headroom": entry.get("headroom"),
+            "item_count": counts.get(str(bid), 0),
+        }
+        if entry.get("status") != "ok" or entry.get("breached") \
+                or counts.get(str(bid), 0) < 1:
+            baskets_ok = False
+    branch_details: dict[str, Any] = {}
+    branches_ok = True
+    for eid in claimed_exceptions:
+        br = by_branch.get(str(eid)) or {}
+        branch_details[str(eid)] = {"status": br.get("status"),
+                                    "outcome_effect": br.get("outcome_effect")}
+        if br.get("status") != "active" or str(br.get("outcome_effect") or "") != "ALLOW":
+            branches_ok = False
+    ok = bool(payload.get("outcome") == "ALLOW"
+              and payload.get("verdict") == "COMPLIANT_CERTIFIED"
+              and baskets_ok and branches_ok
+              and not payload.get("errors"))
+    mode = "single_call_strong" if claimed_baskets else "uncapped_no_items"
+    return ok, {
+        "ok": ok, "outcome": payload.get("outcome"), "verdict": payload.get("verdict"),
+        "winning_basket_id": payload.get("winning_basket_id"),
+        "winning_node_id": payload.get("winning_node_id"),
+        "baskets": basket_details, "branches": branch_details,
+        "witness_mode": mode, "errors": payload.get("errors") or [],
+    }
+
+
+def _stk_subset_sort_key(subset: Sequence[Mapping[str, Any]]) -> tuple[Any, ...]:
+    cap_total = _stk_subset_capacity(subset)
+    agg_unbounded = cap_total is None
+    agg_sum = 0.0 if cap_total is None else float(cap_total)
+    per_unbounded = any(_stk_capped_single(c) is None for c in subset)
+    per_max = max((float(_stk_capped_single(c)) for c in subset
+                   if _tip_is_num(_stk_capped_single(c))), default=0.0)
+    ids = tuple(str(c.get("basket_id") or c.get("exception_id")) for c in subset)
+    return (1 if agg_unbounded else 0, agg_sum, 1 if per_unbounded else 0,
+            per_max, len(subset), ids)
+
+
+def _stk_make_path(subset: Sequence[Mapping[str, Any]], items: list[dict[str, Any]],
+                   detail: Mapping[str, Any], valid_as_of: str | None) -> dict[str, Any]:
+    components: list[dict[str, Any]] = []
+    for cand in subset:
+        comp = _stk_public_component(cand)
+        bid = cand.get("basket_id")
+        if bid is not None:
+            det = (detail.get("baskets") or {}).get(str(bid)) or {}
+            comp["witness_total"] = det.get("total")
+            comp["witness_headroom"] = det.get("headroom")
+            comp["witness_cap_value"] = det.get("cap_value")
+            comp["headroom"] = det.get("headroom")
+        components.append(comp)
+    agg_total = _stk_subset_capacity(subset)
+    per_unbounded = any(_stk_capped_single(c) is None for c in subset)
+    per_max = None if per_unbounded else _round6(max(
+        float(_stk_capped_single(c)) for c in subset
+        if _tip_is_num(_stk_capped_single(c))))
+    sig = subset[0].get("_sig") or (None, None, None) if subset else (None, None, None)
+    basket_ids = [c["basket_id"] for c in subset if c.get("basket_id") is not None]
+    exception_ids: list[str] = []
+    for c in subset:
+        exception_ids.extend(c.get("exception_ids") or [])
+    uncapped = any(comp["uncapped"] for comp in components)
+    sub_witnesses: dict[str, Any] = {}
+    for cand in subset:
+        key = str(cand.get("basket_id") or f"basketless:{cand.get('exception_id')}")
+        sub_witnesses[key] = [dict(i) for i in items
+                              if str(i.get("basket_id")) == key] \
+            if cand.get("basket_id") is not None else []
+    heads = {str(c["basket_id"]): c.get("headroom") for c in components
+             if c.get("basket_id") is not None}
+    caps = {str(c["basket_id"]): {
+        "per_item_cap": c.get("per_item_cap"), "aggregate_cap": c.get("aggregate_cap"),
+        "cap": c.get("cap"), "witness_total": c.get("witness_total"),
+        "headroom": c.get("headroom"), "cap_value": c.get("witness_cap_value"),
+    } for c in components if c.get("basket_id") is not None}
+    path_key = "+".join(str(b) for b in basket_ids) or "+".join(exception_ids)
+    return {
+        "path_id": path_key,
+        "basket_ids": basket_ids, "baskets": list(basket_ids),
+        "exception_ids": exception_ids,
+        "components": components, "per_basket": components,
+        "size": len(subset), "basket_count": len(basket_ids),
+        "per_item_max": per_max, "per_item_capacity": per_max,
+        "max_single_transaction": per_max,
+        "aggregate_capacity": agg_total, "aggregate_max": agg_total,
+        "stacked_capacity": agg_total, "total_capacity": agg_total,
+        "max_capacity": agg_total,
+        "capacity": agg_total if agg_total is not None else "UNBOUNDED",
+        "capacity_status": "UNBOUNDED" if agg_total is None else "FINITE",
+        "unbounded": agg_total is None,
+        "unbounded_aggregate": agg_total is None,
+        "uncapped": uncapped,
+        "kind": sig[0], "currency": sig[1], "unit": sig[2],
+        "items": [dict(i) for i in items],
+        "witness_items": [dict(i) for i in items],
+        "witness": [dict(i) for i in items],
+        "sub_witnesses": sub_witnesses,
+        "witness_mode": detail.get("witness_mode") or "single_call_strong",
+        "verified": True, "verification": detail,
+        "valid_as_of": valid_as_of,
+        "caps": caps, "headrooms": heads, "heads": dict(heads),
+    }
+
+
+def _stk_path_agg_key(path: Mapping[str, Any] | None) -> float:
+    if not path:
+        return 0.0
+    return math.inf if path.get("aggregate_capacity") is None else float(path["aggregate_capacity"])
+
+
+def _stk_path_per_key(path: Mapping[str, Any] | None) -> float:
+    if not path:
+        return 0.0
+    return math.inf if path.get("per_item_max") is None else float(path["per_item_max"])
+
+
+def _stk_compute_regime(cfg: Mapping[str, Any], valid_as_of: str | None) -> dict[str, Any]:
+    prog: RuleProgram = cfg["prog"]
+    facts = cfg["facts"]
+    filed = cfg["filed_as_of"]
+    eval_kw: dict[str, Any] = dict(cfg["eval_kw"])
+    probe_items = [{"item_id": f"__probe_{b.basket_id}", "amount": 0,
+                    "basket_id": b.basket_id} for b in prog.baskets]
+    try:
+        probe = evaluate_program(prog, facts, items=probe_items,
+                                 valid_as_of=valid_as_of, filed_as_of=filed, **eval_kw)
+        payload = probe.payload
+    except Exception as exc:
+        return {
+            "valid_as_of": valid_as_of, "filed_as_of": filed, "status": "NEEDS_REVIEW",
+            "paths": [], "best_path": None, "candidates": [],
+            "excluded": [{"exception_id": None, "basket_id": None,
+                          "reason": f"probe_failed:{type(exc).__name__}:{exc}",
+                          "status": "NEEDS_REVIEW", "capacity": None}],
+            "notes": [f"probe evaluation failed closed: {type(exc).__name__}: {exc}"],
+            "verification_count": 0, "truncated": False,
+            "probe_outcome": None, "probe_verdict": None,
+        }
+    candidates, excluded, notes = _stk_probe_candidates(prog, payload)
+    unresolved = any(e.get("status") == "NEEDS_REVIEW" for e in excluded)
+    item_fields = _stk_item_expr_fields(eval_kw)
+    fact_keys = _stk_fact_keys(facts)
+    for cand in candidates:
+        cand["_items"] = _stk_component_items(cand, item_fields, fact_keys)
+    groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    for cand in candidates:
+        groups.setdefault(tuple(cand.get("_sig") or (None, None, None)), []).append(cand)
+    subsets: list[tuple[dict[str, Any], ...]] = []
+    for group in groups.values():
+        n = len(group)
+        if n <= 12:
+            combos: list[tuple[int, ...]] = []
+            for r in range(1, n + 1):
+                combos.extend(itertools.combinations(range(n), r))
+        else:
+            seen_idx: set[tuple[int, ...]] = set()
+
+            def _add_idx(idxs: tuple[int, ...]) -> None:
+                key = tuple(sorted(idxs))
+                if key and key not in seen_idx:
+                    seen_idx.add(key)
+                    combos.append(key)
+
+            combos = []
+            for i in range(n):
+                _add_idx((i,))
+            for i, j in itertools.combinations(range(n), 2):
+                _add_idx((i, j))
+            _add_idx(tuple(range(n)))
+            for i in range(n):
+                _add_idx(tuple(k for k in range(n) if k != i))
+            by_agg = sorted(range(n), key=lambda i: (
+                group[i].get("_aggregate_value") is None,
+                group[i].get("_aggregate_value") or 0.0), reverse=True)
+            for k in range(3, n + 1):
+                _add_idx(tuple(by_agg[:k]))
+        for combo in combos:
+            if len(combo) == 1 and not cfg.get("include_singles", True):
+                continue
+            subsets.append(tuple(group[i] for i in combo))
+    subsets.sort(key=_stk_subset_sort_key, reverse=True)
+    paths: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
+    verifications = 0
+    truncated = False
+    max_paths: int | None = cfg.get("max_paths")
+    max_verifications: int = int(cfg.get("max_verifications") or 0)
+    for subset in subsets:
+        if max_paths is not None and len(paths) >= max_paths:
+            truncated = True
+            break
+        if verifications >= max_verifications:
+            truncated = True
+            break
+        verifications += 1
+        items: list[dict[str, Any]] = []
+        if any(c.get("_ancestors") for c in subset):
+            # Sublimit-coupled witness: full per-basket chunks would
+            # breach the shared ancestor pool and double-count.
+            items = _stk_coupled_items(subset)
+        else:
+            for cand in subset:
+                items.extend(dict(i) for i in (cand.get("_items") or []))
+        ok, detail = _stk_verify(prog, facts, items, subset, valid_as_of, filed, eval_kw)
+        if not ok:
+            if len(rejected) < 8:
+                rejected.append({
+                    "basket_ids": [c.get("basket_id") for c in subset],
+                    "exception_ids": [e for c in subset for e in (c.get("exception_ids") or [])],
+                    "outcome": detail.get("outcome"), "verdict": detail.get("verdict"),
+                    "error": detail.get("error"),
+                    "baskets": detail.get("baskets"),
+                })
+            continue
+        paths.append(_stk_make_path(subset, items, detail, valid_as_of))
+    paths.sort(key=lambda p: (_stk_path_agg_key(p), _stk_path_per_key(p), p.get("size") or 0),
+               reverse=True)
+    uncertain = unresolved or any(r.get("verdict") == "NEEDS_REVIEW" for r in rejected)
+    if paths:
+        status = "NEEDS_REVIEW" if uncertain else "OK"
+    else:
+        status = "NEEDS_REVIEW" if uncertain else "NO_ALLOW_PATH"
+    if truncated:
+        notes.append("subset search truncated by budget; results are the best verified so far")
+    return {
+        "valid_as_of": valid_as_of, "filed_as_of": filed, "status": status,
+        "paths": paths, "best_path": paths[0] if paths else None,
+        "candidates": [_stk_public_component(c) for c in candidates],
+        "excluded": excluded, "notes": notes, "rejected": rejected,
+        "verification_count": verifications, "truncated": truncated,
+        "probe_outcome": payload.get("outcome"), "probe_verdict": payload.get("verdict"),
+        "unresolved": unresolved,
+    }
+
+
+def _stk_regime_summary(regime: Mapping[str, Any]) -> dict[str, Any]:
+    best = regime.get("best_path") or {}
+    agg = best.get("aggregate_capacity") if best else None
+    has_path = bool(regime.get("best_path"))
+    return {
+        "valid_as_of": regime.get("valid_as_of"), "filed_as_of": regime.get("filed_as_of"),
+        "status": regime.get("status"),
+        "max_capacity": agg if has_path else (None if regime.get("status") == "NEEDS_REVIEW" else 0.0),
+        "capacity": (agg if agg is not None else "UNBOUNDED") if has_path
+                    else (None if regime.get("status") == "NEEDS_REVIEW" else 0.0),
+        "per_item_max": best.get("per_item_max") if has_path else 0.0,
+        "unbounded": bool(best.get("unbounded")) if has_path else False,
+        "uncapped": bool(best.get("uncapped")) if has_path else False,
+        "path_count": len(regime.get("paths") or []),
+        "best_basket_ids": best.get("basket_ids") or [],
+        "best_path_id": best.get("path_id"),
+        "verified": has_path,
+    }
+
+
+def _stk_build_alerts(cfg: Mapping[str, Any], regimes: Sequence[Mapping[str, Any]],
+                      cache: dict[str | None, dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    prog: RuleProgram = cfg["prog"]
+    anchor_val: float | None = cfg.get("anchor_value")
+    anchor_sig = cfg.get("anchor_sig")
+
+    def _capacity_at(date_iso: str) -> dict[str, Any]:
+        hit = cache.get(date_iso)
+        if hit is None:
+            hit = _stk_compute_regime(cfg, date_iso)
+            cache[date_iso] = hit
+        return hit
+
+    temporal: list[dict[str, Any]] = []
+    seen_t: set[tuple[str, str]] = set()
+    for w in prog.temporal_windows:
+        if not w.valid_to:
+            continue
+        post = _shift_iso(w.valid_to, 1)
+        if not post:
+            continue
+        key = (w.window_id, post)
+        if key in seen_t:
+            continue
+        seen_t.add(key)
+        r_in = _capacity_at(w.valid_to)
+        r_post = _capacity_at(post)
+        agg_in = _stk_path_agg_key(r_in.get("best_path"))
+        agg_post = _stk_path_agg_key(r_post.get("best_path"))
+        per_in = _stk_path_per_key(r_in.get("best_path"))
+        per_post = _stk_path_per_key(r_post.get("best_path"))
+        if agg_in > agg_post or per_in > per_post:
+            both_finite = math.isfinite(agg_in) and math.isfinite(agg_post)
+            temporal.append({
+                "code": "TEMPORAL_ARBITRAGE",
+                "type": "TEMPORAL_ARBITRAGE",
+                "alert_type": "TEMPORAL_ARBITRAGE",
+                "kind": "temporary_window_leakage",
+                "window_id": w.window_id,
+                "date_in_window": w.valid_to,
+                "in_window_date": w.valid_to,
+                "valid_to": w.valid_to,
+                "post_snapback_date": post,
+                "date_after_window": post,
+                "capacity_in_window": (agg_in if math.isfinite(agg_in) else "UNBOUNDED"),
+                "max_capacity_in_window": (agg_in if math.isfinite(agg_in) else "UNBOUNDED"),
+                "capacity_post_snapback": (agg_post if math.isfinite(agg_post) else "UNBOUNDED"),
+                "max_capacity_post_snapback": (agg_post if math.isfinite(agg_post) else "UNBOUNDED"),
+                "per_item_max_in_window": (per_in if math.isfinite(per_in) else "UNBOUNDED"),
+                "per_item_max_post_snapback": (per_post if math.isfinite(per_post) else "UNBOUNDED"),
+                "delta": _round6(agg_in - agg_post) if both_finite else None,
+                "excess": _round6(agg_in - agg_post) if both_finite else None,
+                "capacity_delta": _round6(agg_in - agg_post) if both_finite else None,
+                "basket_ids_in_window": (r_in.get("best_path") or {}).get("basket_ids") or [],
+                "basket_ids_post_snapback": (r_post.get("best_path") or {}).get("basket_ids") or [],
+                "message": (f"window {w.window_id}: capacity at {w.valid_to} "
+                            f"({agg_in}) exceeds capacity at {post} ({agg_post})"),
+            })
+    stacking: list[dict[str, Any]] = []
+    seen_s: dict[tuple[Any, ...], dict[str, Any]] = {}
+    subtrees = _stk_subtree_ids(prog)
+    for regime in regimes:
+        best = regime.get("best_path")
+        if not best:
+            continue
+        agg = best.get("aggregate_capacity")
+        comps = best.get("components") or []
+        finite_aggs = [float(c["aggregate_cap_value"]) for c in comps
+                       if isinstance(c.get("aggregate_cap_value"), (int, float))]
+        sig = (best.get("kind"), best.get("currency"), best.get("unit"))
+
+        def _sig_ok() -> bool:
+            if anchor_sig is None:
+                return True
+            return tuple(anchor_sig) == tuple(sig) or anchor_sig[0] is None \
+                or sig[0] is None
+
+        def _add_stacking(alert: dict[str, Any]) -> None:
+            # Dedupe identical stacking alerts across probe dates by
+            # (code, basket_ids, capacity); first date is representative.
+            key = (alert.get("code"), tuple(alert.get("basket_ids") or []),
+                   alert.get("capacity"))
+            kept = seen_s.get(key)
+            if kept is None:
+                seen_s[key] = alert
+                stacking.append(alert)
+                return
+            seen_on = kept.setdefault("also_on_dates", [])
+            seen_date = alert.get("valid_as_of")
+            if seen_date and seen_date != kept.get("valid_as_of") \
+                    and seen_date not in seen_on:
+                seen_on.append(seen_date)
+
+        if anchor_val is not None and _sig_ok() and (agg is None or float(agg) > anchor_val):
+            _add_stacking({
+                "code": "STACKING_EXCEEDS_ANCHOR", "type": "STACKING_EXCEEDS_ANCHOR",
+                "alert_type": "STACKING_EXCEEDS_ANCHOR",
+                "kind": "basket_stacking_loophole", "loophole": True,
+                "valid_as_of": regime.get("valid_as_of"),
+                "anchor_threshold": anchor_val, "anchor": anchor_val,
+                "root_threshold": anchor_val,
+                "stacked_capacity": agg if agg is not None else "UNBOUNDED",
+                "capacity": agg if agg is not None else "UNBOUNDED",
+                "excess": _round6(float(agg) - anchor_val) if agg is not None else None,
+                "basket_ids": best.get("basket_ids") or [],
+                "exception_ids": best.get("exception_ids") or [],
+                "path_id": best.get("path_id"),
+                "message": f"stacked capacity {agg} exceeds anchor threshold {anchor_val}",
+            })
+        elif len(comps) >= 2 and finite_aggs:
+            anchor_imp = max(finite_aggs)
+            if agg is None or float(agg) > anchor_imp:
+                _add_stacking({
+                    "code": "STACKING_EXCEEDS_ANCHOR", "type": "STACKING_EXCEEDS_ANCHOR",
+                    "alert_type": "STACKING_EXCEEDS_ANCHOR",
+                    "kind": "basket_stacking_loophole", "loophole": True,
+                    "valid_as_of": regime.get("valid_as_of"),
+                    "anchor_threshold": anchor_imp, "anchor": anchor_imp,
+                    "implicit_anchor": True,
+                    "largest_single_basket": anchor_imp,
+                    "stacked_capacity": agg if agg is not None else "UNBOUNDED",
+                    "capacity": agg if agg is not None else "UNBOUNDED",
+                    "excess": _round6(float(agg) - anchor_imp) if agg is not None else None,
+                    "basket_ids": best.get("basket_ids") or [],
+                    "exception_ids": best.get("exception_ids") or [],
+                    "path_id": best.get("path_id"),
+                    "message": f"stacking {best.get('basket_ids')} totals {agg}, "
+                               f"above the largest single basket {anchor_imp}",
+                })
+        cand_by_basket = {str(c.get("basket_id")): c
+                          for c in (regime.get("candidates") or [])
+                          if c.get("basket_id") is not None}
+        for comp in comps:
+            for eid in (comp.get("exception_ids") or []):
+                for anc_id, subtree in subtrees.items():
+                    if eid == anc_id or eid not in subtree:
+                        continue
+                    anc_exc = prog.find_exception(anc_id)
+                    if anc_exc is None or anc_exc.basket_id is None:
+                        continue
+                    anc_cand = cand_by_basket.get(str(anc_exc.basket_id))
+                    anc_agg = anc_cand.get("aggregate_capacity") if anc_cand else None
+                    if not isinstance(anc_agg, (int, float)):
+                        continue
+                    desc = [c for c in comps
+                            if any(e in subtree and e != anc_id
+                                   for e in (c.get("exception_ids") or []))]
+                    if not desc:
+                        continue
+                    desc_agg_vals = [c.get("aggregate_cap_value") for c in desc]
+                    desc_unbounded = any(v is None for v in desc_agg_vals)
+                    desc_sum = None if desc_unbounded else _round6(sum(float(v) for v in desc_agg_vals))
+                    if desc_unbounded or desc_sum > float(anc_agg):
+                        _add_stacking({
+                            "code": "STACKING_EXCEEDS_ANCHOR", "type": "STACKING_EXCEEDS_ANCHOR",
+                            "alert_type": "STACKING_EXCEEDS_ANCHOR",
+                            "kind": "basket_stacking_loophole", "loophole": True,
+                            "valid_as_of": regime.get("valid_as_of"),
+                            "anchor_basket_id": anc_exc.basket_id,
+                            "anchor_exception_id": anc_id,
+                            "anchor_threshold": float(anc_agg), "anchor": float(anc_agg),
+                            "descendant_basket_ids": [c.get("basket_id") for c in desc],
+                            "stacked_capacity": desc_sum if desc_sum is not None else "UNBOUNDED",
+                            "capacity": desc_sum if desc_sum is not None else "UNBOUNDED",
+                            "path_capacity": agg if agg is not None else "UNBOUNDED",
+                            "excess": _round6(desc_sum - float(anc_agg)) if desc_sum is not None else None,
+                            "basket_ids": best.get("basket_ids") or [],
+                            "exception_ids": best.get("exception_ids") or [],
+                            "path_id": best.get("path_id"),
+                            "message": f"descendant baskets under {anc_id} stack to "
+                                       f"{desc_sum}, above ancestor basket "
+                                       f"{anc_exc.basket_id} cap {anc_agg}",
+                        })
+    return temporal + stacking, temporal, stacking
+
+
+def _stk_only_maximal(paths: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _keys(p: Mapping[str, Any]) -> frozenset[str]:
+        return frozenset(str(c.get("basket_id") or c.get("exception_id"))
+                         for c in (p.get("components") or []))
+
+    keyed = [(p, _keys(p)) for p in paths]
+    return [p for p, k in keyed
+            if not any(k < other for _q, other in keyed)]
+
+
+def _stk_run(cfg: dict[str, Any], only_maximal: bool) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], dict[str | None, dict[str, Any]]]:
+    dates = _stk_regime_dates(cfg)
+    regimes = [_stk_compute_regime(cfg, d) for d in dates]
+    cache: dict[str | None, dict[str, Any]] = {r.get("valid_as_of"): r for r in regimes}
+    alerts_all, temporal_alerts, stacking_alerts = _stk_build_alerts(cfg, regimes, cache)
+    if cfg.get("explicit_date") is not None or cfg.get("explicit_dates") is not None:
+        main = regimes[0] if regimes else _stk_compute_regime(cfg, None)
+        if cfg.get("explicit_dates") is not None and len(regimes) > 1:
+            main = max(regimes, key=lambda r: (
+                _stk_path_agg_key(r.get("best_path")), _stk_path_per_key(r.get("best_path"))))
+    else:
+        main = max(regimes, key=lambda r: (
+            _stk_path_agg_key(r.get("best_path")), _stk_path_per_key(r.get("best_path")))) \
+            if regimes else _stk_compute_regime(cfg, None)
+    paths = list(main.get("paths") or [])
+    if only_maximal:
+        paths = _stk_only_maximal(paths)
+    return main, paths, alerts_all, temporal_alerts, stacking_alerts, cache
+
+
+def find_stacking_paths(program, facts=None, *, fields=None, valid_as_of=None,
+                        as_of=None, filed_as_of=None, anchor_threshold=None,
+                        root_threshold=None, threshold=None, max_paths=64,
+                        include_singles=True, only_maximal=False, dates=None,
+                        **eval_kw) -> list[dict[str, Any]]:
+    """Enumerate verified basket-stacking paths at $0.
+
+    Signature (frozen): find_stacking_paths(program, facts=None, *,
+    fields=None, valid_as_of=None, as_of=None, filed_as_of=None,
+    anchor_threshold=None, root_threshold=None, threshold=None,
+    max_paths=64, include_singles=True, only_maximal=False, dates=None,
+    **eval_kw), where eval_kw passes tables_reconciliation, item_expr,
+    derived_specs, holes, struck_spans, temporal_rules, docs through
+    to evaluate_program. ``program`` is a RuleProgram or raw dict;
+    ``facts`` maps names to grounded records or bare values.
+
+    Returns a list of path dicts for the best regime (the requested
+    date, or the highest-capacity regime date when none is given),
+    ordered by descending aggregate capacity. Path-dict keys:
+    path_id, basket_ids, baskets, exception_ids, components, size,
+    basket_count, per_item_max, per_item_capacity,
+    max_single_transaction, aggregate_capacity, aggregate_max,
+    stacked_capacity, total_capacity, max_capacity, capacity (numeric
+    or "UNBOUNDED"), unbounded, uncapped, kind, currency, unit, items,
+    witness_items, witness, sub_witnesses, witness_mode, verified,
+    verification, valid_as_of, caps, headrooms. Every returned path
+    verified in one evaluate_program call: outcome ALLOW, verdict
+    COMPLIANT_CERTIFIED, every claimed basket ok/not breached, every
+    claimed branch active with subtree outcome ALLOW. The returned
+    list also carries .alerts/.regimes/.max_capacity/.capacity/
+    .unbounded/.valid_as_of/.best_path attributes.
+    """
+    cfg = _stk_setup(program, facts, fields, valid_as_of, as_of, filed_as_of,
+                     anchor_threshold, root_threshold, threshold, dates,
+                     max_paths, eval_kw, None)
+    cfg["include_singles"] = bool(include_singles)
+    main, paths, alerts_all, temporal_alerts, stacking_alerts, _cache = \
+        _stk_run(cfg, bool(only_maximal))
+    out = _StackingPathList(paths)
+    best = paths[0] if paths else None
+    out.alerts = alerts_all
+    out.temporal_alerts = temporal_alerts
+    out.loophole_alerts = stacking_alerts
+    out.regimes = [_stk_regime_summary(r) for r in _stk_run_regimes(cfg, _cache)]
+    out.max_capacity = best.get("aggregate_capacity") if best else \
+        (None if main.get("status") == "NEEDS_REVIEW" else 0.0)
+    out.capacity = best.get("capacity") if best else out.max_capacity
+    out.unbounded = bool(best.get("unbounded")) if best else False
+    out.valid_as_of = main.get("valid_as_of")
+    out.best_path = best
+    return out
+
+
+def _stk_run_regimes(cfg: Mapping[str, Any],
+                     cache: Mapping[str | None, Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    dates = _stk_regime_dates(cfg)
+    return [cache[d] for d in dates if d in cache]
+
+
+def solve_max_capacity(program, facts=None, *, fields=None, valid_as_of=None,
+                       as_of=None, filed_as_of=None, anchor_threshold=None,
+                       root_threshold=None, threshold=None, max_paths=64,
+                       include_singles=True, dates=None, **eval_kw) -> dict[str, Any]:
+    """Maximum permitted transfer/debt capacity under stacking, at $0.
+
+    Signature (frozen): solve_max_capacity(program, facts=None, *,
+    fields=None, valid_as_of=None, as_of=None, filed_as_of=None,
+    anchor_threshold=None, root_threshold=None, threshold=None,
+    max_paths=64, include_singles=True, dates=None, **eval_kw), where
+    eval_kw passes tables_reconciliation, item_expr, derived_specs,
+    holes, struck_spans, temporal_rules, docs through to
+    evaluate_program. ``program`` is a RuleProgram or raw dict;
+    ``facts`` maps names to grounded records or bare values.
+
+    Result keys: ok, status, verified, program_id, solve_version,
+    valid_as_of, dates_evaluated, capacity, max_capacity,
+    aggregate_capacity, stacked_capacity, total_capacity,
+    capacity_status, unbounded, uncapped, per_item_max,
+    max_single_transaction, kind, currency, unit, baskets, basket_ids,
+    path, paths, stacking_paths, components, per_basket, basket_caps,
+    headrooms, heads, witness_items, witness, items,
+    anchor_threshold, alerts, temporal_alerts, loophole_alerts,
+    regimes, temporal_regimes, candidates, excluded, notes, cost_usd.
+    UNBOUNDED placement: per-basket components carry unbounded=True
+    with aggregate_capacity None; the top level mirrors this as
+    capacity="UNBOUNDED", max_capacity=None, unbounded=True when the
+    best verified stack is aggregate-uncapped. Finite stacks report
+    numeric capacity. NEEDS_REVIEW (unresolved cap, uncertified guard,
+    probe failure) never claims a numeric capacity for the affected
+    pool. Temporal alerts fire per window when capacity on the last
+    in-window date exceeds capacity at valid_to + 1 day; stacking
+    alerts fire when a verified multi-basket stack exceeds the anchor
+    threshold (explicit, else the largest single basket, else an
+    ancestor basket cap over its descendant stack).
+    """
+    cfg = _stk_setup(program, facts, fields, valid_as_of, as_of, filed_as_of,
+                     anchor_threshold, root_threshold, threshold, dates,
+                     max_paths, eval_kw, None)
+    cfg["include_singles"] = bool(include_singles)
+    main, paths, alerts_all, temporal_alerts, stacking_alerts, cache = \
+        _stk_run(cfg, False)
+    best = paths[0] if paths else None
+    status = str(main.get("status") or "NO_ALLOW_PATH")
+    agg = best.get("aggregate_capacity") if best else None
+    if best and agg is not None:
+        capacity: Any = agg
+        capacity_status = "FINITE"
+    elif best:
+        capacity = "UNBOUNDED"
+        capacity_status = "UNBOUNDED"
+    elif status == "NEEDS_REVIEW":
+        capacity = None
+        capacity_status = "NEEDS_REVIEW"
+    else:
+        capacity = 0.0
+        capacity_status = "ZERO"
+    per_max = best.get("per_item_max") if best else (None if status == "NEEDS_REVIEW" else 0.0)
+    notes: list[str] = []
+    for regime in _stk_run_regimes(cfg, cache):
+        for n in (regime.get("notes") or []):
+            if n not in notes:
+                notes.append(str(n))
+    if main.get("truncated"):
+        msg = "search truncated by budget in the selected regime"
+        if msg not in notes:
+            notes.append(msg)
+    regimes = [_stk_regime_summary(r) for r in _stk_run_regimes(cfg, cache)]
+    return {
+        "ok": best is not None,
+        "status": status,
+        "verified": best is not None,
+        "program_id": cfg["prog"].program_id,
+        "solve_version": SOLVE_VERSION,
+        "valid_as_of": main.get("valid_as_of"),
+        "as_of": main.get("valid_as_of"),
+        "filed_as_of": main.get("filed_as_of"),
+        "dates_evaluated": [r.get("valid_as_of") for r in _stk_run_regimes(cfg, cache)],
+        "capacity": capacity,
+        "capacity_status": capacity_status,
+        "max_capacity": agg if best else capacity,
+        "aggregate_capacity": agg if best else (None if status == "NEEDS_REVIEW" else 0.0),
+        "stacked_capacity": agg if best else (None if status == "NEEDS_REVIEW" else 0.0),
+        "total_capacity": agg if best else (None if status == "NEEDS_REVIEW" else 0.0),
+        "unbounded": bool(best.get("unbounded")) if best else False,
+        "uncapped": bool(best.get("uncapped")) if best else False,
+        "per_item_max": per_max,
+        "per_item_capacity": per_max,
+        "max_single_transaction": per_max,
+        "kind": best.get("kind") if best else None,
+        "currency": best.get("currency") if best else None,
+        "unit": best.get("unit") if best else None,
+        "baskets": (best or {}).get("basket_ids") or [],
+        "basket_ids": (best or {}).get("basket_ids") or [],
+        "path": best,
+        "best_path": best,
+        "paths": paths,
+        "stacking_paths": paths,
+        "components": (best or {}).get("components") or [],
+        "per_basket": (best or {}).get("components") or [],
+        "basket_caps": (best or {}).get("caps") or {},
+        "headrooms": (best or {}).get("headrooms") or {},
+        "heads": (best or {}).get("headrooms") or {},
+        "witness_items": (best or {}).get("witness_items") or [],
+        "witness": (best or {}).get("witness_items") or [],
+        "items": (best or {}).get("witness_items") or [],
+        "witness_mode": best.get("witness_mode") if best else None,
+        "anchor_threshold": cfg.get("anchor_value"),
+        "alerts": alerts_all,
+        "temporal_alerts": temporal_alerts,
+        "loophole_alerts": stacking_alerts,
+        "regimes": regimes,
+        "temporal_regimes": regimes,
+        "candidates": main.get("candidates") or [],
+        "excluded": main.get("excluded") or [],
+        "rejected": main.get("rejected") or [],
+        "notes": notes,
+        "cost_usd": 0.0,
+    }
