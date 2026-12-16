@@ -9,7 +9,7 @@ from typing import Any, Mapping, Sequence
 from .. import grounding
 from ..documents import Document
 from ..identity import classify_evidence
-from ..normalize.canonical import _extract_numeric
+from ..normalize.canonical import _eu_token_value, _extract_numeric
 from .align import basis_compatible, clean_wrapped_label, detect_basis
 from .hierarchy import (
     _all_table_boxes_by_page, _except_scope, _label_substantive_tokens,
@@ -60,7 +60,7 @@ _MONTH_DATE_RE = re.compile(
     r"Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2}),?\s+(19\d{2}|20\d{2})\b")
 _BARE_YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
 _PAREN_QUAL_RE = re.compile(r"\([^)]{1,80}\)")
-_NUM_CHECK_RE = re.compile(r"^-?\s*(?:\(\s*)?[$€£¥]?\s*\d[\d,]*(?:\.\d+)?\s*(?:\))?\s*%?$")
+_NUM_CHECK_RE = re.compile(r"^-?\s*(?:\(\s*)?[$€£¥]?\s*\d[\d.,]*\s*(?:\))?\s*%?$")
 _SPACE_PUNCT_RE = re.compile(r"[^a-z0-9]+")
 
 _MONTH_NUM = {
@@ -102,9 +102,10 @@ class TableCellClaim:
     section_path: str = ""
     section_sign: int = 1
     statement_type: str = "other"
+    currency: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "doc": self.doc_index, "doc_id": self.doc_id, "role": self.role,
             "page_number": self.page_number, "row_key": self.row_key, "row_label": self.row_label,
             "row_qualifier": self.row_qualifier, "period_key": self.period_key, "col_header": self.col_header,
@@ -119,6 +120,9 @@ class TableCellClaim:
             "statement_type": self.statement_type,
             "normalized_value": (-self.scaled_value if self.section_sign < 0 else self.scaled_value),
         }
+        if self.currency:
+            out["currency"] = self.currency
+        return out
 
 @functools.lru_cache(maxsize=8192)
 def _canon_row_key(label: str) -> tuple[str, str]:
@@ -208,13 +212,97 @@ def _parse_col_period_and_qual(header: str) -> tuple[str, str, float | None]:
         return "", qual, col_mult  # bare page-number header, never a period
     return " ".join(toks), qual, col_mult
 
+def _normalize_numeric_token(tok: str, decimal_sep: str) -> float | None:
+    """Float for a pure digit/separator token under the column locale.
+
+    Both separators -> last is decimal (locale-independent). Otherwise
+    ``decimal_sep`` is the decimal separator and the other char groups
+    thousands; repeated decimal-sep chars must form 3-digit groups.
+    """
+    t = (tok or "").strip()
+    if t.endswith("%"):
+        t = t[:-1].strip()
+    t = t.rstrip(".,")
+    if not t or not t[0].isdigit() or not all(c.isdigit() or c in ".," for c in t):
+        return None
+    has_d, has_c = "." in t, "," in t
+    if has_d and has_c:
+        dec = "," if t.rfind(",") > t.rfind(".") else "."
+        oth = "." if dec == "," else ","
+        if t.count(dec) > 1:
+            return None
+        intpart, frac = t.split(dec)
+        intpart = intpart.replace(oth, "")
+        if not intpart.isdigit() or not frac.isdigit():
+            return None
+        return float(f"{intpart}.{frac}")
+    sep = "," if decimal_sep == "," else "."
+    oth = "." if sep == "," else ","
+    if sep in t:
+        parts = t.split(sep)
+        if len(parts) > 2:
+            if not all(len(p) == 3 for p in parts[1:]):
+                return None
+            digits = t.replace(sep, "")
+            return float(digits) if digits.isdigit() else None
+        intpart, frac = parts
+        if not intpart.isdigit() or not frac.isdigit():
+            return None
+        return float(f"{intpart}.{frac}")
+    if oth in t:
+        digits = t.replace(oth, "")
+        return float(digits) if digits.isdigit() else None
+    return float(t) if t.isdigit() else None
+
+
+def _infer_col_decimal_sep(col_cells: Any, col_header: str = "",
+                           tbl_currency: str = "") -> str:
+    """Per-column decimal separator: unambiguous cells vote first, then
+    caption currency (EUR -> ``,``), defaulting to US ``.``."""
+    eu = us = 0
+    for raw in col_cells or ():
+        m = re.search(r"\d[\d.,]*", str(raw or ""))
+        if not m:
+            continue
+        tok = m.group(0).rstrip(".,")
+        has_d, has_c = "." in tok, "," in tok
+        if has_d and has_c:
+            if tok.rfind(",") > tok.rfind("."):
+                eu += 1
+            else:
+                us += 1
+        elif has_c:
+            parts = tok.split(",")
+            if len(parts) > 2:
+                us += 1
+            elif len(parts[1]) != 3:
+                eu += 1
+        elif has_d:
+            parts = tok.split(".")
+            if len(parts) > 2:
+                eu += 1
+            elif len(parts[1]) != 3:
+                us += 1
+    if eu > us:
+        return ","
+    if us > eu:
+        return "."
+    cur = str(tbl_currency or "").strip().upper()
+    hdr = str(col_header or "")
+    if cur == "EUR" or "€" in hdr or re.search(r"\bEUR\b", hdr, re.I):
+        return ","
+    return "."
+
+
 @functools.lru_cache(maxsize=16384)
-def _parse_table_number(raw: str) -> float | None:
+def _parse_table_number(raw: str, *, decimal_sep: str = ".") -> float | None:
     s = (raw or "").strip()
     if not s or s in ("-", "—", "–", "--", "N/A", "n/a", "nil"): return None
     # Fast path for clean numeric cells (never "(8)" markers, sci notation, underscores).
+    # US-locale only: EU columns and both-separator tokens take the slow path.
     _c0 = s[0]
-    if ("0" <= _c0 <= "9" or _c0 in "$-") and "e" not in s and "E" not in s and "_" not in s and "(" not in s:
+    if decimal_sep == "." and not ("." in s and "," in s) and \
+            ("0" <= _c0 <= "9" or _c0 in "$-") and "e" not in s and "E" not in s and "_" not in s and "(" not in s:
         _t = s.replace(",", "").replace("$", "").strip()
         if _t and _t[-1] != "%":
             try:
@@ -244,7 +332,11 @@ def _parse_table_number(raw: str) -> float | None:
     elif t[:1] == "+":
         t = t[1:].strip()
     if not _NUM_CHECK_RE.match(t): return None
-    val = _extract_numeric(t)
+    val = _normalize_numeric_token(t, decimal_sep)
+    if val is None:
+        val = _eu_token_value(t) if decimal_sep == "," else None
+    if val is None:
+        val = _extract_numeric(t)
     if val is None: return None
     if neg and val > 0:
         val = -val
@@ -261,13 +353,66 @@ _SHARE_AMBIG_RE = re.compile(r"(?i)\bshares?\b|\bweighted\b")
 
 _PCT_SIGNAL_RE = re.compile(r"(?i)\b(?:margin|rate|yield|percentage|percent|bps|basis\s+points)\b")
 
-def _printed_half_ulp(raw_value: Any, scale_multiplier: Any) -> float:
+def _printed_half_ulp(raw_value: Any, scale_multiplier: Any, *,
+                      decimal_sep: str = ".") -> float:
     """Half ULP in scaled units: "2.45" -> 0.005; "1,000" @1e6 -> 500,000."""
     try:
         scale = abs(float(scale_multiplier or 1.0))
     except (TypeError, ValueError):
         scale = 1.0
-    return _printed_ulp(str(raw_value or ""), scale) * 0.5
+    return _printed_ulp(str(raw_value or ""), scale, decimal_sep=decimal_sep) * 0.5
+
+_CUR_SYM_CODE = (("€", "EUR"), ("£", "GBP"), ("¥", "JPY"), ("$", "USD"))
+
+
+def _tbl_currency_of(tbl: Any) -> str:
+    return str(((tbl.get("scale_unit") or {}).get("currency")) or "")
+
+
+def _claim_currency_of(tbl: Any, raw_v: str, unit_kind: str = "") -> str:
+    """Stamp currency: cell symbol wins, then table scale-unit.
+
+    Non-monetary rows (percent/ratio/shares) are never stamped.
+    """
+    if unit_kind in ("percent", "ratio", "shares"):
+        return ""
+    for _sym, _code in _CUR_SYM_CODE:
+        if _sym in raw_v:
+            return _code
+    cur = _tbl_currency_of(tbl)
+    if cur == "$":
+        return "USD"
+    return "" if cur == "%" else cur
+
+
+def _col_seps(rows: Any, col_keys: Any, tbl_currency: str) -> dict[str, str]:
+    return {
+        ck: _infer_col_decimal_sep(
+            [str((r.get("values") or {}).get(ck) or "") for r in rows],
+            ck, tbl_currency)
+        for ck in col_keys
+    }
+
+
+def _section_sign_counts(rows_list: Any, row_prep: Any, active_col_keys: Any,
+                         col_sep: dict[str, str]) -> dict[tuple[int, str, str], list[int]]:
+    counts: dict[tuple[int, str, str], list[int]] = {}
+    for _i, _r in enumerate(rows_list):
+        _lbl_i, _rk_i, _rq_i, _cap_i, _sub_i, _is_data_i, _sec = row_prep[_i]
+        if not _is_data_i or not _sec:
+            continue
+        _vals = _r.get("values") or {}
+        for _ck in active_col_keys:
+            _rv = _vals.get(_ck)
+            if not _rv:
+                continue
+            _n = _parse_table_number(str(_rv), decimal_sep=col_sep.get(_ck, "."))
+            if not _n:
+                continue
+            _c = counts.setdefault((_sub_i, _sec, _ck), [0, 0])
+            _c[1 if _n < 0 else 0] += 1
+    return counts
+
 
 def _scope_id(title: str, row_keys: Sequence[str]) -> str:
     """Deterministic fingerprint id for one subtable scope."""
@@ -697,6 +842,7 @@ def _extract_table_claims_report(
 
         # Leg 44.1 scope fingerprint + section sign, once per table.
         rows_list = list(tbl.get("rows") or [])
+        _col_sep = _col_seps(rows_list, active_col_keys, _tbl_currency_of(tbl))
 
         _col_meta = [(ck, parsed_cols[ck][0], parsed_cols[ck][1], parsed_cols[ck][2],
                       _basis_of(ck) == "non_gaap" and not _DRIFT_SPLIT_RE.search(ck))
@@ -744,20 +890,7 @@ def _extract_table_claims_report(
                 _ttl, _heading, col_keys, _sub_labels.get(_sub, ()),
                 _sub_sections.get(_sub, ()), _tbl_override)
             _scope_by_sub[_sub] = (_ttl, _rks, frozenset(_rks_set), _scope_id(_ttl, _rks), _stype)
-        _sec_counts: dict[tuple[int, str, str], list[int]] = {}
-        for _i, _r in enumerate(rows_list):
-            _lbl_i, _rk_i, _rq_i, _cap_i, _sub_i, _is_data_i, _sec = _row_prep[_i]
-            if not _is_data_i or not _sec: continue
-            _vals = _r.get("values") or {}
-            for _ck in active_col_keys:
-                _rv = _vals.get(_ck)
-                if not _rv:
-                    continue
-                _n = _parse_table_number(str(_rv))
-                if not _n:
-                    continue
-                _c = _sec_counts.setdefault((_sub_i, _sec, _ck), [0, 0])
-                _c[1 if _n < 0 else 0] += 1
+        _sec_counts = _section_sign_counts(rows_list, _row_prep, active_col_keys, _col_sep)
 
         def _section_sign(_sub: int, _sec: str, _ck: str) -> int:
             _pos, _neg = _sec_counts.get((_sub, _sec, _ck), (0, 0))
@@ -780,7 +913,7 @@ def _extract_table_claims_report(
             for ck, p_key, col_qual, col_mult, _col_ng in _col_meta:
                 raw_v = str(values.get(ck) or "").strip()
                 if not raw_v: continue
-                num = _parse_table_number(raw_v)
+                num = _parse_table_number(raw_v, decimal_sep=_col_sep.get(ck, "."))
                 if num is None: continue
                 _ukey = (raw_label, ck, except_scope)
                 unit_kind = _unit_cache.get(_ukey)
@@ -812,9 +945,10 @@ def _extract_table_claims_report(
                     col_qualifier=col_qual, raw_value=raw_v, numeric_value=num, scale_multiplier=mult,
                     scaled_value=scaled, verbatim=verb, bbox=cb, basis=row_basis, unit_kind=unit_kind,
                     filed_as_of=filed_as_of or "", restatement_verbatim=cue,
-                    half_ulp=_printed_ulp(raw_v, mult) * 0.5, table_title=_ttl, scope_row_keys=_srks,
+                    half_ulp=_printed_ulp(raw_v, mult, decimal_sep=_col_sep.get(ck, ".")) * 0.5,
+                    table_title=_ttl, scope_row_keys=_srks,
                     scope_id=_sid, section_path=_sec_path, section_sign=_sec_sign,
-                    statement_type=_stype,
+                    statement_type=_stype, currency=_claim_currency_of(tbl, raw_v, unit_kind),
                 )
                 # Duplicate (summary reprint vs audited statement): first wins,
                 # EXCEPT an explicitly scaled reprint of the identical figure
@@ -995,6 +1129,7 @@ def _eval_table_cells(tbl: dict[str, Any], doc: Document,
         active_cols.append((ck, p_key, col_qual, col_mult, _ck_ps, _ck_share, ck in percent_cols))
     metas: list[dict[str, Any]] = []
     cells: dict[tuple[int, str], dict[str, Any]] = {}
+    _col_sep2 = _col_seps(rows, [a[0] for a in active_cols], _tbl_currency_of(tbl))
     for ri, row in enumerate(rows):
         label = str(row.get("label") or "").strip()
         _rb_key = ("rowbase", label, except_scope)
@@ -1048,7 +1183,7 @@ def _eval_table_cells(tbl: dict[str, Any], doc: Document,
             if _is_pct_col and _uk == "currency": _uk = "percent"
             if _uk == "per_share" and _lbl_shares_caption: _uk = "unknown"
             if _uk == "currency" and _lbl_shares_word: _uk = "unknown"  # shares never currency
-            num = _parse_table_number(raw) if raw else None
+            num = _parse_table_number(raw, decimal_sep=_col_sep2.get(ck, ".")) if raw else None
             if num is not None:
                 _ixm = (row.get("cell_meta") or {}).get(ck)
                 _ix_mult = _ix_cell_multiplier(_ixm, _uk, raw)
@@ -1056,17 +1191,18 @@ def _eval_table_cells(tbl: dict[str, Any], doc: Document,
                         and str(_ixm.get("sign") or "") == "-" and num > 0:
                     num = -num
                 mult = _row_multiplier(_uk, label, col_mult, tbl_scale, except_scope)
+                _sep = _col_sep2.get(ck, ".")
                 if _uk == "percent":
                     if _ix_mult is not None:
-                        value, ulp = float(num * _ix_mult), _printed_ulp(raw, _ix_mult)
+                        value, ulp = float(num * _ix_mult), _printed_ulp(raw, _ix_mult, decimal_sep=_sep)
                     elif col_mult is not None and col_mult <= 0.01 and abs(num) <= 1.5:
-                        value, ulp = float(num * 100.0), _printed_ulp(raw, 100.0)
+                        value, ulp = float(num * 100.0), _printed_ulp(raw, 100.0, decimal_sep=_sep)
                     else:
-                        value, ulp = float(num), _printed_ulp(raw, 1.0)
+                        value, ulp = float(num), _printed_ulp(raw, 1.0, decimal_sep=_sep)
                 elif _ix_mult is not None:
-                    value, ulp = float(num * _ix_mult), _printed_ulp(raw, _ix_mult)
+                    value, ulp = float(num * _ix_mult), _printed_ulp(raw, _ix_mult, decimal_sep=_sep)
                 else:
-                    value, ulp = float(num * mult), _printed_ulp(raw, mult)
+                    value, ulp = float(num * mult), _printed_ulp(raw, mult, decimal_sep=_sep)
             else:
                 value, ulp = None, 0.0
             _half = ulp * 0.5

@@ -72,6 +72,11 @@ _UNIT_PATTERNS = (
         r"(?i)\(\s*([$€£¥]|us\$|c\$|usd|eur|gbp|cad|jpy)\s+"
         r"(hundreds?|thousands?|millions?|billions?)(?:[^)]{0,60})\)"
     ),
+    # Bare caption: "in € millions" heading tail or standalone line (no parens)
+    re.compile(
+        r"(?i)\bin\s+([$€£¥]|us\$|c\$|usd|eur|gbp|cad|jpy)\s+"
+        r"(hundreds?|thousands?|millions?|billions?)\b"
+    ),
     # Unparenthesized banner: Amounts in $ millions, Stated in thousands
     re.compile(
         r"(?i)(?:^|\b)(?:amounts?|values?|figures?)\s+(?:are\s+)?(?:stated\s+|expressed\s+|reported\s+)?in\s+"
@@ -1188,7 +1193,7 @@ def tables_to_json(doc: Document) -> list[dict[str, Any]]:
 # bin. Comparisons downstream must use the half-ULP interval
 # ``[value - ulp/2, value + ulp/2]`` and flag only disjoint intervals.
 
-_PRINTED_NUM_RE = re.compile(r"\d[\d,]*(?:\.(\d+))?")
+_PRINTED_NUM_RE = re.compile(r"\d[\d.,]*")
 _SCOPE_WORD_RE = re.compile(r"[a-z0-9]+")
 _SCOPE_CUE_WORDS = frozenset({
     "segment", "segments", "consolidated", "subsidiary", "subsidiaries",
@@ -1207,27 +1212,31 @@ def _scope_tokens(text: str) -> list[str]:
 
 
 @functools.lru_cache(maxsize=8192)
-def _printed_dec(raw: str) -> int:
-    m = _PRINTED_NUM_RE.search(raw)
-    return len(m.group(1)) if m and m.group(1) else 0
+def _printed_dec(raw: str, decimal_sep: str = ".") -> int:
+    m = _PRINTED_NUM_RE.search(raw or "")
+    if not m:
+        return 0
+    tok = m.group(0).rstrip(".,")
+    has_d, has_c = "." in tok, "," in tok
+    if has_d and has_c:
+        sep = "," if tok.rfind(",") > tok.rfind(".") else "."
+    elif decimal_sep == ",":
+        sep = "," if has_c and tok.count(",") == 1 else ""
+    elif has_c and not has_d and tok.count(",") == 1 \
+            and 1 <= len(tok.rsplit(",", 1)[1]) <= 2:
+        sep = ","  # unambiguous EU decimal comma (drift-path default)
+    else:
+        sep = "." if has_d and tok.count(".") == 1 else ""
+    if not sep or sep not in tok:
+        return 0
+    return len(tok.rsplit(sep, 1)[1])
 
 
-def _printed_ulp(raw: str, multiplier: float = 1.0) -> float:
+def _printed_ulp(raw: str, multiplier: float = 1.0, *,
+                 decimal_sep: str = ".") -> float:
     """Scaled width of one last printed digit in ``raw``."""
-    s = raw or ""
-    if "." not in s:
-        return float(multiplier or 1.0)
-    dec = _printed_dec(s)
+    dec = _printed_dec(raw or "", decimal_sep)
     return (10.0 ** (-dec)) * float(multiplier or 1.0)
-
-
-def _printed_interval(value: float, raw: str,
-                      multiplier: float = 1.0) -> tuple[float, float, float]:
-    """Half-ULP interval ``(lo, hi, ulp)`` around a printed ``value``."""
-    ulp = _printed_ulp(raw, multiplier)
-    half = ulp / 2.0
-    v = float(value)
-    return v - half, v + half, ulp
 
 
 def _norm_line(s: str) -> str:
@@ -1337,21 +1346,6 @@ def _table_scope_fingerprint(
         "row_tokens": sorted(row_tokens),
         "scope_cues": sorted(cue_pool & _SCOPE_CUE_WORDS),
     }
-
-
-def _rowset_jaccard(labels_a: Sequence[str], labels_b: Sequence[str]) -> float:
-    """Jaccard over singularized label-token sets of two tables."""
-    def _toks(labels: Sequence[str]) -> set[str]:
-        out: set[str] = set()
-        for lab in labels:
-            out |= set(_scope_tokens(lab))
-        return out
-    a, b = _toks(labels_a), _toks(labels_b)
-    if not a and not b:
-        return 1.0
-    if not a or not b:
-        return 0.0
-    return len(a & b) / len(a | b)
 
 
 _GENERIC_LABEL_TOKENS = frozenset({"total", "subtotal", "grand"})

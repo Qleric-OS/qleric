@@ -11,7 +11,7 @@ from ..layout.graph import _canon_bare, _canon_nid
 from ..layout.tree import build_tree, iter_nodes
 from ..corpus.patches import _extract_section_patches
 
-from ..temporal.validity import _coerce_corpus, _extract_numerics, _head_verbatim, _jaccard, _norm_text, _num_close, _num_context, _num_norm, _patch_mapped_diffs, _scan_dates, _sentence_for_span, _sentences, _suspension_targets, _tok_set, extract_validity, polarity
+from ..temporal.validity import _coerce_corpus, _extract_numerics, _head_verbatim, _jaccard, _norm_text, _num_close, _num_context, _num_norm, _patch_mapped_diffs, _scan_dates, _section_map, _sentence_for_span, _sentences, _suspension_targets, _tok_set, extract_validity, polarity
 from .terms import _dt_atoms, _dt_bounds, _dt_remap_ref, _dt_renumber_map, _dt_title_key
 # ---------------------------------------------------------------------------
 # Covenant-delta locator (Leg 46.1, $0)
@@ -298,6 +298,17 @@ def _cov_full_replacement_header(text: str) -> bool:
     head = " ".join((text or "")[:1500].lower().split())
     return ("amended and restated credit agreement" in head
             and not _AMEND_CUE_RE.search(head))
+
+
+def _cov_is_suspension_only(doc: Any) -> bool:
+    """Pure waiver/suspension instrument: operative suspension targets but
+    no sections of its own. Such letters ride the patch hop (F-SL1): only
+    named targets change, unmentioned sections stay unchanged instead of
+    being deleted by a whole-doc walk."""
+    try:
+        return bool(_suspension_targets(doc)) and not _section_map(doc)
+    except Exception:
+        return False
 
 
 def _cov_is_patch_amendment(text_b: str, n_old: int, n_new: int) -> bool:
@@ -1095,11 +1106,13 @@ def _cov_discover_specs(cg: Any, sec_fn: Any, from_cues: Any, to_cues: Any, file
                 # patch amendment of the source, the edge runs backwards.
                 tgt_full = "\n".join(p.text or "" for p in cg.docs[tgt].doc.pages)
                 if _cov_is_patch_amendment(
-                        tgt_full, len(sec_fn(src)), len(sec_fn(tgt))):
+                        tgt_full, len(sec_fn(src)), len(sec_fn(tgt))) or (
+                        _cov_is_suspension_only(cg.docs[tgt].doc)):
                     old_e, new_e = src, tgt
                     spec_kinds = frozenset({"patch_amendment"})
                 elif _cov_is_patch_amendment(
-                        new_full, len(sec_fn(tgt)), len(sec_fn(src))):
+                        new_full, len(sec_fn(tgt)), len(sec_fn(src))) or (
+                        _cov_is_suspension_only(cg.docs[src].doc)):
                     spec_kinds = frozenset({"patch_amendment"})
                 if (old_e, new_e) not in seen_pairs:
                     seen_pairs.add((old_e, new_e))
@@ -1118,7 +1131,8 @@ def _cov_discover_specs(cg: Any, sec_fn: Any, from_cues: Any, to_cues: Any, file
         new_doc = cdoc.doc
         full = "\n".join(p.text or "" for p in new_doc.pages)
         is_patch = _cov_is_patch_amendment(
-            full, len(sec_fn(pair_old)), len(sec_fn(pair_new)))
+            full, len(sec_fn(pair_old)), len(sec_fn(pair_new))) or (
+            _cov_is_suspension_only(new_doc))
         shares = bool(set(sec_fn(pair_old)) & set(sec_fn(pair_new)))
         has_patches = bool(_extract_section_patches(full))
         is_temp = bool(extract_validity(

@@ -12,6 +12,7 @@ call per filing, per-table keyless fallback on any failure. Guards
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import re
 from typing import Any, Callable, Mapping, Sequence
 
@@ -47,6 +48,7 @@ _HEADING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("debt_maturity", r"(?i)maturit\w* of (?:long[- ]term )?debt|debt maturit|principal maturit|scheduled (?:debt )?maturit|maturities of (?:long[- ]term )?debt"),
         ("nongaap_reconciliation", r"(?i)non[- ]gaap|reconciliation of (?:net income|adjusted|.*ebitda)"),
         ("equity_rollforward", r"(?i)changes in (?:stockholders|shareholders|members|equity)|statement of changes in .*equity|equity roll[- ]?forward"),
+        ("income_statement", r"(?i)statements? of profit or loss|profit or loss and other comprehensive income"),
         ("balance_sheet", r"(?i)balance sheets?\b|statements? of financial position|financial position"),
         ("cash_flow", r"(?i)statements? of cash flows?|cash flows?\b.*(?:provided|used)"),
         ("segment_breakdown", r"(?i)segment (?:information|results|data|breakdown|reporting)|reportable segments?|business segments?"),
@@ -80,6 +82,7 @@ def duration_of(header: str) -> str | None:
     return None
 
 
+@lru_cache(maxsize=8192)
 def period_year(period_key: str) -> int | None:
     m = _PERIOD_YEAR_RE.search(period_key or "")
     return int(m.group()) if m else None
@@ -124,7 +127,8 @@ def classify_evidence(*, heading: str = "", title: str = "",
         return "nongaap_reconciliation"
     has_rev = any("revenue" in r or "sales" in r for r in rows)
     if has_rev and any("gross profit" in r or "cost of" in r for r in rows) \
-            and any("net income" in r or "operating income" in r or "net loss" in r for r in rows):
+            and any("net income" in r or "operating income" in r or "net loss" in r
+                    or "operating profit" in r or "profit for" in r for r in rows):
         return "income_statement"
     return "other"
 
@@ -396,6 +400,10 @@ METRIC_FIELD_ALIASES: dict[str, str] = {
     "total_debt_borrowings": "total_debt",
     "long_term_borrowings": "long_term_debt",
     "short_term_borrowings": "short_term_debt",
+    "current_borrowings": "short_term_debt",
+    "non_current_borrowings": "long_term_debt",
+    "profit_for_the_period": "net_income",
+    "profit_for_the_year": "net_income",
     "net_cash_from_operating_activities": "operating_cash_flow",
     "net_cash_provided_by_operating_activities": "operating_cash_flow",
     "capital_expenditures": "capex",
@@ -421,10 +429,15 @@ _CASH_EXACT = frozenset({
 })
 
 
-def _canon_label(text: Any) -> str:
-    s = str(text or "").lower().replace("&", " and ")
+@lru_cache(maxsize=8192)
+def _canon_label_str(s: str) -> str:
+    s = s.lower().replace("&", " and ")
     s = re.sub(r"[^a-z0-9]+", " ", s)
     return " ".join(s.split())
+
+
+def _canon_label(text: Any) -> str:
+    return _canon_label_str(str(text or ""))
 
 
 def canonical_metric(raw: Any, statement_type: str = "") -> str | None:
@@ -439,6 +452,11 @@ def canonical_metric(raw: Any, statement_type: str = "") -> str | None:
     s = _canon_label(raw)
     if not s:
         return None
+    return _canonical_for_label(s, str(statement_type or ""))
+
+
+@lru_cache(maxsize=8192)
+def _canonical_for_label(s: str, statement_type: str = "") -> str | None:
     # Per-share / share-count concepts first (they embed "net income").
     if "per share" in s or s.startswith("eps") or " eps" in s or s.endswith(" eps"):
         if "diluted" in s:
@@ -482,12 +500,14 @@ def canonical_metric(raw: Any, statement_type: str = "") -> str | None:
         return "retained_earnings"
     if s == "total debt" or s == "total borrowings" or s == "total indebtedness":
         return "total_debt"
-    if s in ("short term debt", "short term borrowings",
+    if s == "borrowings" and statement_type == "balance_sheet":
+        return "total_debt"
+    if s in ("short term debt", "short term borrowings", "current borrowings",
              "current portion of long term debt",
              "current maturities of long term debt") \
             or s.startswith("short term debt"):
         return "short_term_debt"
-    if s in ("long term debt", "long term borrowings") \
+    if s in ("long term debt", "long term borrowings", "non current borrowings") \
             or s.startswith("long term debt"):
         return "long_term_debt"
     if "operating activities" in s and "net cash" in s:
@@ -546,6 +566,8 @@ def canonical_metric(raw: Any, statement_type: str = "") -> str | None:
         return "selling_general_administrative"
     if (s.startswith("net income") or s.startswith("net loss")
             or s.startswith("net earnings") or s.startswith("net profit")):
+        return "net_income"
+    if s in ("profit for the period", "profit for the year"):
         return "net_income"
     if s in _REVENUE_EXACT or s.startswith("revenue from contracts") \
             or s.startswith("revenues from contracts") \

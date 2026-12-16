@@ -136,12 +136,90 @@ def _parse_comparable(val: Any) -> tuple[str, Any]:
     return ("str", ck[1])
 
 
+def _unambiguous_num_value(token: str) -> float | None:
+    """Value of a locale-unambiguous numeric token, else None.
+
+    Both separators present -> last is decimal; repeated separator with
+    3-digit groups -> thousands; single separator with trailing digits
+    != 3 -> decimal. A single separator with exactly 3 trailing digits
+    (``1,250`` / ``1.250``) is locale-ambiguous -> None (caller decides).
+    """
+    t = (token or "").strip().rstrip(".,")
+    if not t or not t[0].isdigit() or not all(c.isdigit() or c in ".," for c in t):
+        return None
+    has_d, has_c = "." in t, "," in t
+    if has_d and has_c:
+        dec = "," if t.rfind(",") > t.rfind(".") else "."
+        oth = "." if dec == "," else ","
+        if t.count(dec) > 1:
+            return None
+        intpart, frac = t.split(dec)
+        intpart = intpart.replace(oth, "")
+        if not intpart.isdigit() or not frac.isdigit():
+            return None
+        return float(f"{intpart}.{frac}")
+    for sep in (",", "."):
+        if sep not in t:
+            continue
+        parts = t.split(sep)
+        if len(parts) > 2:
+            return float(t.replace(sep, "")) if all(len(p) == 3 for p in parts[1:]) else None
+        if len(parts[1]) != 3:
+            return float(f"{parts[0]}.{parts[1]}")
+        return None
+    return float(t) if t.isdigit() else None
+
+
+def _eu_token_value(val: Any) -> float | None:
+    """EU-unambiguous numeric magnitude (``1.250,50``, ``€25.000.000``), else None.
+
+    Only intercepts tokens whose EU reading is unambiguous so existing
+    US-grammar behavior is untouched for every other shape.
+    """
+    s = str(val or "").strip()
+    neg = False
+    for _ in range(3):
+        s = s.strip()
+        if s[:1] in "$€£¥":
+            s = s[1:].strip()
+            continue
+        if s.startswith("(") and s.endswith(")"):
+            neg = True
+            s = s[1:-1].strip()
+            continue
+        break
+    if s[:1] == "-":
+        neg = True
+        s = s[1:].strip()
+    m = re.search(r"\d[\d.,]*", s)
+    if not m:
+        return None
+    if re.match(r"(?:thousand|million|billion|trillion|[kmbt])\b",
+                s[m.end():].strip().lower()):
+        return None  # scale suffix belongs to the money grammar below
+    tok = m.group(0).rstrip(".,")
+    has_d, has_c = "." in tok, "," in tok
+    is_eu = (has_d and has_c and tok.rfind(",") > tok.rfind(".")
+             or has_c and not has_d and tok.count(",") == 1
+             and len(tok.rsplit(",", 1)[1]) != 3
+             or has_d and tok.count(".") > 1)
+    if not is_eu:
+        return None
+    v = _unambiguous_num_value(tok)
+    if v is None:
+        return None
+    return -v if neg and v > 0 else v
+
+
 def _extract_numeric(val: Any) -> float | None:
     """Extract numeric magnitude from scalar, money, pct, dur, or num_unit."""
     if val is None or isinstance(val, bool):
         return None
     if isinstance(val, (int, float)):
         return float(val)
+    _eu = _eu_token_value(val)
+    if _eu is not None:
+        return _eu
     ck = _parse_comparable(val)
     if ck[0] in ("num", "money", "pct", "dur"):
         return float(ck[1])
