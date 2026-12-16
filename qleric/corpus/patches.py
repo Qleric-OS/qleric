@@ -7,8 +7,6 @@ from __future__ import annotations
 
 import re as _re
 
-from qleric import grounding
-
 
 _DATED = _re.compile(r"(?im)^\s*dated\s+.+")
 
@@ -50,10 +48,6 @@ _SEC_ID_EXTRACT_RE = _re.compile(rf"(?i)^[ \t]*(?:Delete|Remove|Repeal|Revoke|St
 _SEC_PREFIX_STRIP_RE = _re.compile(
     r"^(?:part|chapter|article|art\.?|section|sec\.?|clause|item|appendix|schedule|exhibit|paragraph|para\.?|rule|§+)\s*(?:no\.?\s*)?"
 )
-
-
-def _same(a: str, b: str) -> bool:
-    return " ".join((a or "").lower().split()) == " ".join((b or "").lower().split())
 
 
 def _canon_sec_id(raw_id: str) -> str:
@@ -121,57 +115,5 @@ def _extract_section_patches(text: str) -> list[dict]:
         })
     patches.sort(key=lambda p: p["start"])
     return patches
-
-
-def _locate_verbatim(verb: str, doc) -> dict | None:
-    if not verb:
-        return None
-    hit = grounding.locate(verb, doc.pages)
-    if hit:
-        return hit
-    lines = [ln.strip() for ln in verb.splitlines() if ln.strip()]
-    if len(lines) > 1 and all(grounding.locate(ln, doc.pages) for ln in lines):
-        return grounding.locate(lines[0], doc.pages)
-    return None
-
-
-def _same_event(a: dict, b: dict) -> bool:
-    va, vb = a.get("value"), b.get("value")
-    if va is None or vb is None:
-        return va is vb and a.get("op") == b.get("op") and a.get("target") == b.get("target")
-    return _same(str(va), str(vb))
-
-
-def _cov_is_complete(cov: dict | None) -> bool:
-    if not isinstance(cov, dict) or cov.get("mode") != "full":
-        return False
-    return (
-        float(cov.get("coverage_ratio", 0.0)) >= 0.9999
-        and not cov.get("uninspected_pages")
-        and not cov.get("low_quality_scan_pages")
-        and not cov.get("uninspected_visual_pages")
-        and not cov.get("budget_exceeded")
-    )
-
-
-def _enrich_item(it: dict, *, doc_id: str, role: str, order_index: int, page_number: int | None) -> dict:
-    out = dict(it)
-    out.setdefault("doc_id", doc_id)
-    out.setdefault("role", role)
-    out.setdefault("order_index", order_index)
-    if page_number is not None and out.get("page_number") is None:
-        out["page_number"] = page_number
-    return out
-
-
-_VISUAL_KEYS = ("crop_bbox", "crop_sha256", "crop_dpi", "verbatim_caption")
-
-
-def _carry_visual(dst: dict, src: dict) -> None:
-    if src.get("source") == "vlm-crop":
-        dst["source"] = "vlm-crop"
-        for k in _VISUAL_KEYS:
-            if src.get(k) is not None:
-                dst[k] = list(src[k]) if isinstance(src[k], list) else src[k]
 
 

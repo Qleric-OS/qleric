@@ -8,6 +8,7 @@ Run: python3 -m unittest tests.test_leg48_surface -v
 """
 from __future__ import annotations
 
+import copy
 import io
 import json
 import os
@@ -110,7 +111,7 @@ class Leg48Base(unittest.TestCase):
 class TestStateRoundTrip(Leg48Base):
     def test_schema_pins_and_types(self):
         state = self.compile_cli()
-        self.assertEqual(state["schema_version"], "7.0")
+        self.assertEqual(state["schema_version"], "7.1")
         self.assertEqual(len(state["filings"]), 2)
         for f in state["filings"]:
             self.assertEqual(len(f["sha256"]), 64)
@@ -146,6 +147,112 @@ class TestStateRoundTrip(Leg48Base):
 
         with self.assertRaises(StateError):
             IssuerState.from_dict({"schema_version": "6.0"})
+
+    def test_compiled_7_1_compact_on_disk(self):
+        from qleric.state import flatten_claims, load_state
+
+        self.compile_cli()
+        state = json.loads(self.state.read_text())
+        for tbls in state["statements"].values():
+            for tbl in tbls:
+                for c in tbl["claims"]:
+                    self.assertNotIn("statement_type", c)
+                    self.assertNotIn("table_title", c)
+                    self.assertNotIn("raw", c)
+                    if "scope_row_keys" in tbl:
+                        self.assertNotIn("scope_row_keys", c)
+        flat = flatten_claims(load_state(str(self.state)))
+        for claims in flat.values():
+            for c in claims:
+                self.assertIn("statement_type", c)
+                self.assertIn("scope_row_keys", c)
+                self.assertIn("raw", c)
+
+
+_SRKS = ["revenue", "net income"]
+
+
+def _expanded_claim(row_key, raw):
+    return {
+        "doc": 0, "doc_id": "d.html", "role": "table", "page_number": 1,
+        "row_key": row_key, "row_label": row_key.title(), "row_qualifier": "",
+        "period_key": "2024", "col_header": "2024", "raw": raw,
+        "col_qualifier": "", "raw_value": raw, "numeric_value": 1000.0,
+        "scale_multiplier": 1000.0, "scaled_value": 1000000.0,
+        "basis": "unknown", "unit_kind": "currency", "filed_as_of": "2025-01-01",
+        "verbatim": f"{row_key} {raw}", "bbox": [], "restatement_verbatim": "",
+        "half_ulp": 0.5, "ulp": 1.0,
+        "table_title": "Consolidated Statements of Operations",
+        "scope_row_keys": list(_SRKS), "scope_id": "",
+        "section_path": "", "section_sign": 1,
+        "statement_type": "income_statement",
+        "normalized_value": 1000000.0, "duration": None,
+    }
+
+
+class TestSchema71Compact(unittest.TestCase):
+    def _data70(self):
+        claims = [_expanded_claim("revenue", "1,000"), _expanded_claim("net income", "100")]
+        return {"schema_version": "7.0", "issuer_id": "x",
+                "statements": {"d.html": [{
+                    "table_id": "d.html#income_statement#notitle",
+                    "doc_id": "d.html", "statement_type": "income_statement",
+                    "scope_id": "", "title": "Consolidated Statements of Operations",
+                    "claims": claims}]}}, claims
+
+    def test_7_0_loads_compact_and_flatten_restores_exactly(self):
+        from qleric.state import IssuerState, dumps_state, flatten_claims, loads_state
+
+        data70, claims70 = self._data70()
+        st = IssuerState.from_dict(copy.deepcopy(data70))
+        self.assertEqual(st.schema_version, "7.1")
+        tbl = st.statements["d.html"][0]
+        self.assertEqual(tbl["scope_row_keys"], _SRKS)
+        for c in tbl["claims"]:
+            for k in ("scope_row_keys", "statement_type", "scope_id", "table_title",
+                      "raw", "basis", "row_qualifier", "col_qualifier",
+                      "restatement_verbatim", "duration"):
+                self.assertNotIn(k, c, k)
+        self.assertEqual(flatten_claims(st)["d.html"], claims70)
+        expanded = IssuerState(schema_version="7.0",
+                               statements=copy.deepcopy(data70["statements"]))
+        migrated = dumps_state(st)
+        self.assertLess(len(migrated.encode()), len(dumps_state(expanded).encode()))
+        self.assertEqual(dumps_state(loads_state(migrated)), migrated)
+
+    def test_statements_from_claims_compact_edges(self):
+        from qleric.state import IssuerState, flatten_claims, statements_from_claims
+
+        a = _expanded_claim("revenue", "DIFFERS")
+        a["raw_value"] = "1,000"
+        a["basis"] = "reported"
+        a["unit_kind"] = "unknown"
+        a["duration"] = "FY"
+        b = _expanded_claim("net income", "100")
+        c = _expanded_claim("revenue", "9")
+        c["table_title"] = "Other Table"
+        c["scope_row_keys"] = ["revenue"]
+        d = _expanded_claim("net income", "8")
+        d["table_title"] = "Other Table"
+        d["scope_row_keys"] = ["net income", "extra"]
+        tables = statements_from_claims("d.html", [a, b, c, d])
+        by_title = {t["title"]: t for t in tables}
+        main = by_title["Consolidated Statements of Operations"]
+        self.assertEqual(main["scope_row_keys"], _SRKS)
+        ca = [x for x in main["claims"] if x["row_key"] == "revenue"][0]
+        self.assertEqual(ca["raw"], "DIFFERS")       # raw != raw_value: kept
+        self.assertEqual(ca["basis"], "reported")    # non-default: kept
+        self.assertEqual(ca["unit_kind"], "unknown")  # deliberately kept
+        self.assertEqual(ca["duration"], "FY")
+        other = by_title["Other Table"]
+        self.assertNotIn("scope_row_keys", other)     # members differ: no hoist
+        for x in other["claims"]:
+            self.assertIn("scope_row_keys", x)
+            self.assertNotIn("statement_type", x)
+        flat = {x["row_key"] + x["table_title"]: x
+                for x in flatten_claims(IssuerState(statements={"d.html": tables}))["d.html"]}
+        self.assertEqual(flat["revenueConsolidated Statements of Operations"], a)
+        self.assertEqual(flat["net incomeOther Table"], d)
 
 
 class TestIdentity(Leg48Base):

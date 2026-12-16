@@ -13,6 +13,7 @@ from ..ingest.types import Document
 from ..layout.graph import _canon_nid, build_graph
 from ..layout.tree import build_tree, find_node_for_span, iter_nodes
 from ..corpus.patches import _canon_sec_id, _extract_section_patches
+from ..normalize.canonical import _unambiguous_num_value
 
 
 TEMPORAL_VERSION = "1.0"
@@ -129,8 +130,8 @@ _SUSPEND_NEG_RE = re.compile(
 )
 
 _MONEY_RE = re.compile(
-    r"(?:\$|€|£|\bUSD\b|\bEUR\b|\bGBP\b)\s*\d[\d,]*(?:[ ]\d{3})*(?:\.\d+)?\s*(?:million|billion|thousand|m\b|k\b)?"
-    r"|\d[\d,]*(?:[ ]\d{3})*(?:\.\d+)?\s*(?:USD|EUR|GBP)\b", re.I
+    r"(?:\$|€|£|\bUSD\b|\bEUR\b|\bGBP\b)\s*\d[\d.,]*(?:[ ]\d{3})*\s*(?:million|billion|thousand|m\b|k\b)?"
+    r"|\d[\d.,]*(?:[ ]\d{3})*\s*(?:USD|EUR|GBP)\b", re.I
 )
 _CUR_RE = re.compile(r"\$|€|£|\bUSD\b|\bEUR\b|\bGBP\b", re.I)
 _CUR_CODE = {"$": "USD", "€": "EUR", "£": "GBP", "USD": "USD", "EUR": "EUR", "GBP": "GBP"}
@@ -286,23 +287,6 @@ def _header_text(doc: Document, limit: int = 1400) -> str:
     if not doc.pages:
         return ""
     return (doc.pages[0].text or "")[:limit]
-
-
-def _context_around(text: str, needle: str, radius: int = 700) -> str:
-    if not text or not needle:
-        return (text or "")[:radius]
-    low, low_n = text.lower(), needle.lower().strip()
-    idx = low.find(low_n[:60]) if len(low_n) > 60 else low.find(low_n)
-    if idx < 0:
-        words = low_n.split()
-        for w in words:
-            if len(w) > 5:
-                idx = low.find(w)
-                if idx >= 0:
-                    break
-    if idx < 0:
-        return text[:radius]
-    return text[max(0, idx - radius):idx + len(needle) + radius]
 
 
 @dataclass(frozen=True)
@@ -551,11 +535,14 @@ def _section_map(doc: Document) -> dict[str, dict[str, Any]]:
 
 
 def _num_norm(raw: str, kind: str) -> tuple[float | None, str, str | None]:
-    s = re.sub(r"(?<=\d)\s+(?=\d)", "", raw.replace(",", "")).strip()
-    m = re.search(r"[\d]+(?:\.\d+)?", s)
+    s = re.sub(r"(?<=\d)\s+(?=\d)", "", raw or "").strip()
+    m = re.search(r"\d[\d.,]*", s)
     if not m:
         return None, kind, None
-    val = float(m.group(0))
+    tok = m.group(0).rstrip(".,")
+    val = _unambiguous_num_value(tok)
+    if val is None:
+        val = float(tok.replace(",", ""))
     low = s.lower()
     for word, scale in _SCALE_WORD.items():
         if re.search(rf"\b{re.escape(word)}\b\.?", low):

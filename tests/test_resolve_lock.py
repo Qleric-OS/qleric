@@ -97,6 +97,11 @@ class TestResolveLock(unittest.TestCase):
 _FILE_CEILING = 2_200
 _FUNC_CEILING = 250
 _FUNC_ALLOWLIST: dict[tuple[str, str], int] = {}  # ratchet: may only shrink (now empty)
+# Module-level private functions (single ``_``) with zero references anywhere
+# in qleric/tests/evals are dead code (diet D2). Allowlist is a ratchet:
+# may only shrink, never grow. Methods/classes excluded: framework and
+# registration dispatch defeats naive name audits for those (diet D1 caveat).
+_DEAD_PRIVATE_ALLOWLIST: set[tuple[str, str]] = set()
 
 
 class TestStructureCeilings(unittest.TestCase):
@@ -125,6 +130,45 @@ class TestStructureCeilings(unittest.TestCase):
                     allowed = _FUNC_ALLOWLIST.get((rel, node.name))
                     if size > _FUNC_CEILING and (allowed is None or size > allowed):
                         bad.append(f"{rel}:{node.lineno}:{node.name}:{size}")
+        self.assertEqual(bad, [])
+
+    def test_no_dead_private_module_functions(self):
+        refs: set[str] = set()
+        defs: list[tuple[str, int, str]] = []
+        for base in (ROOT / "qleric", ROOT / "tests", ROOT / "evals"):
+            for p in sorted(base.rglob("*.py")):
+                try:
+                    tree = ast.parse(p.read_text(errors="ignore"),
+                                     filename=str(p))
+                except SyntaxError:
+                    continue
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Name):
+                        refs.add(node.id)
+                    elif isinstance(node, ast.Attribute):
+                        refs.add(node.attr)
+                    elif isinstance(node, ast.ImportFrom):
+                        for alias in node.names:
+                            refs.add(alias.name)
+                            if alias.asname:
+                                refs.add(alias.asname)
+                    elif isinstance(node, ast.Import):
+                        for alias in node.names:
+                            refs.add((alias.asname or alias.name).split(".")[0])
+                    elif isinstance(node, ast.Constant) \
+                            and isinstance(node.value, str):
+                        refs.add(node.value)
+                if base.name == "qleric":
+                    rel = str(p.relative_to(ROOT))
+                    for node in tree.body:
+                        if isinstance(node, (ast.FunctionDef,
+                                             ast.AsyncFunctionDef)) \
+                                and node.name.startswith("_") \
+                                and not node.name.startswith("__"):
+                            defs.append((rel, node.lineno, node.name))
+        bad = [f"{rel}:{lineno}:{name}" for rel, lineno, name in defs
+               if name not in refs
+               and (rel, name) not in _DEAD_PRIVATE_ALLOWLIST]
         self.assertEqual(bad, [])
 
 

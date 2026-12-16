@@ -48,6 +48,25 @@ def json_clean(value: Any) -> Any:
     return str(value)
 
 
+def _clean_result(out: dict[str, Any]) -> dict[str, Any]:
+    """``json_clean`` for compile/diff results.
+
+    The ``state.statements`` subtree skips the recursive walk: statement
+    claims are already plain JSON primitives/lists (see
+    ``tables.claims.TableCellClaim.to_dict``), and ``state`` here is
+    serialized with ``to_dict(copy=False)`` from an exclusively owned
+    state. Every other field is cleaned exactly as before.
+    """
+    cleaned: dict[str, Any] = {}
+    for k, v in out.items():
+        if k == "state" and isinstance(v, Mapping):
+            cleaned[k] = {sk: (sv if sk == "statements" else json_clean(sv))
+                          for sk, sv in v.items()}
+        else:
+            cleaned[k] = json_clean(v)
+    return cleaned
+
+
 def synth_docs(docs: Any = None, query: str = "", *, program: Any = None,
                dossier_only: bool = False, as_of: str | None = None,
                proposer_fn: Any = None, max_rounds: int | None = None,
@@ -299,13 +318,18 @@ def _apply_duration_votes(claims: list[dict[str, Any]]) -> None:
             c["duration"] = next(iter(dv))
 
 
-def _bridges_for(doc_map: dict[str, Any]) -> list[dict[str, Any]]:
+def _bridges_for(doc_map: dict[str, Any],
+                 tbls_by_doc: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
     if not doc_map:
         return []
     try:
         from .tables.formulas import diff_reconciliation_formulas
 
-        res = diff_reconciliation_formulas(doc_map)
+        tbls_by_id = None
+        if tbls_by_doc:
+            tbls_by_id = {id(doc): tbls_by_doc[did]
+                          for did, doc in doc_map.items() if did in tbls_by_doc}
+        res = diff_reconciliation_formulas(doc_map, tbls_by_id=tbls_by_id)
     except Exception:
         return []
     out: list[dict[str, Any]] = []
@@ -318,11 +342,14 @@ def _bridges_for(doc_map: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _ingest_doc(state: IssuerState, doc_id: str, data: bytes | None,
-                doc: Any, path: str, chat_fn: Any) -> dict[str, int]:
+                doc: Any, path: str, chat_fn: Any,
+                tbls_by_doc: dict[str, Any] | None = None) -> dict[str, int]:
     """Parse-free ingest of one already-parsed doc into ``state``."""
     from .tables.hierarchy import tables_to_json
 
     tbls = tables_to_json(doc)
+    if tbls_by_doc is not None:
+        tbls_by_doc[doc_id] = tbls
     types = classify_tables(tbls, doc, chat_fn=chat_fn)
     filed = _filed_of(doc, path or doc_id)
     claims = _claims_for(doc_id, doc, tbls, types, filed=filed)
@@ -374,10 +401,12 @@ def compile_docs(docs: Any, query: str = "", *, issuer_id: str = "",
     state = new_state(issuer_id or entries[0][0])
     doc_map: dict[str, Any] = {}
     counts_by_doc: dict[str, Any] = {}
+    tbls_by_doc: dict[str, Any] = {}
     for doc_id, data, doc, path in entries:
         doc_map[doc_id] = doc
-        counts_by_doc[doc_id] = _ingest_doc(state, doc_id, data, doc, path, chat)
-    state.reconciliation_bridges = _bridges_for(doc_map)
+        counts_by_doc[doc_id] = _ingest_doc(state, doc_id, data, doc, path, chat,
+                                            tbls_by_doc=tbls_by_doc)
+    state.reconciliation_bridges = _bridges_for(doc_map, tbls_by_doc)
     doc_ids = [e[0] for e in entries]
     ok = True
     program_id: str | None = None
@@ -411,13 +440,13 @@ def compile_docs(docs: Any, query: str = "", *, issuer_id: str = "",
         "issuer_id": state.issuer_id, "doc_ids": doc_ids,
         "statement_counts": counts_by_doc, "program_id": program_id,
         "cost_usd": round(max(0.0, _cost_now() - cost_before), 6),
-        "state": state.to_dict(),
+        "state": state.to_dict(copy=False),
     }
     if dossier is not None:
         out["dossier"] = json_clean(dossier)
     if errors:
         out["errors"] = errors
-    return json_clean(out)
+    return _clean_result(out)
 
 
 def _interval_gap(lo1: float, hi1: float, lo2: float, hi2: float) -> float:
@@ -455,8 +484,9 @@ def diff_state(state: Any, docs: Any, *, query: str = "", no_llm: bool = False,
     ``SILENT_DRIFT`` findings. Programs/facts carry over unless a new
     ``query``/``program`` recompiles them from the new filings only.
     """
-    st = state if isinstance(state, IssuerState) else IssuerState.from_dict(state)
-    st = st.clone()
+    # Exactly one defensive copy of the caller's state: a dict input is
+    # already detached by from_dict; an IssuerState input is cloned.
+    st = state.clone() if isinstance(state, IssuerState) else IssuerState.from_dict(state)
     entries = _doc_entries(docs)
     if not entries:
         raise ValueError("diff requires at least one new document")
@@ -468,14 +498,15 @@ def diff_state(state: Any, docs: Any, *, query: str = "", no_llm: bool = False,
         if isinstance(b, Mapping) and b.get("headline_key"):
             old_bridges[str(b["headline_key"])] = dict(b)
     doc_map: dict[str, Any] = {}
+    tbls_by_doc: dict[str, Any] = {}
     for doc_id, data, doc, path in entries:
         doc_map[doc_id] = doc
-        _ingest_doc(st, doc_id, data, doc, path, chat)
-    # _ingest_doc writes only its own doc_id's statements, so one flatten
-    # after the loop picks exactly the per-doc claims the in-loop reads did.
-    _flat_all = flatten_claims(st)
+        _ingest_doc(st, doc_id, data, doc, path, chat, tbls_by_doc=tbls_by_doc)
+    # _ingest_doc writes only its own doc_id's statements, so flattening
+    # only the ingested doc_ids picks exactly the new per-doc claims.
+    _flat_new = flatten_claims(st, doc_ids=[e[0] for e in entries])
     new_claims: dict[str, list[dict[str, Any]]] = {
-        e[0]: _flat_all.get(e[0]) or [] for e in entries}
+        e[0]: _flat_new.get(e[0]) or [] for e in entries}
     new_ids = [e[0] for e in entries]
     new_latest = _latest_by_key(new_claims, new_ids)
     findings: list[dict[str, Any]] = []
@@ -513,7 +544,7 @@ def diff_state(state: Any, docs: Any, *, query: str = "", no_llm: bool = False,
                     "scope_id": nc.get("scope_id"), "duration": nc.get("duration"),
                     "filed_as_of": nc.get("filed_as_of")},
         })
-    new_bridges = _bridges_for(doc_map)
+    new_bridges = _bridges_for(doc_map, tbls_by_doc)
     bridge_deltas: list[dict[str, Any]] = []
     for b in new_bridges:
         hk = str(b.get("headline_key") or "")
@@ -552,11 +583,11 @@ def diff_state(state: Any, docs: Any, *, query: str = "", no_llm: bool = False,
         "ok": not errors, "op": "diff", "doc_ids": new_ids,
         "findings": findings, "bridge_deltas": bridge_deltas,
         "counts": {"findings": len(findings), "bridge_deltas": len(bridge_deltas)},
-        "program_id": program_id, "state": st.to_dict(),
+        "program_id": program_id, "state": st.to_dict(copy=False),
     }
     if errors:
         out["errors"] = errors
-    return json_clean(out)
+    return _clean_result(out)
 
 
 _TIMING_KEYS = frozenset({"wall_ms", "elapsed_ms", "ms_per_point"})
@@ -637,18 +668,35 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
     }
     if isinstance(facts, Mapping):
         merged_facts.update(dict(facts))
+    bound: dict[str, Any] = {}
     if needed and any(k not in merged_facts for k in needed):
         from .program import bind_state_facts
         bound = bind_state_facts(program, state_ref)
         for k in needed:
             if k not in merged_facts and k in bound:
                 merged_facts[k] = bound[k]
+    # path/spread solvers re-bind from state when given one, rescanning
+    # claims even though every needed field is bound above. Hand them
+    # the bound facts directly (all state facts + bound claim values +
+    # explicit overrides); spread keeps the state only when it carries
+    # assumption overrides, which it reads from the state itself.
+    bound_facts: dict[str, Any] = {}
+    if op in ("path", "spread"):
+        bound_facts = dict(state_facts)
+        for k in needed:
+            if k not in bound_facts and k in bound:
+                bound_facts[k] = bound[k]
+        if isinstance(facts, Mapping):
+            bound_facts.update(dict(facts))
     if op == "spread":
         try:
             from .solve import solve_interpretation_spread
 
+            _assumps = (state_ref.get("assumptions") if isinstance(state_ref, Mapping)
+                        else getattr(state_ref, "assumptions", None))
             res = solve_interpretation_spread(
-                program, merged_facts, state=state_ref,
+                program, merged_facts if _assumps else bound_facts,
+                state=state_ref if _assumps else None,
                 objective_scope=objective_scope, objective_tier=objective_tier,
                 valid_as_of=valid_as_of, as_of=as_of, filed_as_of=filed_as_of)
         except Exception as e:
@@ -662,7 +710,7 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
             from .solve import solve_optimal_path
 
             res = solve_optimal_path(
-                program, merged_facts, state=state_ref,
+                program, bound_facts, state=None,
                 objective_scope=objective_scope, objective_tier=objective_tier,
                 valid_as_of=valid_as_of, as_of=as_of, filed_as_of=filed_as_of)
         except Exception as e:

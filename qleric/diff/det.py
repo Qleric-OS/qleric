@@ -1286,8 +1286,7 @@ def _dc_added_renames(
 ) -> dict[str, str]:
     """Fresh-id renames for added-attributed components colliding with pre.
 
-    Mirrors ``_dc_remap_added`` planning restricted to components
-    attributed to locator-added clauses: colliding id + differing spec
+    Components attributed to locator-added clauses: colliding id + differing spec
     (or moved binding cap) -> ``<id>__added`` (uniquified).
     """
     pf = partial_facts if isinstance(partial_facts, Mapping) else {}
@@ -1364,108 +1363,6 @@ def _dc_added_renames(
     _exc_by_id(getattr(pre, "exceptions", ()), b_exc)
     _plan(p_exc, b_exc)
     return renames
-
-
-def _dc_remap_added(partial: Any, pre: Any,
-                    partial_facts: Any = None, pre_facts: Any = None) -> Any:
-    """Fresh ids for added-clause components colliding with pre ids.
-
-    A locator-added section's components must be after-only (guard
-    partition). When the partial reuses a pre id for a *different*
-    definition, mint a fresh id (and rewrite every reference) so the
-    splice adds it instead of silently replacing the pre component.
-    Identical definitions keep their id (diff-aware registration then
-    excludes them only when truly unchanged; spec-differs are remapped).
-    """
-    import copy as _cp
-
-    def _by_id(specs: Any, attr: str) -> dict[str, Any]:
-        return {str(getattr(s, attr)): s for s in specs or ()
-                if getattr(s, attr, None) is not None}
-
-    def _exc_by_id(specs: Any, out: dict[str, Any]) -> None:
-        for e in specs or ():
-            if getattr(e, "exception_id", None) is not None:
-                out[str(e.exception_id)] = e
-            _exc_by_id(getattr(e, "exceptions", ()) or (), out)
-
-    renames: dict[str, str] = {}
-
-    def _plan(p_map: Mapping[str, Any], b_map: Mapping[str, Any]) -> None:
-        for cid, spec in p_map.items():
-            prev = b_map.get(cid)
-            if prev is None:
-                continue
-            try:
-                same = spec.to_dict() == prev.to_dict()
-            except Exception:
-                same = spec is prev
-            if not same:
-                renames[cid] = f"{cid}__added"
-
-    _plan(_by_id(getattr(partial, "baskets", ()), "basket_id"),
-          _by_id(getattr(pre, "baskets", ()), "basket_id"))
-    # Binding-driven baskets: identical spec, moved cap value -> the
-    # partial basket is a different economic component under an
-    # added-clause verdict, so it still needs a fresh id.
-    if isinstance(partial_facts, Mapping) and isinstance(pre_facts, Mapping):
-        for b in getattr(partial, "baskets", ()) or ():
-            bid = str(getattr(b, "basket_id", "") or "")
-            if not bid or bid in renames:
-                continue
-            for expr in (getattr(b, "aggregate_cap", None),
-                         getattr(b, "per_item_cap", None)):
-                if isinstance(expr, Mapping) and isinstance(expr.get("field"), str):
-                    pv = _dc_fact_num(partial_facts.get(expr["field"]))
-                    bv = _dc_fact_num(pre_facts.get(expr["field"]))
-                    if pv is not None and bv is not None and pv != bv:
-                        renames[bid] = f"{bid}__added"
-                        break
-    _plan(_by_id(getattr(partial, "conditions", ()), "condition_id"),
-          _by_id(getattr(pre, "conditions", ()), "condition_id"))
-    _plan(_by_id(getattr(partial, "temporal_windows", ()), "window_id"),
-          _by_id(getattr(pre, "temporal_windows", ()), "window_id"))
-    p_exc: dict[str, Any] = {}
-    b_exc: dict[str, Any] = {}
-    _exc_by_id(getattr(partial, "exceptions", ()), p_exc)
-    _exc_by_id(getattr(pre, "exceptions", ()), b_exc)
-    _plan(p_exc, b_exc)
-    if not renames:
-        return partial
-    raw = _cp.deepcopy(partial.to_dict())
-
-    def _ren_id(v: Any) -> Any:
-        return renames.get(str(v), v) if isinstance(v, str) else v
-
-    for b in raw.get("baskets") or []:
-        b["basket_id"] = _ren_id(b.get("basket_id"))
-        if b.get("sublimit_of"):
-            b["sublimit_of"] = _ren_id(b["sublimit_of"])
-        if b.get("temporal_window_id"):
-            b["temporal_window_id"] = _ren_id(b["temporal_window_id"])
-        if isinstance(b.get("conditions"), list):
-            b["conditions"] = [_ren_id(c) for c in b["conditions"]]
-    for c in raw.get("conditions") or []:
-        c["condition_id"] = _ren_id(c.get("condition_id"))
-        if c.get("temporal_window_id"):
-            c["temporal_window_id"] = _ren_id(c["temporal_window_id"])
-    for w in raw.get("temporal_windows") or []:
-        w["window_id"] = _ren_id(w.get("window_id"))
-
-    def _ren_exc(excs: Any) -> None:
-        for e in excs or ():
-            e["exception_id"] = _ren_id(e.get("exception_id"))
-            if e.get("basket_id"):
-                e["basket_id"] = _ren_id(e["basket_id"])
-            if e.get("temporal_window_id"):
-                e["temporal_window_id"] = _ren_id(e["temporal_window_id"])
-            if isinstance(e.get("conditions"), list):
-                e["conditions"] = [_ren_id(c) for c in e["conditions"]]
-            _ren_exc(e.get("exceptions"))
-
-    _ren_exc(raw.get("exceptions"))
-    from ..program import compile_rule_program
-    return compile_rule_program(raw)
 
 
 def _dc_splice(pre_prog: Any, partials: Sequence[Any],

@@ -324,7 +324,7 @@ def smoke() -> int:
         assert "Smoke Test" in to_markdown(parsed)
         assert grounding.locate("Smoke Test", parsed.pages, exact=True)
         _comp = surface.compile_docs({"smoke": (b"smoke", parsed)}, "", no_llm=True)
-        assert _comp["ok"] is True and _comp["state"]["schema_version"] == "7.0"
+        assert _comp["ok"] is True and _comp["state"]["schema_version"] == "7.1"
         assert surface.stress_state(_comp["state"], op="capacity")["ok"] is False
         assert surface.solve_program({"program_id": "smoke"}, {}, op="bogus")["ok"] is False
     except Exception as e:

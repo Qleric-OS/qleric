@@ -23,15 +23,115 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
 __all__ = [
-    "SCHEMA_VERSION", "StateError", "IssuerState", "new_state",
+    "SCHEMA_VERSION", "STATE_SCHEMA_VERSION", "StateError", "IssuerState", "new_state",
     "sha256_bytes", "sha256_file", "filing_record",
     "dumps_state", "loads_state", "save_state", "load_state",
     "verify_state_pins", "record_history", "upsert_filing",
     "statements_from_claims", "flatten_claims",
 ]
 
-SCHEMA_VERSION = "7.0"
+_deepcopy = copy.deepcopy
+
+SCHEMA_VERSION = "7.1"
+STATE_SCHEMA_VERSION = SCHEMA_VERSION
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+# Schema 7.1 compact claim storage (D3): per-claim keys duplicating the
+# table record (statement_type/scope_id/table_title/scope_row_keys), the
+# ``raw`` alias of ``raw_value``, and default-equal optional keys are
+# dropped in memory (not just on disk); ``flatten_claims`` re-attaches
+# them. ``unit_kind`` is deliberately kept when ``"unknown"``: direct
+# statements readers default a missing unit_kind to ``"currency"``,
+# which would flip money detection. ``normalized_value``/``half_ulp``
+# likewise stay (direct readers consume them from stored claims).
+_CLAIM_DEFAULTS = {"basis": "unknown", "row_qualifier": "", "col_qualifier": "",
+                   "restatement_verbatim": ""}
+
+
+def _srk_eq(a: Any, b: Any) -> bool:
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return list(a) == list(b)
+    return a == b
+
+
+def _compact_table(tbl: Any) -> None:
+    """Strip table-duplicated/default claim keys in place (see above)."""
+    if not isinstance(tbl, dict):
+        return
+    claims = tbl.get("claims")
+    if not isinstance(claims, list) or not claims:
+        return
+    title = tbl.get("title", tbl.get("table_title"))
+    if "scope_row_keys" not in tbl:
+        first = claims[0].get("scope_row_keys") if isinstance(claims[0], dict) else None
+        if isinstance(first, (list, tuple)) and all(
+                isinstance(c, dict) and "scope_row_keys" in c
+                and _srk_eq(c["scope_row_keys"], first) for c in claims):
+            tbl["scope_row_keys"] = list(first)
+    have_srk = "scope_row_keys" in tbl
+    for c in claims:
+        if not isinstance(c, dict):
+            continue
+        if have_srk and "scope_row_keys" in c and _srk_eq(c["scope_row_keys"], tbl["scope_row_keys"]):
+            del c["scope_row_keys"]
+        if "statement_type" in tbl and c.get("statement_type") == tbl["statement_type"]:
+            c.pop("statement_type", None)
+        if "scope_id" in tbl and c.get("scope_id") == tbl["scope_id"]:
+            c.pop("scope_id", None)
+        if title is not None and c.get("table_title") == title:
+            c.pop("table_title", None)
+        if "raw" in c and "raw_value" in c and c["raw"] == c["raw_value"]:
+            del c["raw"]
+        for k, v in _CLAIM_DEFAULTS.items():
+            if c.get(k) == v:
+                c.pop(k, None)
+        if c.get("duration") is None:
+            c.pop("duration", None)
+
+
+def _compact_statements(statements: Any) -> Any:
+    """Canonicalize a statements mapping to compact 7.1 form (in place)."""
+    if isinstance(statements, dict):
+        for tables in statements.values():
+            if isinstance(tables, Mapping):
+                table_list = tables.get("tables") or []
+            elif isinstance(tables, list):
+                table_list = tables
+            else:
+                continue
+            for tbl in table_list:
+                _compact_table(tbl)
+    return statements
+
+
+def _expand_claim(claim: Mapping[str, Any], tbl: Any) -> dict[str, Any]:
+    """Re-attach keys stripped by 7.1 compaction; ``claim`` itself when
+    already expanded (copy=False sharing fast path preserved)."""
+    tbl = tbl if isinstance(tbl, Mapping) else {}
+    adds: dict[str, Any] = {}
+    if "statement_type" not in claim and tbl.get("statement_type") is not None:
+        adds["statement_type"] = tbl["statement_type"]
+    if "scope_id" not in claim and "scope_id" in tbl:
+        adds["scope_id"] = tbl["scope_id"]
+    if "table_title" not in claim:
+        if "title" in tbl:
+            adds["table_title"] = tbl["title"]
+        elif "table_title" in tbl:
+            adds["table_title"] = tbl["table_title"]
+    if "scope_row_keys" not in claim and "scope_row_keys" in tbl:
+        adds["scope_row_keys"] = tbl["scope_row_keys"]
+    if "raw" not in claim and "raw_value" in claim:
+        adds["raw"] = claim["raw_value"]
+    for k, v in _CLAIM_DEFAULTS.items():
+        if k not in claim:
+            adds[k] = v
+    if "duration" not in claim:
+        adds["duration"] = None
+    if not adds:
+        return claim  # type: ignore[return-value]
+    out = dict(claim)
+    out.update(adds)
+    return out
 
 
 class StateError(ValueError):
@@ -52,7 +152,7 @@ def sha256_file(path: str) -> str:
 
 @dataclass
 class IssuerState:
-    """Versioned persistent state for one issuer (schema ``7.0``).
+    """Versioned persistent state for one issuer (schema ``7.1``).
 
     ``filings`` is the ordered SHA-pinned source ledger;
     ``statements`` maps ``doc_id`` to typed table records
@@ -73,17 +173,27 @@ class IssuerState:
     facts: dict[str, Any] = field(default_factory=dict)
     history: list[dict[str, Any]] = field(default_factory=list)
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, copy: bool = True) -> dict[str, Any]:
+        """Serialize to a plain dict.
+
+        ``copy=True`` (default) deep-copies every container, so the
+        result is fully detached from ``self``. ``copy=False`` is the
+        internal fast path for callers that exclusively own ``self``
+        (freshly built in compile/diff): containers are shared.
+        """
+        def _c(v: Any) -> Any:
+            return _deepcopy(v) if copy else v
+
         return {
             "schema_version": self.schema_version,
             "issuer_id": self.issuer_id,
-            "filings": copy.deepcopy(self.filings),
-            "statements": copy.deepcopy(self.statements),
-            "reconciliation_bridges": copy.deepcopy(self.reconciliation_bridges),
-            "programs": copy.deepcopy(self.programs),
-            "assumptions": copy.deepcopy(self.assumptions),
-            "facts": copy.deepcopy(self.facts),
-            "history": copy.deepcopy(self.history),
+            "filings": _c(self.filings),
+            "statements": _c(self.statements),
+            "reconciliation_bridges": _c(self.reconciliation_bridges),
+            "programs": _c(self.programs),
+            "assumptions": _c(self.assumptions),
+            "facts": _c(self.facts),
+            "history": _c(self.history),
         }
 
     @classmethod
@@ -107,11 +217,14 @@ class IssuerState:
                 ("facts", facts, dict)):
             if not isinstance(val, want):
                 raise StateError(f"state field {name!r} must be a {want.__name__}")
+        # 7.0 and 7.1 both load seamlessly: statements canonicalize to
+        # compact 7.1 form in memory (flatten_claims re-expands), and
+        # the version upgrades so the next save is bit-stable 7.1.
         return cls(
             issuer_id=str(data.get("issuer_id") or ""),
-            schema_version=version,
+            schema_version=SCHEMA_VERSION,
             filings=copy.deepcopy(list(filings)),
-            statements=copy.deepcopy(dict(statements)),
+            statements=_compact_statements(copy.deepcopy(dict(statements))),
             reconciliation_bridges=copy.deepcopy(list(bridges)),
             programs=copy.deepcopy(dict(programs)),
             assumptions=copy.deepcopy(dict(assumptions)),
@@ -259,7 +372,7 @@ def statements_from_claims(doc_id: str,
     """
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for claim in claims or ():
-        c = copy.deepcopy(dict(claim))
+        c = dict(claim)  # shallow: claim values are primitives/lists
         stype = str(c.get("statement_type") or "other")
         scope = str(c.get("scope_id") or "")
         title = str(c.get("table_title") or "")
@@ -269,22 +382,38 @@ def statements_from_claims(doc_id: str,
         members.sort(key=lambda c: (str(c.get("row_key") or ""), str(c.get("period_key") or ""),
                                     str(c.get("col_qualifier") or ""),
                                     int(c.get("page_number") or 0), str(c.get("col_header") or "")))
-        tables.append({
+        tbl = {
             "table_id": f"{doc_id}#{stype}#{scope or 'notitle'}",
             "doc_id": str(doc_id),
             "statement_type": stype,
             "scope_id": scope,
             "title": title,
             "claims": members,
-        })
+        }
+        _compact_table(tbl)  # 7.1: hoist scope_row_keys, strip duplicates
+        tables.append(tbl)
     return tables
 
 
-def flatten_claims(state: Any) -> dict[str, list[dict[str, Any]]]:
-    """``{doc_id: [claim, ...]}`` view over ``state.statements``."""
+def flatten_claims(state: Any, *, copy: bool = False,
+                   doc_ids: Sequence[str] | None = None) -> dict[str, list[dict[str, Any]]]:
+    """``{doc_id: [claim, ...]}`` view over ``state.statements``.
+
+    Claims are re-expanded to the 7.0 shape (table-duplicated keys,
+    ``raw`` alias, and default-equal optional keys re-attached from the
+    table record) so dict-side consumers see identical claims for 7.0
+    and 7.1 states. ``copy=False`` (default) shares already-expanded
+    claim dicts with the state (read-only view) but must materialize
+    compact 7.1 claims as fresh dicts; ``copy=True`` deep-copies claims.
+    ``doc_ids`` restricts the view to those docs (others are skipped
+    without walking their claims).
+    """
     st = _coerce(state)
+    only = None if doc_ids is None else {str(d) for d in doc_ids}
     out: dict[str, list[dict[str, Any]]] = {}
     for did, tables in (st.statements or {}).items():
+        if only is not None and str(did) not in only:
+            continue
         claims: list[dict[str, Any]] = []
         if isinstance(tables, Mapping):
             table_list = list(tables.get("tables") or [])
@@ -294,6 +423,11 @@ def flatten_claims(state: Any) -> dict[str, list[dict[str, Any]]]:
             table_list = []
         for tbl in table_list:
             if isinstance(tbl, Mapping):
-                claims.extend(copy.deepcopy(list(tbl.get("claims") or [])))
+                for c in tbl.get("claims") or []:
+                    if isinstance(c, Mapping):
+                        e = _expand_claim(c, tbl)
+                        claims.append(_deepcopy(e) if copy else e)
+                    else:
+                        claims.append(_deepcopy(c) if copy else c)
         out[str(did)] = claims
     return out
