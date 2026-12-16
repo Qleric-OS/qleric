@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # (suite id, invocations, floor)
 SUITES: list[tuple[str, list[list[str]], str]] = [
     ("eval_tables_stitch", [["evals/eval_tables_stitch.py"]], "cross-page stitch + hierarchy JSON PASS"),
-    ("eval_tables_scale", [["evals/eval_tables_scale.py"]], "iXBRL scale>=0.95 junk=0 gate (latency advisory; --timing-strict)"),
+    ("eval_tables_scale", [["evals/eval_tables_scale.py", "--skip-state-subprocess"]], "iXBRL scale>=0.95 junk=0 gate (state via standalone eval_state; latency advisory; --timing-strict)"),
     ("eval_program", [["evals/eval_program.py"]], "n>=85 acc=1 fg=0 realdocs>=15"),
     ("eval_reconcile", [["evals/eval_reconcile.py"]], "pairs>=15 F1>=0.92 fg=0"),
     ("eval_synth", [["evals/eval_synth.py"]], "n>=30 conv>=0.95 const/omit catch=1 fg=0 $0"),

@@ -17,10 +17,19 @@ import math
 import time
 from typing import Any, Mapping, Sequence
 
-from ..algebra import AlgebraError, evaluate, evaluate_compiled
+from ..algebra import (
+    AlgebraError,
+    _EvalContext,
+    _eval_node,
+    _typed_value,
+    _tv_display,
+    compile_expr,
+    evaluate_compiled,
+)
 from ..program import (
     BasketSpec,
     RuleProgram,
+    _referenced_field_names,
     _sublimit_maps,
     apply_assumptions,
     bind_state_facts,
@@ -34,6 +43,31 @@ _MAX_PATH_DEPTH = 6
 _MAX_SEARCH_STATES = 512
 
 __all__ = ["solve_pro_forma_capacity", "solve_optimal_path"]
+
+
+_FIELD_LEAF_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def _compiled_field_leaf(name: str) -> dict[str, Any]:
+    leaf = _FIELD_LEAF_CACHE.get(name)
+    if leaf is None:
+        leaf = compile_expr({"field": name})
+        _FIELD_LEAF_CACHE[name] = leaf
+    return leaf
+
+
+def _env_for(prog: RuleProgram, eff_facts: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """Normalized env restricted to the program's referenced fields.
+
+    ``bind_state_facts`` returns every claim/canon/alias/LTM key; the
+    solvers only ever evaluate program exprs, so wrapping/copying the
+    full merged dict per solve (and per pro-forma bisection eval) is
+    wasted work.
+    """
+    needed = _referenced_field_names(prog)
+    if not needed:
+        return _norm_facts(eff_facts)
+    return _norm_facts({k: v for k, v in eff_facts.items() if k in needed})
 
 
 def _wrap_fact(val: Any) -> dict[str, Any]:
@@ -63,7 +97,10 @@ def _eval_pf_bool(expr: dict[str, Any], var_name: str, x: float,
         ov = orig.get("numeric_value")
         if ov is None:
             try:
-                ov = float(evaluate({"field": debt_field}, {debt_field: orig}).get("value"))
+                if orig.get("derived"):
+                    ov = float(evaluate_compiled(_compiled_field_leaf(debt_field), {debt_field: orig}, light=True).get("value"))
+                else:
+                    ov = _typed_value(orig.get("value"), None, orig.get("verbatim")).get("num")
             except Exception:
                 ov = None
         if isinstance(ov, (int, float)):
@@ -74,8 +111,13 @@ def _eval_pf_bool(expr: dict[str, Any], var_name: str, x: float,
                 "value": (f"{cur} {nv:.6f}" if cur else nv),
                 "numeric_value": nv,
             }
-    res = evaluate_compiled(expr, env)
-    val = res.get("value")
+    # Hot loop (bisection): evaluate directly instead of building the
+    # full evaluate_compiled result dict per probe. Identical checks:
+    # table-range/null results fail via AlgebraError like the wrapper.
+    result = _eval_node(expr, _EvalContext(env, collect=False))
+    if isinstance(result, list) or not isinstance(result, dict) or result.get("kind") == "null":
+        raise AlgebraError("pro_forma expression resolved to null")
+    val = _tv_display(result)
     if not isinstance(val, bool):
         raise _fail(f"{SOLVE_UNDERSPECIFIED}: pro_forma expr must evaluate to bool, got {val!r}")
     return val
@@ -112,7 +154,7 @@ def _eval_static_cap(basket: BasketSpec, env: Mapping[str, dict[str, Any]]) -> t
     for expr in (basket.aggregate_cap, basket.per_item_cap):
         if expr is None:
             continue
-        res = evaluate_compiled(expr, env)
+        res = evaluate_compiled(expr, env, light=True)
         val = res.get("value")
         if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
             raise _fail(f"{SOLVE_UNDERSPECIFIED}: basket {basket.basket_id!r} cap resolved non-numeric {val!r}")
@@ -301,7 +343,7 @@ def solve_pro_forma_capacity(
     if prog.assumptions or assumptions:
         prog = apply_assumptions(prog, assumptions)
     eff_facts = bind_state_facts(prog, state, facts) if state is not None else dict(facts or {})
-    env = _norm_facts(eff_facts)
+    env = _env_for(prog, eff_facts)
     basket = prog.basket_by_id(str(basket_id))
     if basket is None:
         raise _fail(f"{SOLVE_UNDERSPECIFIED}: unknown basket_id {basket_id!r}")
@@ -320,7 +362,7 @@ def _active_basket_ids(prog: RuleProgram, env: Mapping[str, dict[str, Any]],
         cond_ok: dict[str, bool] = {}
         for c in prog.conditions:
             try:
-                cond_ok[c.condition_id] = bool(evaluate_compiled(c.expr, env).get("value"))
+                cond_ok[c.condition_id] = bool(evaluate_compiled(c.expr, env, light=True).get("value"))
             except Exception:
                 cond_ok[c.condition_id] = False
         basket_ok = {
@@ -331,7 +373,7 @@ def _active_basket_ids(prog: RuleProgram, env: Mapping[str, dict[str, Any]],
         trace = evaluate_program(
             prog, facts, items=[], valid_as_of=valid_as_of,
             filed_as_of=filed_as_of, summary_only=True
-        ).to_dict()
+        ).payload
         cond_ok = {str(c.get("condition_id")): bool(c.get("value"))
                    for c in (trace.get("conditions") or []) if isinstance(c, Mapping)}
         _INACTIVE_STATUSES = {"inactive", "superseded", "not_yet_active", "out_of_window"}
@@ -434,7 +476,7 @@ def _verify_path_steps(prog: RuleProgram, facts: Mapping[str, Any],
     tr = evaluate_program(
         prog, facts, items=eval_items, valid_as_of=valid_as_of,
         filed_as_of=filed_as_of, summary_only=True
-    ).to_dict()
+    ).payload
     return str(tr.get("verdict") or "") != "BREACHED"
 
 
@@ -460,7 +502,7 @@ def solve_optimal_path(
     if prog.assumptions or assumptions:
         prog = apply_assumptions(prog, assumptions)
     eff_facts = bind_state_facts(prog, state, facts) if state is not None else dict(facts or {})
-    env = _norm_facts(eff_facts)
+    env = _env_for(prog, eff_facts)
     allowed_ids, unbounded_allow = _active_basket_ids(prog, env, eff_facts, eff_valid, filed_as_of)
     ancestors, descendants = _sublimit_maps(prog.baskets)
     has_children = {bid for bid, ds in descendants.items() if ds}

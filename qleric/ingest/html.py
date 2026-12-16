@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from html.entities import html5 as _HTML5_ENTITIES
 from html.parser import HTMLParser
+from html import unescape as _html_unescape
 import re
 from typing import Any
+from xml.parsers.expat import ExpatError, ParserCreate
 
 from .errors import NoTextLayer
 from .provenance import PageImages, Provenance
@@ -27,6 +30,102 @@ _STYLE_BOLD_RE = re.compile(r"font-weight\s*:\s*(bold|bolder|[6-9]\d\d)", re.I)
 _STRIKE_TAGS = frozenset({"strike", "s", "del"})
 _STYLE_STRIKE_RE = re.compile(r"text-decoration(?:-line)?\s*:[^;]*line-through", re.I)
 _WS_RE = re.compile(r"[ \t\r\f\v]+")
+# Non-rendered blocks stripped in C before HTMLParser tokenizes them: EDGAR
+# <ix:header> carries tens of thousands of xbrli:* tags, plus <script>/<style>.
+# Self-closing tags match alone; an unclosed block is left for the parser's
+# own _SKIP_TAGS handling.
+_PRESTRIP_RE = re.compile(
+    r"<script\b[^>]*?/>|<script\b[^>]*>.*?</script\s*>"
+    r"|<style\b[^>]*?/>|<style\b[^>]*>.*?</style\s*>"
+    r"|<ix:header\b[^>]*?/>|<ix:header\b[^>]*>.*?</ix:header\s*>",
+    re.I | re.S,
+)
+
+# --- P5: expat (C) fast path for well-formed XHTML, HTMLParser fallback ---
+# Modern SEC iXBRL filings are valid XHTML; pyexpat tokenizes them in C and
+# drives the same _DocHtmlParser handlers. Anything expat rejects (or would
+# silently alter) falls through to the HTMLParser path on the original text:
+#   * malformed markup / void elements / bare &  -> ExpatError
+#   * skipped entities (external DTD not read)   -> SkippedEntityHandler abort
+#   * CDATA sections (HTMLParser drops, expat keeps as data) -> substring gate
+# HTML5 numeric-reference remapping for C1 controls (&#128;-&#159;) matches
+# cp1252/HTMLParser unescape semantics, not XML; those refs are rewritten to
+# the literal characters expat would otherwise produce as U+0080-U+009F.
+_XML_ENC_RE = re.compile(r"\sencoding\s*=\s*(?:\"[^\"]*\"|'[^']*')", re.I)
+_C1_REF_RE = re.compile(r"&#(?:(12[89]|13[0-9]|14[0-9]|15[0-9])|[xX]([89][0-9a-fA-F]));")
+_C1_TABLE = {n: _html_unescape(f"&#{n};") for n in range(0x80, 0xA0)}
+_NAMED_ENTITY_RE = re.compile(r"&([A-Za-z][A-Za-z0-9]+);")
+_XML_PREDEFINED_ENTITIES = frozenset({"amp", "lt", "gt", "quot", "apos"})
+
+
+class _ExpatAbort(Exception):
+    """Raised from expat handlers to abandon the fast path."""
+
+
+def _sub_c1_refs(text: str) -> str:
+    def _repl(m: re.Match[str]) -> str:
+        dec = m.group(1)
+        n = int(dec) if dec is not None else int(m.group(2), 16)
+        return _C1_TABLE.get(n, m.group(0))
+
+    return _C1_REF_RE.sub(_repl, text)
+
+
+def _sub_named_entities(text: str) -> str:
+    def _repl(m: re.Match[str]) -> str:
+        name = m.group(1)
+        if name in _XML_PREDEFINED_ENTITIES:
+            return m.group(0)
+        return _HTML5_ENTITIES.get(name + ";", m.group(0))
+
+    return _NAMED_ENTITY_RE.sub(_repl, text)
+
+
+def _feed_expat(handler: _DocHtmlParser, payload: bytes) -> None:
+    parser = ParserCreate()
+    parser.buffer_text = True
+    parser.ordered_attributes = True
+
+    def _start(name: str, attrs: list[str]) -> None:
+        handler.handle_starttag(
+            name.lower(),
+            [(attrs[i].lower(), attrs[i + 1]) for i in range(0, len(attrs), 2)],
+        )
+
+    def _skipped(_name: str, _is_param: int) -> None:
+        raise _ExpatAbort(_name)
+
+    parser.StartElementHandler = _start
+    parser.EndElementHandler = lambda name: handler.handle_endtag(name.lower())
+    parser.CharacterDataHandler = handler.handle_data
+    parser.SkippedEntityHandler = _skipped
+    parser.Parse(payload, True)
+
+
+def _try_expat(text: str) -> _DocHtmlParser | None:
+    """Parse well-formed XHTML via expat into a fed _DocHtmlParser, or None."""
+    if "<![CDATA[" in text:
+        return None
+    candidate = text
+    if candidate[:5] == "<?xml":
+        end = candidate.find("?>", 0, 512)
+        if end > 0:
+            decl = _XML_ENC_RE.sub("", candidate[:end])
+            candidate = decl + candidate[end:]
+    if _C1_REF_RE.search(candidate):
+        candidate = _sub_c1_refs(candidate)
+    handler = _DocHtmlParser()
+    try:
+        _feed_expat(handler, candidate.encode("utf-8"))
+        return handler
+    except (ExpatError, _ExpatAbort, UnicodeEncodeError):
+        pass
+    handler = _DocHtmlParser()
+    try:
+        _feed_expat(handler, _sub_named_entities(candidate).encode("utf-8"))
+        return handler
+    except (ExpatError, _ExpatAbort, UnicodeEncodeError):
+        return None
 
 def _looks_numeric_cell(text: str) -> bool:
     """True when a cell holds numeric data (or a currency/paren fragment), not a stub label."""
@@ -69,6 +168,9 @@ class _DocHtmlParser(HTMLParser):
         self._skip_depth = 0
         self._hidden_stack: list[bool] = []
         self._style_stack: list[tuple[bool, float]] = [(False, 10.5)]
+        # Parsed style tuples by raw style string: EDGAR repeats ~25 inline
+        # styles across ~80k span/td tags (hidden, page_break, bold, fs, strike).
+        self._style_cache: dict[str, tuple[bool, bool, bool, float | None, bool]] = {}
         self._cur_block_chunks: list[str] = []
         self._cur_block_bold = False
         self._cur_block_fs = 10.5
@@ -170,16 +272,39 @@ class _DocHtmlParser(HTMLParser):
         self._append_text(" ")
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        t = tag.lower()
-        attr = {k.lower(): (v or "") for k, v in attrs}
+        # HTMLParser.parse_starttag already lowercases `tag` and every attr
+        # name. Inside a hidden parent nothing else about the tag matters.
+        hidden_stack = self._hidden_stack
+        if hidden_stack and hidden_stack[-1]:
+            hidden_stack.append(True)
+            if tag in _SKIP_TAGS:
+                self._skip_depth += 1
+            return
+        t = tag
+        attr = {k: (v or "") for k, v in attrs} if attrs else {}
         style = attr.get("style", "")
-        is_hidden = (
-            t in _SKIP_TAGS
-            or "hidden" in attr
-            or bool(style and _STYLE_HIDDEN_RE.search(style))
-        )
-        self._hidden_stack.append(is_hidden or (bool(self._hidden_stack) and self._hidden_stack[-1]))
-        if self._hidden_stack[-1]:
+        style_hidden = style_page_break = style_bold = style_strike = False
+        style_fs: float | None = None
+        if style:
+            info = self._style_cache.get(style)
+            if info is None:
+                fs_val: float | None = None
+                m_fs = _STYLE_FS_RE.search(style)
+                if m_fs:
+                    v = float(m_fs.group(1))
+                    fs_val = v * 0.75 if (m_fs.group(2) or "pt").lower() == "px" else v
+                info = (
+                    bool(_STYLE_HIDDEN_RE.search(style)),
+                    bool(_STYLE_PAGE_BREAK_RE.search(style)),
+                    bool(_STYLE_BOLD_RE.search(style)),
+                    fs_val,
+                    bool(_STYLE_STRIKE_RE.search(style)),
+                )
+                self._style_cache[style] = info
+            style_hidden, style_page_break, style_bold, style_fs, style_strike = info
+        is_hidden = t in _SKIP_TAGS or "hidden" in attr or style_hidden
+        hidden_stack.append(is_hidden)
+        if is_hidden:
             if t in _SKIP_TAGS:
                 self._skip_depth += 1
             return
@@ -210,7 +335,7 @@ class _DocHtmlParser(HTMLParser):
             self._struck_stack.append(self._struck_stack[-1])
             return
 
-        if style and _STYLE_PAGE_BREAK_RE.search(style) and not self._table_stack:
+        if style_page_break and not self._table_stack:
             self._flush_block()
             self._reset_context()
             pg = self._cur_page()
@@ -219,17 +344,13 @@ class _DocHtmlParser(HTMLParser):
 
         parent_bold, parent_fs = self._style_stack[-1]
         bold = parent_bold or t in ("b", "strong", "h1", "h2", "h3", "h4", "h5", "h6")
-        if style and _STYLE_BOLD_RE.search(style):
+        if style_bold:
             bold = True
         fs = _HEADING_FS.get(t, parent_fs)
-        if style:
-            m_fs = _STYLE_FS_RE.search(style)
-            if m_fs:
-                val = float(m_fs.group(1))
-                unit = (m_fs.group(2) or "pt").lower()
-                fs = val * 0.75 if unit == "px" else val
+        if style_fs is not None:
+            fs = style_fs
         self._style_stack.append((bold, fs))
-        struck_here = t in _STRIKE_TAGS or bool(style and _STYLE_STRIKE_RE.search(style))
+        struck_here = t in _STRIKE_TAGS or style_strike
         struck_now = self._struck_stack[-1] or struck_here
         if struck_now and not self._struck_stack[-1] and not self._struck_run_active:
             self._struck_begin()
@@ -246,7 +367,7 @@ class _DocHtmlParser(HTMLParser):
             self._reset_context()
             pg = self._cur_page()
             cls_attr = attr.get("class", "").lower()
-            has_pb = ("break" in cls_attr) or bool(style and _STYLE_PAGE_BREAK_RE.search(style))
+            has_pb = ("break" in cls_attr) or style_page_break
             cur_chars = sum(len(b.text) for b in pg["blocks"])
             if (has_pb and (pg["blocks"] or pg["tables"])) or cur_chars >= 400:
                 self._new_page()
@@ -297,9 +418,9 @@ class _DocHtmlParser(HTMLParser):
                 # to the old section and must not consume the reset.
                 self._pending_heading_reset = True
     def handle_endtag(self, tag: str) -> None:
-        t = tag.lower()
-        was_hidden = self._hidden_stack.pop() if self._hidden_stack else False
-        if was_hidden:
+        t = tag  # already lowercased by HTMLParser.parse_endtag
+        hidden_stack = self._hidden_stack
+        if hidden_stack and hidden_stack.pop():
             if t in _SKIP_TAGS and self._skip_depth > 0:
                 self._skip_depth -= 1
             return
@@ -308,21 +429,25 @@ class _DocHtmlParser(HTMLParser):
                 self._ix_stack.pop()
             if self._ix_meta_stack:
                 self._ix_meta_stack.pop()
-            if len(self._style_stack) > 1:
-                self._style_stack.pop()
-            if len(self._struck_stack) > 1:
-                self._struck_stack.pop()
+            style_stack = self._style_stack
+            if len(style_stack) > 1:
+                style_stack.pop()
+            struck_stack = self._struck_stack
+            if len(struck_stack) > 1:
+                struck_stack.pop()
             return
-        if len(self._style_stack) > 1:
-            self._style_stack.pop()
-        if len(self._struck_stack) > 1:
-            _was_struck = self._struck_stack[-1]
-            self._struck_stack.pop()
-            if _was_struck and not self._struck_stack[-1] and self._struck_run_active:
+        style_stack = self._style_stack
+        if len(style_stack) > 1:
+            style_stack.pop()
+        struck_stack = self._struck_stack
+        if len(struck_stack) > 1:
+            _was_struck = struck_stack.pop()
+            if _was_struck and not struck_stack[-1] and self._struck_run_active:
                 self._struck_finish()
 
-        if self._table_stack:
-            frame = self._table_stack[-1]
+        table_stack = self._table_stack
+        if table_stack:
+            frame = table_stack[-1]
             if t in ("td", "th") and frame.cur_cell is not None:
                 # Soft hyphens are invisible wrap hints, never word breaks:
                 # "Accumu­lated" must stay one token for stub matching.
@@ -660,9 +785,12 @@ def parse_html(data: bytes) -> Document:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = data.decode("latin-1", errors="replace")
-    parser = _DocHtmlParser()
-    parser.feed(text)
-    parser.close()
+    text = _PRESTRIP_RE.sub("", text)
+    parser = _try_expat(text)
+    if parser is None:
+        parser = _DocHtmlParser()
+        parser.feed(text)
+        parser.close()
     if parser._struck_run_active:
         parser._struck_finish()
     parser._flush_block()

@@ -612,7 +612,7 @@ class _TipSession:
             tables_reconciliation=self.prep["tables_reconciliation"],
             valid_as_of=self.valid_as_of, as_of=self.as_of, filed_as_of=self.filed_as_of,
             holes=self.prep["holes"], struck_spans=self.prep["struck_spans"], docs=self.docs,
-            temporal_rules=self.temporal_rules)
+            temporal_rules=self.temporal_rules, summary_only=True)
         return trace.payload
 
 
@@ -639,8 +639,13 @@ class _TipSession:
         if self.counter["n"] >= self.max_evaluations:
             raise _TipBudget(f"evaluation budget {self.max_evaluations} exhausted")
         if self.base_rec is not None:
+            # shallow: baseline records are read-only here and probes
+            # evaluate summary-only (never mutates caller records), so
+            # sharing unmutated recs avoids re-wrapping every field
+            # on every probe.
             probe_facts, audit = _apply_perturbations(
-                self.records, {self.target: float(x)}, derived_names=self.derived_names)
+                self.records, {self.target: float(x)}, derived_names=self.derived_names,
+                shallow=True)
             if audit.get("errors"):
                 err0 = audit["errors"][0]
                 st_err = _tip_error_state(

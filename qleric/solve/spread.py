@@ -12,7 +12,7 @@ import itertools
 import time
 from typing import Any, Mapping
 
-from ..program import AssumptionSpec, RuleProgram, compile_rule_program
+from ..program import AssumptionSpec, RuleProgram, bind_state_facts, compile_rule_program
 from .common import SOLVE_VERSION, _round6
 from .paths import solve_optimal_path
 
@@ -75,6 +75,12 @@ def solve_interpretation_spread(
     prog = compile_rule_program(program)
     assumptions = _collect_assumptions(prog, state)
     defaults = {a.assumption_id: a.default for a in assumptions}
+    if state is not None:
+        # Bind once: every corner re-binds inside solve_optimal_path,
+        # and each bind rescans the state's claims. Corners only prune
+        # the program further, so the bound superset stays valid.
+        facts = bind_state_facts(prog, state, facts)
+        state = None
 
     if not assumptions:
         val, unb = _eval_corner(

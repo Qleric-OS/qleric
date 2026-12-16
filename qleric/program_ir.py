@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
+from functools import lru_cache
 import re
 from typing import Any, Iterator, Mapping, Sequence
 
@@ -994,8 +995,32 @@ def apply_assumptions(program: Any,
     )
 
 
+def _claim_rec(claim: Mapping[str, Any], did: str, fval: float, cur: str,
+               is_money: bool, pkey: str, stype: str) -> dict[str, Any]:
+    """Bound-fact record for one winning claim (built lazily; most
+    scanned claims lose the rank competition and never need one)."""
+    display = f"{cur} {fval:.6f}".rstrip("0").rstrip(".") if is_money else fval
+    return {
+        "value": display, "numeric_value": fval,
+        "currency": cur if is_money else None,
+        "grounded": bool(claim.get("grounded", True)),
+        "verbatim": str(claim.get("verbatim") or ""),
+        "doc_id": str(claim.get("doc_id") or did),
+        "page_number": claim.get("page_number"),
+        "row_key": claim.get("row_key"),
+        "period_key": pkey,
+        "statement_type": stype,
+        "source": "state_statement",
+    }
+
+
+@lru_cache(maxsize=8192)
+def _canon_field_key_str(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", s.strip().lower()).strip("_")
+
+
 def _canon_field_key(text: Any) -> str:
-    return re.sub(r"[^a-z0-9]+", "_", str(text or "").strip().lower()).strip("_")
+    return _canon_field_key_str(str(text or ""))
 
 
 def _claim_rank(pkey: str, uk: str) -> tuple[int, int, str]:
@@ -1130,6 +1155,43 @@ def _derive_ltm(legs: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
     return None
 
 
+def _referenced_field_names(program: Any) -> set[str]:
+    """Field leaves referenced by a program (raw dict or RuleProgram).
+
+    Walks compiled exprs directly instead of ``to_dict()`` (which
+    deep-copies predicate/pro-forma payloads on every bind). Equivalent
+    coverage: predicate metadata, condition exprs, temporal-window
+    fields, and basket caps/pro-forma exprs are the only places
+    ``{"field": ...}`` leaves can appear in ``to_dict()`` output.
+    """
+    names: set[str] = set()
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, Mapping):
+            f = node.get("field")
+            if isinstance(f, str) and f:
+                names.add(f)
+            for v in node.values():
+                _walk(v)
+        elif isinstance(node, (list, tuple)):
+            for v in node:
+                _walk(v)
+
+    if isinstance(program, RuleProgram):
+        _walk(program.predicate)
+        for c in program.conditions:
+            _walk(c.expr)
+        for w in program.temporal_windows:
+            _walk(w.field)
+        for b in program.baskets:
+            _walk(b.per_item_cap)
+            _walk(b.aggregate_cap)
+            _walk(b.pro_forma)
+    else:
+        _walk(program)
+    return names
+
+
 def bind_state_facts(program: Any, state: Any,
                      facts: Mapping[str, Any] | None = None,
                      *, period_key: str | None = None) -> dict[str, Any]:
@@ -1150,19 +1212,7 @@ def bind_state_facts(program: Any, state: Any,
         statements = st.get("statements") or {}
         state_facts = st.get("facts") or {}
     merged: dict[str, Any] = {}
-    needed: set[str] = set()
-    if program is not None:
-        def _walk_f(node: Any) -> None:
-            if isinstance(node, Mapping):
-                fn = node.get("field")
-                if isinstance(fn, str) and fn:
-                    needed.add(fn)
-                for v in node.values():
-                    _walk_f(v)
-            elif isinstance(node, (list, tuple)):
-                for v in node:
-                    _walk_f(v)
-        _walk_f(program.to_dict() if hasattr(program, "to_dict") else program)
+    needed: set[str] = _referenced_field_names(program) if program is not None else set()
     skip_scan = bool(needed) and not period_key and all(
         (k in state_facts or (isinstance(facts, Mapping) and k in facts)) for k in needed
     )
@@ -1195,24 +1245,12 @@ def bind_state_facts(program: Any, state: Any,
                     continue
                 cur = str(claim.get("currency") or "USD").strip().upper()
                 uk = str(claim.get("unit_kind") or "currency").strip().lower()
-                is_money = uk in ("currency", "money") or (uk == "number" and bool(cur) and abs(float(val)) >= 1e5)
-                display = f"{cur} {float(val):.6f}".rstrip("0").rstrip(".") if is_money else float(val)
+                fval = float(val)
+                is_money = uk in ("currency", "money") or (uk == "number" and bool(cur) and abs(fval) >= 1e5)
                 pkey = str(claim.get("period_key") or "")
                 rank = _claim_rank(pkey, uk)
                 _seq += 1
                 stype = str(claim.get("statement_type") or tbl.get("statement_type") or "other")
-                rec = {
-                    "value": display, "numeric_value": float(val),
-                    "currency": cur if is_money else None,
-                    "grounded": bool(claim.get("grounded", True)),
-                    "verbatim": str(claim.get("verbatim") or ""),
-                    "doc_id": str(claim.get("doc_id") or did),
-                    "page_number": claim.get("page_number"),
-                    "row_key": claim.get("row_key"),
-                    "period_key": pkey,
-                    "statement_type": stype,
-                    "source": "state_statement",
-                }
                 # H4.1 canonical alias (read-only; raw row_key untouched).
                 concept = canonical_metric(
                     claim.get("row_key") or claim.get("row_label"), stype)
@@ -1225,14 +1263,18 @@ def bind_state_facts(program: Any, state: Any,
                     # to noncontrolling interests ...").
                     spec = -len(rk.split("_"))
                     crank = (home, has_year, spec) + rank
+                rec: dict[str, Any] | None = None
                 prev_rank = claim_ranks.get(rk)
                 if prev_rank is None or rank >= prev_rank:
+                    rec = _claim_rec(claim, did, fval, cur, is_money, pkey, stype)
                     claim_ranks[rk] = rank
                     claim_index[rk] = rec
                     exact_cranks[rk] = crank
                 if concept and crank is not None:
                     prev_c = canon_ranks.get(concept)
                     if prev_c is None or crank >= prev_c:
+                        if rec is None:
+                            rec = _claim_rec(claim, did, fval, cur, is_money, pkey, stype)
                         canon_ranks[concept] = crank
                         canon_index[concept] = rec
                     # H4.2 LTM legs: flow statements only, grounded money
@@ -1245,10 +1287,12 @@ def bind_state_facts(program: Any, state: Any,
                             and is_money and claim.get("grounded", True) is not False:
                         dur = claim_duration(claim)
                         if dur in ("FY", "3M", "6M", "9M"):
+                            if rec is None:
+                                rec = _claim_rec(claim, did, fval, cur, is_money, pkey, stype)
                             ltm_groups.setdefault((stype, concept), []).append({
                                 "duration": dur, "year": period_year(pkey),
                                 "suffix": pkey[4:] if len(pkey) > 4 and pkey[:4].isdigit() else "",
-                                "value": float(val), "currency": cur, "seq": _seq,
+                                "value": fval, "currency": cur, "seq": _seq,
                                 "doc_id": rec["doc_id"], "verbatim": rec["verbatim"],
                                 "period_key": pkey, "row_key": claim.get("row_key"),
                                 "statement_type": stype,
@@ -1281,8 +1325,12 @@ def bind_state_facts(program: Any, state: Any,
         for fld, c2 in METRIC_FIELD_ALIASES.items():
             if c2 == concept and f"ltm_{fld}" not in merged:
                 merged[f"ltm_{fld}"] = ltm_rec
+    # Fact records are flat scalars; downstream copies the top level
+    # before handing values to evaluators, so a shallow copy suffices
+    # (deepcopy per bind dominated profiled stress time). Non-mapping
+    # values (e.g. table lists) keep the full deepcopy.
     for k, v in state_facts.items():
-        merged[str(k)] = copy.deepcopy(v)
+        merged[str(k)] = copy.copy(v) if isinstance(v, Mapping) else copy.deepcopy(v)
     for k, v in (facts or {}).items():
-        merged[str(k)] = copy.deepcopy(v)
+        merged[str(k)] = copy.copy(v) if isinstance(v, Mapping) else copy.deepcopy(v)
     return merged

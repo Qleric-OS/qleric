@@ -17,6 +17,8 @@ Exit criteria (post-v7 hardening H1):
     baseline) is a tracked latency benchmark: advisory by default,
     gating only under --timing-strict (author-machine pairs=18
     re-baseline pending; local wall varies with corpus/machine).
+    Skipped under --skip-state-subprocess (run_battery.py runs
+    eval_state.py standalone; standalone runs keep the full check).
 
 Usage: python3 evals/eval_h1_tables.py
 """
@@ -313,7 +315,11 @@ def test_real_corpus() -> None:
         check(False, "IssuerState compile [HD]", f"{type(e).__name__}: {e}")
 
 
-def test_leg48_timing() -> None:
+def test_leg48_timing(*, skip_state_subprocess: bool = False) -> None:
+    if skip_state_subprocess:
+        skip("state subprocess (eval_state.py)",
+             "--skip-state-subprocess: run_battery.py runs eval_state.py standalone")
+        return
     # Functional collision checks always gate; wall-clock is advisory by
     # default (tracked benchmark), gating only under --timing-strict.
     strict = "--timing-strict" in sys.argv
@@ -342,7 +348,7 @@ def main() -> int:
     test_heading_reset()
     test_gate()
     test_real_corpus()
-    test_leg48_timing()
+    test_leg48_timing(skip_state_subprocess="--skip-state-subprocess" in sys.argv)
     print(f"\nH1_TABLES_SUITE: {'FAIL' if FAILURES else 'PASS'} "
           f"(failures={len(FAILURES)} skips={len(SKIPS)})")
     for s in SKIPS:

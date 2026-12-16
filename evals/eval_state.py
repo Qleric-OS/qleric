@@ -214,7 +214,7 @@ def main() -> int:
     comp = compile_docs({"fy24.html": (is24.read_bytes(), d24, str(is24)),
                          "sbc24.html": (sbc24.read_bytes(), s24, str(sbc24))},
                         "", program=RAW_PROGRAM, no_llm=True)
-    check(comp["ok"] and comp["state"]["schema_version"] == "7.0", "compile schema 7.0")
+    check(comp["ok"] and comp["state"]["schema_version"] == "7.1", "compile schema 7.1")
     check(comp["cost_usd"] == 0.0, "compile cost $0 keyless")
     state_path = tmp / "state.json"
     save_state(comp["state"], str(state_path))

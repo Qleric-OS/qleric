@@ -10,6 +10,7 @@ assertion.
 from __future__ import annotations
 
 import datetime as _dt
+from functools import lru_cache
 import re
 from typing import Any
 
@@ -94,6 +95,7 @@ def _norm_unit(unit: Any) -> str:
     return u
 
 
+@lru_cache(maxsize=8192)
 def _detect_currency(text: str) -> str | None:
     if not text:
         return None
@@ -110,6 +112,7 @@ def _detect_currency(text: str) -> str | None:
     return None
 
 
+@lru_cache(maxsize=8192)
 def _detect_scale(text: str) -> tuple[float, str]:
     if not text:
         return 1.0, ""
@@ -126,6 +129,7 @@ def _detect_scale(text: str) -> tuple[float, str]:
     return mult, label
 
 
+@lru_cache(maxsize=8192)
 def _parse_money_text(s: str) -> tuple[float, str | None] | None:
     t = " ".join((s or "").split()).strip()
     if not t:
@@ -156,6 +160,7 @@ def _parse_money_text(s: str) -> tuple[float, str | None] | None:
     return round(val, 2), cur
 
 
+@lru_cache(maxsize=8192)
 def _parse_pct_text(s: str) -> float | None:
     m = _PCT_RE.match(s or "")
     if not m:
@@ -166,6 +171,7 @@ def _parse_pct_text(s: str) -> float | None:
         return None
 
 
+@lru_cache(maxsize=8192)
 def _parse_date_text(s: str) -> _dt.date | None:
     t = " ".join((s or "").split()).strip()
     if not t:
@@ -201,6 +207,7 @@ def _parse_date_text(s: str) -> _dt.date | None:
     return None
 
 
+@lru_cache(maxsize=8192)
 def _parse_dur_text(s: str) -> float | None:
     t = " ".join((s or "").split()).strip()
     if not t:
@@ -227,6 +234,7 @@ def _parse_dur_text(s: str) -> float | None:
         return None
 
 
+@lru_cache(maxsize=8192)
 def _parse_num_unit_text(s: str) -> tuple[float, str | None, float] | None:
     t = " ".join((s or "").split()).strip()
     if not t:
@@ -760,15 +768,6 @@ class _EvalContext:
         self.collect = collect
         self.steps: list[dict[str, Any]] = []
         self.resolved: list[dict[str, Any]] = []
-
-    def _json_num(self, v: Any) -> Any:
-        if isinstance(v, bool):
-            return v
-        if isinstance(v, int):
-            return v
-        if isinstance(v, float):
-            return round(v, 6)
-        return v
 
 
 def _apply_leaf_assertion(tv: dict[str, Any], leaf: dict[str, Any], label: str) -> dict[str, Any]:

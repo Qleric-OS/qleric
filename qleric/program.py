@@ -36,6 +36,7 @@ from .program_ir import (
     TemporalWindowSpec,
     _expand_cap_sugar,
     _fail,
+    _referenced_field_names,
     _sublimit_maps,
     _validate_sublimit_links,
     apply_assumptions,
@@ -1072,6 +1073,27 @@ def _assigned_breached(by_id: dict[str, Any], items_in: list[Any]) -> bool:
     return any(bool(by_id.get(x, {}).get("breached")) for x in ids)
 
 
+_APPLIED_PROG_CACHE: dict[tuple[int, tuple[tuple[str, bool], ...]], tuple[Any, Any]] = {}
+
+
+def _apply_assumptions_cached(prog: Any, assumptions: Any) -> Any:
+    """``apply_assumptions`` memoized by program identity + assignment.
+
+    Hot probe loops (tipping sweeps, path verification) re-evaluate the
+    same program object dozens of times; without this each call rebuilt
+    the materialized program and cold-started its ``_expr_cache``.
+    """
+    key = (id(prog), tuple(sorted((assumptions or {}).items())))
+    hit = _APPLIED_PROG_CACHE.get(key)
+    if hit is not None and hit[0] is prog:
+        return hit[1]
+    applied = apply_assumptions(prog, assumptions)
+    if len(_APPLIED_PROG_CACHE) > 512:
+        _APPLIED_PROG_CACHE.clear()
+    _APPLIED_PROG_CACHE[key] = (prog, applied)
+    return applied
+
+
 def evaluate_program(
     program: Any,
     facts: Any = None,
@@ -1118,7 +1140,7 @@ def evaluate_program(
     eff_summary = bool(summary_only) and docs is None
     prog = compile_rule_program(program)
     if prog.assumptions or assumptions:
-        prog = apply_assumptions(prog, assumptions)
+        prog = _apply_assumptions_cached(prog, assumptions)
     raw_fields: Any = fields if fields is not None else facts
     if isinstance(raw_fields, Mapping) and isinstance(raw_fields.get("fields"), Mapping) \
             and set(raw_fields) <= {"fields", "items", "tables_reconciliation", "item_expr"}:
