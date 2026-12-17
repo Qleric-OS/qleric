@@ -29,7 +29,10 @@ from .program_ir import (
     AssumptionSpec,
     BasketSpec,
     ConditionSpec,
+    CrossTriggerSpec,
+    DerivedFieldSpec,
     ExceptionSpec,
+    GovernanceRuleSpec,
     LogicError,
     RuleProgram,
     RuleProgramError,
@@ -42,6 +45,7 @@ from .program_ir import (
     apply_assumptions,
     bind_state_facts,
     compile_rule_program,
+    materialize_derived_fields,
     resolve_temporal_window,
     validate_rule_program,
 )
@@ -60,11 +64,15 @@ __all__ = [
     "TemporalWindowSpec",
     "BasketSpec",
     "ExceptionSpec",
+    "DerivedFieldSpec",
+    "CrossTriggerSpec",
+    "GovernanceRuleSpec",
     "RuleProgram",
     "compile_rule_program",
     "validate_rule_program",
     "resolve_temporal_window",
     "apply_assumptions",
+    "materialize_derived_fields",
     "bind_state_facts",
 ]
 
@@ -80,9 +88,11 @@ __all__ = [
 # (valid_as_of, filed_as_of), defaulting to the window's own stamps;
 # a lapsed newer window snaps back to the next active older candidate.
 # Metric caps require the slice-1 cycle_mode: pre_cap reads cap metrics
-# from base facts (before derived specs and item overrides), post_cap
-# reads caller-supplied post-effect facts; a post_cap metric derived
-# from the basket's own items raises ProgramCycleError.
+# from base facts (before explicit derived specs and item overrides;
+# program-derived definitions are stamped into the base view because
+# they are program-level and acyclic), post_cap reads caller-supplied
+# post-effect facts; a post_cap metric derived from the basket's own
+# items raises ProgramCycleError.
 
 PROGRAM_TRACE_VERSION = "1.0"
 PROGRAM_CYCLE = "PROGRAM_CYCLE"
@@ -1094,6 +1104,42 @@ def _apply_assumptions_cached(prog: Any, assumptions: Any) -> Any:
     return applied
 
 
+def _apply_derived(prog: RuleProgram, working: dict[str, Any],
+                   derived_specs: Any, tables_reconciliation: Any,
+                   base_fields: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Apply explicit derived specs (legacy overwrite of the working view
+    only) or, when none are given, the program's own derived_fields
+    (caller values win). Program-derived definitions are program-level
+    and acyclic by construction, so they are also stamped into
+    ``base_fields`` — the view ``pre_cap`` caps read — keeping trace
+    verdicts identical to the solve-path environments."""
+    if derived_specs:
+        try:
+            derived = evaluate_derived_fields(
+                list(derived_specs), working, tables_reconciliation=tables_reconciliation)
+        except AlgebraError as e:
+            low = str(e).lower()
+            if "cycle" in low or "references itself" in low:
+                raise ProgramCycleError(f"{PROGRAM_CYCLE}: derived specs: {e}") from e
+            raise
+        working.update(derived)
+        return working
+    if prog.derived_fields:
+        try:
+            result = materialize_derived_fields(prog, working)
+        except AlgebraError as e:
+            low = str(e).lower()
+            if "cycle" in low or "references itself" in low:
+                raise ProgramCycleError(f"{PROGRAM_CYCLE}: derived fields: {e}") from e
+            raise
+        if base_fields is not None:
+            for spec in prog.derived_fields:
+                if spec.name in result:
+                    base_fields[spec.name] = result[spec.name]
+        return result
+    return working
+
+
 def evaluate_program(
     program: Any,
     facts: Any = None,
@@ -1217,16 +1263,7 @@ def evaluate_program(
         working = copy.deepcopy(norm_fields)
         base_fields = copy.deepcopy(norm_fields)
     pre_struck, caller_struck = _eval_pre_struck(working, base_fields, struck_in)
-    if derived_specs:
-        try:
-            derived = evaluate_derived_fields(
-                list(derived_specs), working, tables_reconciliation=tables_reconciliation)
-        except AlgebraError as e:
-            low = str(e).lower()
-            if "cycle" in low or "references itself" in low:
-                raise ProgramCycleError(f"{PROGRAM_CYCLE}: derived specs: {e}") from e
-            raise
-        working.update(derived)
+    working = _apply_derived(prog, working, derived_specs, tables_reconciliation, base_fields)
 
     eff_valid, eff_filed, rules_by_node, rules_snapshot = _eval_temporal_rules(
         temporal_rules, valid_as_of, as_of, filed_as_of, eff_summary)

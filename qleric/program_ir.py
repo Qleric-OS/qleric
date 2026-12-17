@@ -17,7 +17,7 @@ from functools import lru_cache
 import re
 from typing import Any, Iterator, Mapping, Sequence
 
-from .algebra import AlgebraError, compile_expr
+from .algebra import AlgebraError, collect_leaf_refs, compile_expr, evaluate_derived_fields
 from .identity import METRIC_FIELD_ALIASES, canonical_metric, claim_duration, period_year
 
 RULE_PROGRAM_VERSION = "1.0"
@@ -33,6 +33,10 @@ _MAX_BASKETS = 32
 _MAX_CONDITIONS = 64
 _MAX_WINDOWS = 32
 _MAX_ASSUMPTIONS = 32
+_MAX_DERIVED_FIELDS = 32
+_MAX_CROSS_TRIGGERS = 32
+_MAX_GOVERNANCE_RULES = 32
+CROSS_EVENT_KINDS = frozenset({"breach", "accelerate"})
 _MAX_REFS = 16
 _MAX_LABEL_LEN = 200
 _MAX_VERBATIM_LEN = 2000
@@ -43,7 +47,8 @@ _SCOPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,63}$")
 
 _PROGRAM_KEYS = frozenset({
     "program_id", "base_rule", "exceptions", "baskets", "conditions",
-    "temporal_windows", "assumptions", "name", "statement", "as_of_date",
+    "temporal_windows", "assumptions", "derived_fields", "cross_triggers",
+    "governance_rules", "instrument_meta", "name", "statement", "as_of_date",
     "threshold_ast", "predicate_id",
 })
 _PREDICATE_KEYS = (
@@ -56,8 +61,10 @@ __all__ = [
     "RULE_PROGRAM_VERSION", "RULE_UNDERSPECIFIED", "BASE_RULES", "CYCLE_MODES",
     "ACTION_KINDS", "MAX_EXCEPTION_DEPTH", "LogicError", "RuleProgramError",
     "ConditionSpec", "TemporalWindowSpec", "AssumptionSpec", "BasketSpec",
-    "ExceptionSpec", "RuleProgram", "compile_rule_program",
-    "validate_rule_program", "resolve_temporal_window", "apply_assumptions",
+    "ExceptionSpec", "DerivedFieldSpec", "CrossTriggerSpec", "GovernanceRuleSpec",
+    "RuleProgram",
+    "compile_rule_program", "validate_rule_program", "resolve_temporal_window",
+    "apply_assumptions", "materialize_derived_fields",
     "bind_state_facts", "_sublimit_maps", "_validate_sublimit_links",
     "_expand_cap_sugar",
 ]
@@ -100,6 +107,38 @@ class AssumptionSpec:
             "doc_id": self.doc_id,
             "label": self.label,
         }
+
+
+@dataclass(frozen=True)
+class DerivedFieldSpec:
+    """One per-program named metric definition over base/derived fields.
+
+    Evaluated per program (see :func:`materialize_derived_fields`), so two
+    programs in one state may bind the same metric name to different
+    formulas with zero collision.
+    """
+
+    name: str
+    expr: dict[str, Any]
+    label: str = ""
+    type: str = ""
+    unit: str = ""
+    currency: str = ""
+    scale: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"name": self.name, "expr": copy.deepcopy(self.expr)}
+        if self.label:
+            out["label"] = self.label
+        if self.type:
+            out["type"] = self.type
+        if self.unit:
+            out["unit"] = self.unit
+        if self.currency:
+            out["currency"] = self.currency
+        if self.scale is not None:
+            out["scale"] = self.scale
+        return out
 
 
 @dataclass(frozen=True)
@@ -228,6 +267,84 @@ class ExceptionSpec:
 
 
 @dataclass(frozen=True)
+class CrossTriggerSpec:
+    """One cross-program event edge declared on the *affected* program.
+
+    When the ``source_program_id`` program suffers exactly ``on_event``, this
+    program suffers ``effect`` (subject to ``threshold_expr`` gating in
+    this program's fact view overlaid on the source view when present).
+    """
+
+    trigger_id: str
+    source_program_id: str
+    on_event: str
+    effect: str
+    threshold_expr: dict[str, Any] | None = None
+    cure_days: int | None = None
+    label: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "trigger_id": self.trigger_id,
+            "source_program_id": self.source_program_id,
+            "on_event": self.on_event,
+            "effect": self.effect,
+        }
+        if self.threshold_expr is not None:
+            out["threshold_expr"] = copy.deepcopy(self.threshold_expr)
+        if self.cure_days is not None:
+            out["cure_days"] = self.cure_days
+        if self.label:
+            out["label"] = self.label
+        return out
+
+
+@dataclass(frozen=True)
+class GovernanceRuleSpec:
+    """One approval-threshold rule over proposed structural changes.
+
+    A rule with ``is_default`` is the program's fallback majority gate
+    (at most one per program; it declares no scope tags or targets).
+    A non-default rule matches a proposed change when its scope tags
+    intersect the change tags and its target ids (when declared)
+    contain the change target. ``bypass_assumption`` names a declared
+    assumption whose True branch lowers this gate to the default
+    threshold (see solve.consent).
+    """
+
+    rule_id: str
+    threshold_pct: float
+    scope_tags: tuple[str, ...] = ()
+    target_ids: tuple[str, ...] = ()
+    bypass_assumption: str | None = None
+    section_id: str = ""
+    verbatim: str = ""
+    label: str = ""
+    is_default: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "rule_id": self.rule_id,
+            "threshold_pct": self.threshold_pct,
+        }
+        if self.scope_tags:
+            out["scope_tags"] = list(self.scope_tags)
+        if self.target_ids:
+            out["target_ids"] = list(self.target_ids)
+        if self.bypass_assumption is not None:
+            out["bypass_assumption"] = self.bypass_assumption
+        if self.section_id:
+            out["section_id"] = self.section_id
+        if self.verbatim:
+            out["verbatim"] = self.verbatim
+        if self.label:
+            out["label"] = self.label
+        if self.is_default:
+            out["is_default"] = True
+        return out
+
+
+@dataclass(frozen=True)
 class RuleProgram:
     """Compiled compositional rule program with optional metadata & assumption branches."""
 
@@ -239,6 +356,10 @@ class RuleProgram:
     conditions: tuple[ConditionSpec, ...] = ()
     temporal_windows: tuple[TemporalWindowSpec, ...] = ()
     assumptions: tuple[AssumptionSpec, ...] = ()
+    derived_fields: tuple[DerivedFieldSpec, ...] = ()
+    cross_triggers: tuple[CrossTriggerSpec, ...] = ()
+    governance_rules: tuple[GovernanceRuleSpec, ...] = ()
+    instrument_meta: dict[str, Any] = field(default_factory=dict)
     _expr_cache: dict[int, tuple[Any, dict[str, Any]]] = field(
         default_factory=dict, compare=False, repr=False)
     _static_refs: Any = field(default=None, compare=False, repr=False)
@@ -246,6 +367,9 @@ class RuleProgram:
     def __post_init__(self) -> None:
         object.__setattr__(self, "predicate", _compile_metadata(self.predicate))
         _validate_sublimit_links(self.baskets)
+        _check_derived_acyclic(self.derived_fields)
+        if sum(1 for r in self.governance_rules if r.is_default) > 1:
+            raise _fail("at most one default governance rule per program")
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -260,6 +384,14 @@ class RuleProgram:
         }
         if self.assumptions:
             out["assumptions"] = [a.to_dict() for a in self.assumptions]
+        if self.derived_fields:
+            out["derived_fields"] = [d.to_dict() for d in self.derived_fields]
+        if self.cross_triggers:
+            out["cross_triggers"] = [t.to_dict() for t in self.cross_triggers]
+        if self.governance_rules:
+            out["governance_rules"] = [g.to_dict() for g in self.governance_rules]
+        if self.instrument_meta:
+            out["instrument_meta"] = dict(self.instrument_meta)
         return out
 
     def window_by_id(self, window_id: str) -> TemporalWindowSpec | None:
@@ -656,6 +788,172 @@ def _compile_assumption(raw: Any, seen: set[str]) -> AssumptionSpec:
     )
 
 
+def _check_derived_acyclic(specs: tuple[DerivedFieldSpec, ...]) -> None:
+    """Fail closed when per-program derived definitions reference cyclically."""
+    if not specs:
+        return
+    names = {d.name for d in specs}
+    graph: dict[str, set[str]] = {}
+    for d in specs:
+        deps = {str(leaf["field"]) for leaf in collect_leaf_refs(d.expr) if leaf.get("field")}
+        graph[d.name] = deps & names
+    state: dict[str, int] = {}
+
+    def _visit(node: str) -> None:
+        mark = state.get(node, 0)
+        if mark == 1:
+            raise _fail(f"derived field cycle involving {node!r}")
+        if mark == 2:
+            return
+        state[node] = 1
+        for nxt in sorted(graph.get(node, ())):
+            _visit(nxt)
+        state[node] = 2
+
+    for name in sorted(names):
+        _visit(name)
+
+
+def _compile_derived_field(raw: Any, seen: set[str]) -> DerivedFieldSpec:
+    node = _node_dict(raw, "derived_fields entry")
+    _unknown_keys(node, frozenset({
+        "name", "expr", "label", "type", "unit", "currency", "scale",
+    }), "derived field")
+    name = _check_id(node.get("name"), "derived field name")
+    _claim_id(name, seen, "derived field")
+    if "expr" not in node:
+        raise _fail(f"derived field {name!r} requires an 'expr'")
+    expr = _compile_cap_expr(node["expr"], f"derived field {name!r} expr")
+    typ = str(node.get("type") or "").strip().lower()
+    if typ and typ not in ("money", "number", "pct", "date", "dur"):
+        raise _fail(f"derived field {name!r} type must be money|number|pct|date|dur, got {typ!r}")
+    scale: float | None = None
+    if node.get("scale") is not None:
+        raw_scale = node["scale"]
+        if isinstance(raw_scale, bool) or not isinstance(raw_scale, (int, float)):
+            raise _fail(f"derived field {name!r} scale must be a number, got {raw_scale!r}")
+        scale = float(raw_scale)
+        if scale == 0.0:
+            raise _fail(f"derived field {name!r} scale must be non-zero")
+    return DerivedFieldSpec(
+        name=name, expr=expr,
+        label=_check_label(node.get("label"), "derived field label"),
+        type=typ,
+        unit=str(node.get("unit") or "").strip(),
+        currency=str(node.get("currency") or "").strip().upper(),
+        scale=scale,
+    )
+
+
+def _compile_cross_trigger(raw: Any, seen: set[str]) -> CrossTriggerSpec:
+    node = _node_dict(raw, "cross_triggers entry")
+    _unknown_keys(node, frozenset({
+        "trigger_id", "source_program_id", "on_event", "threshold_expr",
+        "effect", "cure_days", "label",
+    }), "cross trigger")
+    trigger_id = _check_id(node.get("trigger_id"), "cross trigger trigger_id")
+    _claim_id(trigger_id, seen, "cross trigger")
+
+    def _event(raw_v: Any, label: str) -> str:
+        if not isinstance(raw_v, str) or raw_v.strip().lower() not in CROSS_EVENT_KINDS:
+            raise _fail(f"cross trigger {trigger_id!r} {label} must be one of "
+                        f"{sorted(CROSS_EVENT_KINDS)}, got {raw_v!r}")
+        return raw_v.strip().lower()
+
+    threshold: dict[str, Any] | None = None
+    if node.get("threshold_expr") is not None:
+        thr_label = f"cross trigger {trigger_id!r} threshold_expr"
+        try:
+            threshold = _compile_cap_expr(node["threshold_expr"], thr_label)
+        except LogicError:
+            threshold = _compile_condition_expr(node["threshold_expr"], thr_label)
+    cure = node.get("cure_days")
+    if cure is not None and (isinstance(cure, bool) or not isinstance(cure, int) or cure < 0):
+        raise _fail(f"cross trigger {trigger_id!r} cure_days must be a non-negative int, got {cure!r}")
+    return CrossTriggerSpec(
+        trigger_id=trigger_id,
+        source_program_id=_check_id(
+            node.get("source_program_id"), "cross trigger source_program_id"),
+        on_event=_event(node.get("on_event"), "on_event"),
+        effect=_event(node.get("effect"), "effect"),
+        threshold_expr=threshold,
+        cure_days=cure,
+        label=_check_label(node.get("label"), "cross trigger label"),
+    )
+
+
+def _compile_instrument_meta(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    node = _node_dict(raw, "instrument_meta")
+    _unknown_keys(node, frozenset({"priority", "doc_id", "label", "section_id"}),
+                  "instrument_meta")
+    out: dict[str, Any] = {}
+    prio = node.get("priority")
+    if prio is not None:
+        if isinstance(prio, bool) or not isinstance(prio, (int, float)):
+            raise _fail(f"instrument_meta priority must be a number, got {prio!r}")
+        out["priority"] = float(prio)
+    for key in ("doc_id", "label", "section_id"):
+        val = _check_label(node.get(key), f"instrument_meta {key}")
+        if val:
+            out[key] = val
+    return out
+
+
+def _compile_governance_rule(raw: Any, seen: set[str],
+                             assumption_ids: set[str]) -> GovernanceRuleSpec:
+    node = _node_dict(raw, "governance_rules entry")
+    _unknown_keys(node, frozenset({
+        "rule_id", "threshold_pct", "scope_tags", "target_ids",
+        "bypass_assumption", "section_id", "verbatim", "label", "is_default",
+    }), "governance rule")
+    rule_id = _check_id(node.get("rule_id"), "governance rule rule_id")
+    _claim_id(rule_id, seen, "governance rule")
+    pct = node.get("threshold_pct")
+    if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+        raise _fail(f"governance rule {rule_id!r} threshold_pct must be a number, got {pct!r}")
+    threshold_pct = float(pct)
+    if not (0.0 < threshold_pct <= 100.0):
+        raise _fail(f"governance rule {rule_id!r} threshold_pct must be in (0, 100], "
+                    f"got {pct!r}")
+    is_default = node.get("is_default", False)
+    if not isinstance(is_default, bool):
+        raise _fail(f"governance rule {rule_id!r} is_default must be a bool, got {is_default!r}")
+
+    def _str_list(key: str) -> tuple[str, ...]:
+        raw_v = node.get(key)
+        if raw_v is None:
+            return ()
+        if not isinstance(raw_v, (list, tuple)):
+            raise _fail(f"governance rule {rule_id!r} {key} must be a list, "
+                        f"got {type(raw_v).__name__}")
+        return tuple(dict.fromkeys(
+            _check_id(v, f"governance rule {key} entry") for v in raw_v))
+
+    scope_tags = _str_list("scope_tags")
+    target_ids = _str_list("target_ids")
+    if is_default and (scope_tags or target_ids):
+        raise _fail(f"governance rule {rule_id!r} is_default must not declare "
+                    f"scope_tags or target_ids")
+    bypass = node.get("bypass_assumption")
+    if bypass is not None:
+        bypass = _check_id(bypass, "governance rule bypass_assumption")
+        if bypass not in assumption_ids:
+            raise _fail(f"governance rule {rule_id!r} bypass_assumption {bypass!r} "
+                        f"is not a declared assumption")
+    return GovernanceRuleSpec(
+        rule_id=rule_id, threshold_pct=threshold_pct,
+        scope_tags=scope_tags, target_ids=target_ids,
+        bypass_assumption=bypass,
+        section_id=_check_label(node.get("section_id"), "governance rule section_id"),
+        verbatim=_check_label(node.get("verbatim"), "governance rule verbatim",
+                              max_len=_MAX_VERBATIM_LEN),
+        label=_check_label(node.get("label"), "governance rule label"),
+        is_default=is_default,
+    )
+
+
 def _compile_window(raw: Any, seen: set[str]) -> TemporalWindowSpec:
     node = _node_dict(raw, "temporal_windows entry")
     _unknown_keys(node, frozenset({
@@ -878,6 +1176,22 @@ def compile_rule_program(raw: Any) -> RuleProgram:
         raise _fail(f"assumptions exceeds {_MAX_ASSUMPTIONS} entries")
     assumptions = tuple(_compile_assumption(a, seen_assumptions) for a in assumptions_list)
 
+    seen_derived: set[str] = set()
+    derived_fields = tuple(
+        _compile_derived_field(d, seen_derived)
+        for d in _check_list(work.get("derived_fields"), "derived_fields", _MAX_DERIVED_FIELDS))
+    _check_derived_acyclic(derived_fields)
+    seen_triggers: set[str] = set()
+    cross_triggers = tuple(
+        _compile_cross_trigger(t, seen_triggers)
+        for t in _check_list(work.get("cross_triggers"), "cross_triggers", _MAX_CROSS_TRIGGERS))
+    seen_gov: set[str] = set()
+    governance_rules = tuple(
+        _compile_governance_rule(g, seen_gov, seen_assumptions)
+        for g in _check_list(work.get("governance_rules"), "governance_rules",
+                             _MAX_GOVERNANCE_RULES))
+    instrument_meta = _compile_instrument_meta(work.get("instrument_meta"))
+
     seen_windows: set[str] = set()
     windows = tuple(
         _compile_window(w, seen_windows)
@@ -904,6 +1218,8 @@ def compile_rule_program(raw: Any) -> RuleProgram:
         program_id=program_id, predicate=metadata, base_rule=base_rule,
         exceptions=exceptions, baskets=baskets, conditions=conditions,
         temporal_windows=windows, assumptions=assumptions,
+        derived_fields=derived_fields, cross_triggers=cross_triggers,
+        governance_rules=governance_rules, instrument_meta=instrument_meta,
     )
 
 
@@ -992,7 +1308,46 @@ def apply_assumptions(program: Any,
         base_rule=prog.base_rule, exceptions=_filter_excs(prog.exceptions),
         baskets=kept_baskets, conditions=kept_conds,
         temporal_windows=prog.temporal_windows, assumptions=prog.assumptions,
+        derived_fields=prog.derived_fields, cross_triggers=prog.cross_triggers,
+        governance_rules=prog.governance_rules,
+        instrument_meta=dict(prog.instrument_meta),
     )
+
+
+def materialize_derived_fields(program: Any, fields: Any, *,
+                               override_names: Any = None) -> dict[str, Any]:
+    """Per-program derived view: base fields -> derived definitions -> caller values.
+
+    Computes the program's ``derived_fields`` over ``fields`` (bare values
+    or grounded records) and returns a records dict. A caller-supplied
+    value under a derived name is stripped before computation and
+    reapplied after, so explicit caller facts always win over computed
+    definitions. ``override_names`` scopes which derived names may be
+    overridden by caller values; a derived-name entry outside that scope
+    (e.g. a bound statement claim) is dropped so it cannot silently
+    defeat the program's own definition. ``None`` (default) allows every
+    derived name to be overridden by ``fields``. Programs without
+    derived fields return ``fields`` copied.
+    """
+    prog = program if isinstance(program, RuleProgram) else compile_rule_program(program)
+    if not prog.derived_fields:
+        return dict(fields or {})
+    names = {d.name for d in prog.derived_fields}
+    save_names = names if override_names is None else (
+        {str(n) for n in override_names} & names)
+    working: dict[str, Any] = {}
+    saved: dict[str, Any] = {}
+    for key, val in (fields or {}).items():
+        if str(key) in names and str(key) not in save_names:
+            continue
+        rec = val if (isinstance(val, Mapping) and "value" in val) else {
+            "value": val, "grounded": True}
+        (saved if str(key) in save_names else working)[str(key)] = rec
+    derived = evaluate_derived_fields([d.to_dict() for d in prog.derived_fields], working)
+    out = dict(working)
+    out.update(derived)
+    out.update(saved)
+    return out
 
 
 def _claim_rec(claim: Mapping[str, Any], did: str, fval: float, cur: str,
@@ -1204,6 +1559,10 @@ def _referenced_field_names(program: Any) -> set[str]:
             _walk(b.per_item_cap, names)
             _walk(b.aggregate_cap, names)
             _walk_pf(b.pro_forma, names)
+        for d in program.derived_fields:
+            _walk(d.expr, names)
+        for t in program.cross_triggers:
+            _walk(t.threshold_expr, names)
     else:
         _walk(program, names)
     return names

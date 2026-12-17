@@ -35,6 +35,7 @@ from ..program import (
     bind_state_facts,
     compile_rule_program,
     evaluate_program,
+    materialize_derived_fields,
 )
 from .common import SOLVE_UNDERSPECIFIED, SOLVE_VERSION, SolveError, _fail, _round6
 
@@ -461,6 +462,8 @@ def solve_pro_forma_capacity(
     if prog.assumptions or assumptions:
         prog = apply_assumptions(prog, assumptions)
     eff_facts = bind_state_facts(prog, state, facts) if state is not None else dict(facts or {})
+    if prog.derived_fields:
+        eff_facts = materialize_derived_fields(prog, eff_facts)
     env = _env_for(prog, eff_facts)
     basket = prog.basket_by_id(str(basket_id))
     if basket is None:
@@ -620,6 +623,8 @@ def solve_optimal_path(
     if prog.assumptions or assumptions:
         prog = apply_assumptions(prog, assumptions)
     eff_facts = bind_state_facts(prog, state, facts) if state is not None else dict(facts or {})
+    if prog.derived_fields:
+        eff_facts = materialize_derived_fields(prog, eff_facts)
     env = _env_for(prog, eff_facts)
     allowed_ids, unbounded_allow = _active_basket_ids(prog, env, eff_facts, eff_valid, filed_as_of)
     ancestors, descendants = _sublimit_maps(prog.baskets)

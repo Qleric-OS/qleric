@@ -1,10 +1,13 @@
 """Solve layer: simulate -> sweep/cliffs -> tipping -> stacking -> paths/spread."""
 from __future__ import annotations
 
+from .amend import solve_minimal_amendment
 from .common import SOLVE_MAX_POINTS, SOLVE_UNDERSPECIFIED, SOLVE_VERSION, SolveError
+from .consent import solve_consent_requirements
 from .paths import solve_optimal_path, solve_pro_forma_capacity
 from .simulate import find_temporal_cliffs, sensitivity_sweep, simulate_program
 from .spread import solve_interpretation_spread
+from .stack import solve_multi_instrument_stack
 from .stacking import find_stacking_paths, solve_max_capacity
 from .tipping import (
     find_tipping_points,
@@ -45,6 +48,9 @@ __all__ = [
     "solve_pro_forma_capacity",
     "solve_optimal_path",
     "solve_interpretation_spread",
+    "solve_multi_instrument_stack",
+    "solve_consent_requirements",
+    "solve_minimal_amendment",
     "GUARD_VERSION",
     "UNRESOLVED_CLAUSE_DIFF",
     "guard_program_diff",

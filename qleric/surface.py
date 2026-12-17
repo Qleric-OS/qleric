@@ -619,6 +619,181 @@ def _program_referenced_fields(program: Any) -> set[str]:
     return _referenced_field_names(program)
 
 
+def _stress_consent(programs_map: Mapping[str, Any], state_ref: Any, *,
+                    program_id: str | None, program_ids: Any,
+                    proposed_changes: Any, assumptions: Any) -> dict[str, Any]:
+    from .solve import solve_consent_requirements
+
+    if not programs_map:
+        return {"ok": False, "op": "consent", "errors": [
+            "no compiled program in state; run compile with --query or --program first"]}
+    if proposed_changes is None:
+        return {"ok": False, "op": "consent", "errors": [
+            "proposed_changes is required for op=consent"]}
+    if program_id is not None and str(program_id) not in programs_map:
+        return {"ok": False, "op": "consent",
+                "errors": [f"unknown program_id {program_id!r}"]}
+    if program_ids:
+        selected = [str(p) for p in program_ids]
+    elif program_id is not None:
+        selected = [str(program_id)]
+    else:
+        selected = [str(pid) for pid in programs_map]
+    unknown = [pid for pid in selected if pid not in programs_map]
+    if unknown:
+        return {"ok": False, "op": "consent",
+                "errors": [f"unknown program_ids {unknown!r}"]}
+    try:
+        res = solve_consent_requirements(
+            {pid: programs_map[pid] for pid in selected}, proposed_changes,
+            state=state_ref, assumptions=assumptions)
+    except Exception as e:
+        return {"ok": False, "op": "consent", "program_ids": selected,
+                "errors": [f"{type(e).__name__}: {e}"]}
+    out = json_clean(res)
+    out.update({"op": "consent", "program_ids": selected})
+    return _strip_timing(out)
+
+
+def _stress_stack(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any],
+                  state_ref: Any, *, program_id: str | None, program_ids: Any,
+                  facts: Any, items: Any, objective_scope: str | None,
+                  objective_tier: int | str | None, target_amount: float | None,
+                  include_spread: bool, valid_as_of: str | None, as_of: str | None,
+                  filed_as_of: str | None, assumptions: Any = None) -> dict[str, Any]:
+    from .program import bind_state_facts, compile_rule_program
+    from .solve import solve_multi_instrument_stack
+
+    if not programs_map:
+        return {"ok": False, "op": "stack", "errors": [
+            "no compiled program in state; run compile with --query or --program first"]}
+    if program_id is not None and str(program_id) not in programs_map:
+        return {"ok": False, "op": "stack",
+                "errors": [f"unknown program_id {program_id!r}"]}
+    if program_ids:
+        selected = [str(p) for p in program_ids]
+    elif program_id is not None:
+        selected = [str(program_id)]
+    else:
+        selected = [str(pid) for pid in programs_map]
+    unknown = [pid for pid in selected if pid not in programs_map]
+    if unknown:
+        return {"ok": False, "op": "stack",
+                "errors": [f"unknown program_ids {unknown!r}"]}
+    bound_facts: dict[str, Any] = dict(state_facts)
+    if isinstance(facts, Mapping):
+        bound_facts.update(dict(facts))
+    # Only explicit caller facts may override a program's derived
+    # definitions; state/statement values under a derived name are
+    # dropped so binding cannot silently defeat the definition.
+    explicit_keys = set(facts) if isinstance(facts, Mapping) else set()
+    derived_union: set[str] = set()
+    for pid in selected:
+        derived_union.update(d.name for d in
+                             compile_rule_program(programs_map[pid]).derived_fields)
+    for name in derived_union - explicit_keys:
+        bound_facts.pop(name, None)
+    for pid in selected:
+        prog = programs_map[pid]
+        needed = _program_referenced_fields(prog)
+        missing = [k for k in needed
+                   if k not in bound_facts
+                   and not (k in derived_union and k not in explicit_keys)]
+        if not missing:
+            continue
+        bound = bind_state_facts(prog, state_ref, only_fields=set(missing))
+        for key in missing:
+            if key in bound:
+                bound_facts[key] = bound[key]
+    _assumps = (state_ref.get("assumptions") if (type(state_ref) is dict or isinstance(state_ref, Mapping))
+                else getattr(state_ref, "assumptions", None))
+    try:
+        res = solve_multi_instrument_stack(
+            {pid: programs_map[pid] for pid in selected}, bound_facts,
+            state=({"assumptions": _assumps} if _assumps else None),
+            items=items, objective_scope=objective_scope,
+            objective_tier=objective_tier, target_amount=target_amount,
+            valid_as_of=valid_as_of, as_of=as_of, filed_as_of=filed_as_of,
+            assumptions=assumptions, include_spread=include_spread)
+    except Exception as e:
+        return {"ok": False, "op": "stack", "program_ids": selected,
+                "errors": [f"{type(e).__name__}: {e}"]}
+    out = json_clean(res)
+    out.update({"op": "stack", "program_ids": selected})
+    return _strip_timing(out)
+
+
+def _stress_amend(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any],
+                  state_ref: Any, *, program_id: str | None, program_ids: Any,
+                  facts: Any, objective_scope: str | None,
+                  objective_tier: int | str | None, target_amount: float | None,
+                  min_headroom: float, protected_invariants: Any,
+                  valid_as_of: str | None, as_of: str | None,
+                  filed_as_of: str | None = None,
+                  assumptions: Any = None) -> dict[str, Any]:
+    from .program import bind_state_facts, compile_rule_program
+    from .solve import solve_minimal_amendment
+
+    if not programs_map:
+        return {"ok": False, "op": "amend", "errors": [
+            "no compiled program in state; run compile with --query or --program first"]}
+    if target_amount is None:
+        return {"ok": False, "op": "amend", "errors": [
+            "target_amount is required for op=amend"]}
+    if program_id is not None and str(program_id) not in programs_map:
+        return {"ok": False, "op": "amend",
+                "errors": [f"unknown program_id {program_id!r}"]}
+    if program_ids:
+        selected = [str(p) for p in program_ids]
+    elif program_id is not None:
+        selected = [str(program_id)]
+    else:
+        selected = [str(pid) for pid in programs_map]
+    unknown = [pid for pid in selected if pid not in programs_map]
+    if unknown:
+        return {"ok": False, "op": "amend",
+                "errors": [f"unknown program_ids {unknown!r}"]}
+    bound_facts: dict[str, Any] = dict(state_facts)
+    if isinstance(facts, Mapping):
+        bound_facts.update(dict(facts))
+    explicit_keys = set(facts) if isinstance(facts, Mapping) else set()
+    derived_union: set[str] = set()
+    for pid in selected:
+        derived_union.update(d.name for d in
+                             compile_rule_program(programs_map[pid]).derived_fields)
+    for name in derived_union - explicit_keys:
+        bound_facts.pop(name, None)
+    for pid in selected:
+        prog = programs_map[pid]
+        needed = _program_referenced_fields(prog)
+        missing = [k for k in needed
+                   if k not in bound_facts
+                   and not (k in derived_union and k not in explicit_keys)]
+        if not missing:
+            continue
+        bound = bind_state_facts(prog, state_ref, only_fields=set(missing))
+        for key in missing:
+            if key in bound:
+                bound_facts[key] = bound[key]
+    _assumps = (state_ref.get("assumptions") if (type(state_ref) is dict or isinstance(state_ref, Mapping))
+                else getattr(state_ref, "assumptions", None))
+    try:
+        res = solve_minimal_amendment(
+            {pid: programs_map[pid] for pid in selected}, bound_facts,
+            target_amount=target_amount, objective_scope=objective_scope,
+            objective_tier=objective_tier, min_headroom=min_headroom,
+            protected_invariants=protected_invariants,
+            valid_as_of=valid_as_of or as_of, filed_as_of=filed_as_of,
+            assumptions=assumptions,
+            state=({"assumptions": _assumps} if _assumps else None))
+    except Exception as e:
+        return {"ok": False, "op": "amend", "program_ids": selected,
+                "errors": [f"{type(e).__name__}: {e}"]}
+    out = json_clean(res)
+    out.update({"op": "amend", "program_ids": selected})
+    return _strip_timing(out)
+
+
 def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = None,
                  facts: Any = None, items: Any = None, overrides: Any = None,
                  deltas: Any = None, item_overrides: Any = None,
@@ -627,13 +802,21 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
                  objective_scope: str | None = None,
                  objective_tier: int | str | None = None,
                  valid_as_of: str | None = None, as_of: str | None = None,
-                 filed_as_of: str | None = None) -> dict[str, Any]:
+                 filed_as_of: str | None = None,
+                 program_ids: Any = None, target_amount: float | None = None,
+                 include_spread: bool = False, proposed_changes: Any = None,
+                 min_headroom: float = 0.0, protected_invariants: Any = None,
+                 assumptions: Any = None) -> dict[str, Any]:
     """Stress a loaded state's program at $0 (Leg 48.3): zero re-parsing.
 
-    ``op`` is one of simulate|tipping|capacity|cliffs|sweep|path|spread.
+    ``op`` is one of simulate|tipping|capacity|cliffs|sweep|path|spread|stack|consent|amend.
     ``path`` delegates to :func:`solve_optimal_path` (multi-step legal
     paths + impossibility certificates); ``spread`` delegates to
-    :func:`solve_interpretation_spread` (assumption hypercube spread).
+    :func:`solve_interpretation_spread` (assumption hypercube spread);
+    ``stack`` delegates to :func:`solve_multi_instrument_stack` over all
+    (or ``program_ids``-selected) programs in the state; ``amend``
+    delegates to :func:`solve_minimal_amendment` (minimal verified edits
+    clearing ``target_amount`` + ``min_headroom``).
     """
     op = str(op or "simulate").strip().lower()
     if isinstance(state, IssuerState):
@@ -649,6 +832,28 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
         programs_map = st.programs or {}
         state_facts = st.facts or {}
         state_ref = st
+    if op == "consent":
+        return _stress_consent(
+            programs_map, state_ref, program_id=program_id,
+            program_ids=program_ids, proposed_changes=proposed_changes,
+            assumptions=assumptions)
+    if op == "stack":
+        return _stress_stack(
+            programs_map, state_facts, state_ref, program_id=program_id,
+            program_ids=program_ids, facts=facts, items=items,
+            objective_scope=objective_scope, objective_tier=objective_tier,
+            target_amount=target_amount, include_spread=include_spread,
+            valid_as_of=valid_as_of, as_of=as_of, filed_as_of=filed_as_of,
+            assumptions=assumptions)
+    if op == "amend":
+        return _stress_amend(
+            programs_map, state_facts, state_ref, program_id=program_id,
+            program_ids=program_ids, facts=facts,
+            objective_scope=objective_scope, objective_tier=objective_tier,
+            target_amount=target_amount, min_headroom=min_headroom,
+            protected_invariants=protected_invariants,
+            valid_as_of=valid_as_of, as_of=as_of, filed_as_of=filed_as_of,
+            assumptions=assumptions)
     if program_id is not None and str(program_id) not in programs_map:
         return {"ok": False, "op": op,
                 "errors": [f"unknown program_id {program_id!r}"]}

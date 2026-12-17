@@ -225,12 +225,19 @@ def _cmd_diff(argv: list[str]) -> int:
 def _cmd_stress(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(
         prog="qleric stress",
-        description="stress a loaded IssuerState at $0 (simulate|tipping|capacity|cliffs|sweep|path|spread)")
+        description="stress a loaded IssuerState at $0 (simulate|tipping|capacity|cliffs|sweep|path|spread|stack|consent|amend)")
     ap.add_argument("state", help="IssuerState JSON path")
     ap.add_argument("--op", default="simulate",
-                    choices=["simulate", "tipping", "capacity", "cliffs", "sweep", "path", "spread"],
+                    choices=["simulate", "tipping", "capacity", "cliffs", "sweep", "path", "spread", "stack", "consent", "amend"],
                     help="stress operation (default: simulate)")
     ap.add_argument("--program-id", help="program inside the state (default: first)")
+    ap.add_argument("--program-ids", help="comma-separated program ids for --op stack (default: all)")
+    ap.add_argument("--target-amount", type=float, default=None, help="stack target amount for --op stack")
+    ap.add_argument("--include-spread", action="store_true", help="joint spread for --op stack")
+    ap.add_argument("--changes", help="proposed changes JSON array (file or literal) for --op consent")
+    ap.add_argument("--assumptions", help="assumption assignment JSON (file or literal) for --op consent")
+    ap.add_argument("--min-headroom", type=float, default=0.0, help="extra headroom for --op amend")
+    ap.add_argument("--protected-invariants", help="protected invariants JSON array (file or literal) for --op amend")
     ap.add_argument("--facts", help="facts JSON (file path or literal; default: state facts)")
     ap.add_argument("--items", help="items JSON array (file path or literal)")
     ap.add_argument("--target", help="target field for --op tipping")
@@ -252,6 +259,9 @@ def _cmd_stress(argv: list[str]) -> int:
         overrides = _load_json_arg(args.overrides)
         deltas = _load_json_arg(args.deltas)
         grid = _load_json_arg(args.grid)
+        changes = _load_json_arg(getattr(args, "changes", None))
+        assumptions = _load_json_arg(getattr(args, "assumptions", None))
+        protected = _load_json_arg(getattr(args, "protected_invariants", None))
     except (OSError, StateError, ValueError) as e:
         print(f"qleric stress: cannot load input: {e}", file=sys.stderr)
         return 2
@@ -260,7 +270,14 @@ def _cmd_stress(argv: list[str]) -> int:
     result = stress_state(state, op=args.op, program_id=args.program_id,
                           facts=facts, items=items, overrides=overrides,
                           deltas=deltas, target=args.target, lo=args.lo,
-                          hi=args.hi, grid=grid, valid_as_of=args.valid_as_of)
+                          hi=args.hi, grid=grid, valid_as_of=args.valid_as_of,
+                          program_ids=([p.strip() for p in args.program_ids.split(",") if p.strip()]
+                                       if getattr(args, "program_ids", None) else None),
+                          target_amount=getattr(args, "target_amount", None),
+                          include_spread=bool(getattr(args, "include_spread", False)),
+                          proposed_changes=changes, assumptions=assumptions,
+                          min_headroom=float(getattr(args, "min_headroom", 0.0) or 0.0),
+                          protected_invariants=protected)
     return _emit_result(result, args.output)
 
 

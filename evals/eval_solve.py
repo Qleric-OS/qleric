@@ -937,6 +937,17 @@ def _real42_path(cache, url):
     return cache / "_".join(parts[-2:])
 
 
+def _edgar_norm_sha(raw: bytes) -> str:
+    """SHA-256 of SEC-normalized bytes (manifest pins describe normalized
+    bytes; see evals/fetch_edgar_corpus.py:normalize_edgar_bytes)."""
+    try:
+        from fetch_edgar_corpus import normalize_edgar_bytes
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from fetch_edgar_corpus import normalize_edgar_bytes
+    return hashlib.sha256(normalize_edgar_bytes(raw)).hexdigest()
+
+
 def _real42_doc(cache, docmeta):
     """Parsed doc iff cached bytes SHA-256-match the manifest pin."""
     p = _real42_path(cache, docmeta["url"])
@@ -946,7 +957,7 @@ def _real42_doc(cache, docmeta):
         raw = p.read_bytes()
     except OSError:
         return None
-    if hashlib.sha256(raw).hexdigest() != docmeta.get("sha256"):
+    if _edgar_norm_sha(raw) != docmeta.get("sha256"):
         return None
     from qleric import parse
     return parse(raw, "html")

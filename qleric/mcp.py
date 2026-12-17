@@ -75,10 +75,17 @@ TOOLS = [
            "query": {"type": "string"},
            "no_llm": {"type": "boolean"},
            "as_of": {"type": "string"}}, ["state", "paths"]),
-    _tool("stress", "Stress a loaded IssuerState at $0 with zero re-parsing: op simulate|tipping|capacity|cliffs|sweep|path|spread. Same core as `qleric stress`.",
+    _tool("stress", "Stress a loaded IssuerState at $0 with zero re-parsing: op simulate|tipping|capacity|cliffs|sweep|path|spread|stack|consent|amend. Same core as `qleric stress`.",
           {"state": {"type": ["object", "string"]},
-           "op": {"type": "string", "enum": ["simulate", "tipping", "capacity", "cliffs", "sweep", "path", "spread"]},
+           "op": {"type": "string", "enum": ["simulate", "tipping", "capacity", "cliffs", "sweep", "path", "spread", "stack", "consent", "amend"]},
+           "changes": {"type": "array"},
+           "assumptions": {"type": "object"},
            "program_id": {"type": "string"},
+           "program_ids": {"type": "array", "items": {"type": "string"}},
+           "target_amount": {"type": "number"},
+           "min_headroom": {"type": "number"},
+           "protected_invariants": {"type": "array"},
+           "include_spread": {"type": "boolean"},
            "facts": {"type": "object"},
            "items": {"type": "array"},
            "target": {"type": "string"},
@@ -296,7 +303,15 @@ def call(name: str, args: dict) -> dict:
                 lo=args.get("lo"), hi=args.get("hi"), grid=args.get("grid"),
                 objective_scope=args.get("objective_scope"),
                 objective_tier=args.get("objective_tier"),
-                valid_as_of=args.get("valid_as_of"))
+                valid_as_of=args.get("valid_as_of"),
+                program_ids=args.get("program_ids"),
+                target_amount=args.get("target_amount"),
+                include_spread=bool(args.get("include_spread")),
+                proposed_changes=(args.get("changes") if args.get("changes") is not None
+                                  else args.get("proposed_changes")),
+                min_headroom=float(args.get("min_headroom") or 0.0),
+                protected_invariants=args.get("protected_invariants"),
+                assumptions=args.get("assumptions"))
         paths = list(args.get("paths") or [])
         if not paths:
             raise ValueError(f"{name} requires paths")
