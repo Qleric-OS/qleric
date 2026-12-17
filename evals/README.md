@@ -1,10 +1,10 @@
 # Evaluation Suites
 
-Canonical entry point: `python3 evals/run_battery.py` — runs all **12 standing `$0` regression suites** sequentially and exits `0` iff every floor holds.
+Canonical entry point: `python3 evals/run_battery.py` — runs all **13 standing `$0` regression suites** sequentially and exits `0` iff every floor holds.
 
 Standing `$0` suites are deterministic and keyless. Live model benchmarks (`--live`) require API credentials and stay outside the `$0` battery.
 
-## Standing Gates (12 `$0` Suites in `run_battery.py`)
+## Standing Gates (13 `$0` Suites in `run_battery.py`)
 
 | Script | Coverage | Floor |
 |---|---|---|
@@ -19,7 +19,8 @@ Standing `$0` suites are deterministic and keyless. Live model benchmarks (`--li
 | `eval_covenant_diff.py` | Covenant capacity drift, HTML/PDF redlines, patch amendments (`--det`/`--live` separate) | `n=36`, `acc=1.0`, `cosmeticFP=0`, `fg=0`, `$0` |
 | `eval_propagate.py` | Live causal event propagation across 10-Q/8-K/10-K-A (hermetic + real SEC) | `n>=15`, `acc=1.0`, `fab=0`, `prop<20ms`, `$0` |
 | `eval_state.py` | Persistent `IssuerState`, table identity, CLI/MCP parity (`--live` separate) | `precision>=0.95`, `collisions=0`, `stress<5ms`, `$0` |
-| `eval_arena.py` | Multi-turn agent benchmark (`$0` MCP replay; `--live` head-to-head separate) | `20×5=100` turns, `acc=1.0`, `fab=0`, `sym<10ms`, `$0` |
+| `eval_arena.py` | Multi-turn agent benchmark (`$0` MCP replay; `--live` head-to-head separate) | `20×5=100` turns, `acc=1.0`, `fab=0`, `sym<10ms` |
+| `eval_v8_stack.py` | v8 frontier hard eval: 13 real-EDGAR stack/consent/amend tasks (`--live` Raw vs MCP Flagship/Small separate) | `n=13`, `acc=1.0`, `fab=0`, `med<15ms`, `$0` |
 
 ## Live Benchmarks & Helpers
 

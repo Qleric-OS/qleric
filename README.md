@@ -6,8 +6,8 @@ Most AI document tools re-read raw PDFs and HTML filings on every turn. That wor
 
 `qleric` separates reading from calculating:
 
-- **Compile once, ask infinitely:** Parse 10-Ks, 10-Qs, 10-K/As, and 150-page credit agreements once into a compact, SHA-256-pinned local state file (`IssuerState`). Every follow-up runs locally with zero re-parsing and zero LLM calls.
-- **Exact math where raw models slip:** Nested sublimits, coupled pro-forma leverage ratios, multi-step entity transfers, waiver expiration cliffs, LTM roll-ups, and ambiguous clause ranges are solved deterministically in code (~2 ms, `$0`).
+- **Compile once, ask infinitely:** Parse 10-Ks, 10-Qs, 10-K/As, credit agreements, and bond indentures once into a compact, SHA-256-pinned local state file (`IssuerState`). Every follow-up runs locally with zero re-parsing and zero LLM calls.
+- **Exact math where raw models slip:** Nested sublimits, coupled pro-forma leverage ratios, multi-instrument debt stacks (credit facilities + senior notes + converts), cross-default/cross-acceleration cascades, voting/consent thresholds, minimal surgical amendments, waiver cliffs, and ambiguous clause ranges are solved deterministically in code (~2 ms, `$0`).
 - **Plug into any AI assistant:** Runs as a CLI, Python library, or MCP server (`qleric mcp`) — giving any general-purpose model the precision, state tracking, and speed of a dedicated vertical finance platform without locking into one.
 
 ---
@@ -38,6 +38,19 @@ Compiling full credit agreements from raw HTML into verified covenant models (`p
 - **Expanded 22-agreement corpus (ABL, Term Loan B, unitranche, IG revolvers, LBOs):** **21 / 22** compiled (`72 / 81` = `88.9%` articles converged; `100%` prompt-cache reuse across shards and repairs)
 - **Sublimit double-counts / fabrications:** **`0`** / **`0`**
 - **Cost:** **`$0.0042` median per agreement** (`$0.09` total across all 22 agreements)
+
+### 3. Multi-Instrument Debt Stack Benchmark (13 Hard Credit Tasks)
+
+Hard single-shot credit tasks anchored to real multi-document SEC debt stacks (`TALO`, `EQT`, `MKSI`, `LYB` — bank facilities + high-yield / investment-grade / convertible indentures): binding capacity bottlenecks across instruments, J.Crew-style drop-downs, sacred-right voting thresholds, cross-default vs. cross-acceleration cure timelines, A&R definition shifts, and minimal verified amendment synthesis. Full results: [`artifacts/v8_stack/V8_STACK_REPORT.md`](artifacts/v8_stack/V8_STACK_REPORT.md) | Cold-start indenture report: [`artifacts/v8_coldstart/V8_COLDSTART_REPORT.md`](artifacts/v8_coldstart/V8_COLDSTART_REPORT.md).
+
+| Metric | Raw `gpt-6.2-sol` | `gpt-6.2-sol` + `qleric mcp` | `gpt-6-luna` (small) + `qleric mcp` |
+|---|---:|---:|---:|
+| **Accuracy (13 hard tasks)** | 61.5% (8/13) | 69.2% (9/13) | **92.3%** (12/13) |
+| **Total API cost (all 13 tasks)** | `$0.0706` | `$0.0216` (`3.3×` cheaper) | **`$0.0019`** (`38×` cheaper) |
+| **Local calculation time** | — | **`2.2 ms` median** (`$0`/query) | **`2.2 ms` median** (`$0`/query) |
+| **Ungrounded plan fabrications** | — | **`0`** | **`0`** |
+
+Zero-fallback planner execution (omissions fail honestly); deterministic `$0` replay passes **13/13** at **`0.66 ms` median**.
 
 ---
 
@@ -72,6 +85,9 @@ qleric stress state.json --op tipping --target ebitda
 qleric stress state.json --op path        # max legal capacity + verified step sequence
 qleric stress state.json --op spread      # dollar range across ambiguous clauses
 qleric stress state.json --op cliffs      # waiver expiration snap-backs
+qleric stress state.json --op stack       # binding cap & cascade across multiple instruments
+qleric stress state.json --op consent     # required lender/bondholder voting threshold
+qleric stress state.json --op amend       # minimal verified edit set to unlock a transaction
 
 # Run as an MCP server for Claude / Cursor / Codex / custom agents
 qleric mcp
@@ -104,9 +120,9 @@ spread = qleric.stress_state(card["state"], op="spread")
 ## Verification
 
 ```bash
-python3 -m pytest -q                              # 790 unit tests + structural locks
+python3 -m pytest -q                              # 843 unit tests + structural locks
 python3 evals/fetch_edgar_corpus.py --verify-only # verify SHA-256 pins on cached SEC filings
-python3 evals/run_battery.py                      # 12 deterministic $0 evaluation suites (~49s)
+python3 evals/run_battery.py                      # 13 deterministic $0 evaluation suites (~51s)
 ```
 
 See [`evals/README.md`](evals/README.md) for the full suite index.
@@ -123,14 +139,14 @@ qleric/
   synth/          dossier building, section-sharded compiler, solver-in-the-loop verification
   program.py      covenant rule compiler, evaluator & trace validator
   program_ir.py   growers, nested sublimits, pro-forma ratios, entity scopes, LTM binding
-  solve/          simulation, tipping points, stacking, optimal paths, clause-spread solver
+  solve/          simulation, tipping points, stacking, paths, spread, debt stacks, consent, amendments
   state.py        persistent SHA-256-pinned IssuerState (compact schema 7.1)
   watch.py        incremental dataroom / SEC EDGAR watcher, quarantine & transition cards
   surface.py      shared CLI / MCP execution layer
   cli.py, mcp.py  CLI entrypoint & stdio JSON-RPC MCP server
-evals/            12 standing $0 regression suites + live benchmarks + EDGAR manifest
+evals/            13 standing $0 regression suites + live benchmarks + EDGAR manifest
 tests/            unit tests organized by subsystem
-artifacts/        published benchmark report & replay instructions
+artifacts/        published benchmark reports & replay instructions
 ```
 
 ## License
