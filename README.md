@@ -7,7 +7,7 @@ Most AI document tools re-read raw PDFs and HTML filings on every turn. That wor
 `qleric` separates reading from calculating:
 
 - **Compile once, ask infinitely:** Parse 10-Ks, 10-Qs, 10-K/As, and 150-page credit agreements once into a compact, SHA-256-pinned local state file (`IssuerState`). Every follow-up runs locally with zero re-parsing and zero LLM calls.
-- **Exact math where raw models slip:** Nested sublimits, coupled pro-forma leverage ratios, multi-step entity transfers, waiver expiration cliffs, LTM roll-ups, and ambiguous clause ranges are solved deterministically in code (~6 ms, `$0`).
+- **Exact math where raw models slip:** Nested sublimits, coupled pro-forma leverage ratios, multi-step entity transfers, waiver expiration cliffs, LTM roll-ups, and ambiguous clause ranges are solved deterministically in code (~2 ms, `$0`).
 - **Plug into any AI assistant:** Runs as a CLI, Python library, or MCP server (`qleric mcp`) — giving any general-purpose model the precision, state tracking, and speed of a dedicated vertical finance platform without locking into one.
 
 ---
@@ -16,25 +16,28 @@ Most AI document tools re-read raw PDFs and HTML filings on every turn. That wor
 
 Every number below is reproducible offline or via `--live` against SHA-256-pinned SEC EDGAR filings. Zero LLM-as-judge grading; every failure on both arms is published verbatim.
 
-### 1. Multi-Turn Analyst Benchmark (`gpt-6.2-sol`, 20 SEC Companies × 5 Turns)
+### 1. Multi-Turn Analyst Benchmark (20 SEC Companies × 5 Turns)
 
-Five-turn sessions over 20 distinct public companies (baseline compliance → new 10-Q/8-K event propagation → breach tipping point → optimal structuring path → post-waiver cliff + ambiguous clause spread). Full breakdown and every verbatim failure: [`artifacts/agent_arena/ARENA_REPORT.md`](artifacts/agent_arena/ARENA_REPORT.md) | [`REPLAY.md`](artifacts/agent_arena/REPLAY.md).
+Five-turn sessions over 20 distinct public companies (baseline compliance → new 10-Q/8-K event propagation → breach tipping point → optimal structuring path → post-waiver cliff + ambiguous clause spread). Full breakdown and every verbatim failure: [`artifacts/agent_arena/ARENA_REPORT.md`](artifacts/agent_arena/ARENA_REPORT.md) | [`REPLAY.md`](REPLAY.md).
 
-| Metric | Raw `gpt-6.2-sol` | `gpt-6.2-sol` + `qleric mcp` | Difference |
+| Metric | Raw `gpt-6.2-sol` | `gpt-6.2-sol` + `qleric mcp` | `gpt-6-luna` (small) + `qleric mcp` |
 |---|---:|---:|---:|
-| **Accuracy (100 graded turns)** | 83.0% (83/100) | **100.0%** (100/100) | **+17.0 pp** |
-| **Hard turns (Turns 3–5)** | 91.7% (55/60) | **100.0%** (60/60) | **+8.3 pp** |
-| **Total API cost (20 five-turn sessions)** | `$1.3246` | **`$0.0743`** | **17.8× cheaper** |
-| **Local calculation time (Turns 2–5)** | — | **`6.2 ms` median** | `$0` per query |
-| **Ungrounded fabrications** | — | **`0`** | — |
+| **Accuracy (100 graded turns)** | 83.0% (83/100) | **100.0%** (100/100) | **100.0%** (100/100) |
+| **Hard turns (Turns 3–5)** | 91.7% (55/60) | **100.0%** (60/60) | **100.0%** (60/60) |
+| **Total API cost (20 five-turn sessions)** | `$1.3246` | **`$0.0743`** (`17.8×` cheaper) | **`$0.0031`** (`430×` cheaper) |
+| **Local calculation time (Turns 2–5)** | — | **`2.3 ms` median** (`$0`/query) | **`2.3 ms` median** (`$0`/query) |
+| **Ungrounded fabrications** | — | **`0`** | **`0`** |
 
-### 2. Cold-Start 150-Page Credit Agreements (6 Real SEC Exhibit 10.1 Filings)
+Because `qleric` owns the state and calculations locally, even a small, low-cost model (`gpt-6-luna`) hits 100/100 accuracy at **`$0.00015` per five-turn session**.
 
-Compiling full 112–177 page credit agreements (`SAIA`, `KR`, `NI`, `LYB`, `J.Jill`, `Vertiv`) from raw HTML into verified covenant models (`python3 evals/eval_coldstart.py --live`):
+### 2. Cold-Start Credit Agreements (22 Real SEC Exhibit 10.1 Filings)
 
-- **Agreements compiled:** **6 / 6** (`19 / 21` covenant articles converged in `<= 3` repair rounds)
+Compiling full credit agreements from raw HTML into verified covenant models (`python3 evals/eval_coldstart.py --live`):
+
+- **Flagship 6 LBO agreements (112–177p — `SAIA`, `KR`, `NI`, `LYB`, `J.Jill`, `Vertiv`):** **6 / 6** compiled (`20 / 21` = **`95.2%`** covenant articles converged in `<= 3` repair rounds)
+- **Expanded 22-agreement corpus (ABL, Term Loan B, unitranche, IG revolvers, LBOs):** **21 / 22** compiled (`72 / 81` = `88.9%` articles converged; `100%` prompt-cache reuse across shards and repairs)
 - **Sublimit double-counts / fabrications:** **`0`** / **`0`**
-- **Cost:** **`$0.0052` median per agreement** (`$0.0295` total across all 6 agreements)
+- **Cost:** **`$0.0042` median per agreement** (`$0.09` total across all 22 agreements)
 
 ---
 
@@ -72,6 +75,9 @@ qleric stress state.json --op cliffs      # waiver expiration snap-backs
 
 # Run as an MCP server for Claude / Cursor / Codex / custom agents
 qleric mcp
+
+# Watch a dataroom folder (or SEC CIK) incrementally with atomic state & transition cards
+python3 -m qleric.watch --once --dataroom ./filings --issuer-id ADBE
 ```
 
 ### Python
@@ -98,9 +104,9 @@ spread = qleric.stress_state(card["state"], op="spread")
 ## Verification
 
 ```bash
-python3 -m pytest -q                              # 700+ unit tests + structural locks
+python3 -m pytest -q                              # 790 unit tests + structural locks
 python3 evals/fetch_edgar_corpus.py --verify-only # verify SHA-256 pins on cached SEC filings
-python3 evals/run_battery.py                      # 12 deterministic $0 evaluation suites
+python3 evals/run_battery.py                      # 12 deterministic $0 evaluation suites (~49s)
 ```
 
 See [`evals/README.md`](evals/README.md) for the full suite index.
@@ -110,7 +116,7 @@ See [`evals/README.md`](evals/README.md) for the full suite index.
 ```
 qleric/
   ingest/         PDF, DOCX, HTML (incl. iXBRL scale metadata), TXT parsing
-  tables/         cross-page table stitching, hierarchy, claim extraction, reconciliation
+  tables/         cross-page table stitching, hierarchy, IFRS/EU decimals, claims, reconciliation
   identity.py     statement-type classification & canonical financial metrics
   corpus/         cross-reference graph & operative section resolution
   diff/           defined-term diffs, redlines, patch amendments, live event propagation
@@ -118,7 +124,8 @@ qleric/
   program.py      covenant rule compiler, evaluator & trace validator
   program_ir.py   growers, nested sublimits, pro-forma ratios, entity scopes, LTM binding
   solve/          simulation, tipping points, stacking, optimal paths, clause-spread solver
-  state.py        persistent SHA-256-pinned IssuerState
+  state.py        persistent SHA-256-pinned IssuerState (compact schema 7.1)
+  watch.py        incremental dataroom / SEC EDGAR watcher, quarantine & transition cards
   surface.py      shared CLI / MCP execution layer
   cli.py, mcp.py  CLI entrypoint & stdio JSON-RPC MCP server
 evals/            12 standing $0 regression suites + live benchmarks + EDGAR manifest
