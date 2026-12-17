@@ -1705,7 +1705,7 @@ def evaluate_derived_fields(
                 cmp_got = str(got_u).upper() if result.get("kind") == "money" else _norm_unit(got_u)
                 if cmp_got != cmp_want:
                     raise AlgebraError(f"derived {name!r}: unit {got_u!r} != declared {want_unit!r}")
-            want_type = str(spec.get("type") or "number").strip().lower()
+            want_type = str(spec.get("type") or "").strip().lower()
             if want_type in ("money", "number", "pct", "date", "dur") and result.get("kind") != want_type:
                 raise AlgebraError(
                     f"derived {name!r}: kind {result.get('kind')} != declared type {want_type!r}")

@@ -1601,10 +1601,18 @@ def bind_state_facts(program: Any, state: Any,
         filings_raw = st.get("filings") or []
         statements = st.get("statements") or {}
         state_facts = st.get("facts") or {}
+    def _has_val(v: Any) -> bool:
+        if v is None:
+            return False
+        if isinstance(v, Mapping):
+            return v.get("value") is not None or v.get("numeric_value") is not None or v.get("scaled_value") is not None
+        return True
+
     merged: dict[str, Any] = {}
     needed: set[str] = _referenced_field_names(program) if program is not None else set()
     skip_scan = bool(needed) and not period_key and all(
-        (k in state_facts or ((type(facts) is dict or isinstance(facts, Mapping)) and k in facts)) for k in needed
+        (_has_val(state_facts.get(k)) or ((type(facts) is dict or isinstance(facts, Mapping)) and k in facts))
+        for k in needed
     )
     want_exact: set[str] | None = None
     want_concepts: set[str] | None = None
@@ -1747,7 +1755,10 @@ def bind_state_facts(program: Any, state: Any,
     # (deepcopy per bind dominated profiled stress time). Non-mapping
     # values (e.g. table lists) keep the full deepcopy.
     for k, v in state_facts.items():
-        merged[str(k)] = copy.copy(v) if isinstance(v, Mapping) else copy.deepcopy(v)
+        sk = str(k)
+        if sk in merged and not _has_val(v):
+            continue
+        merged[sk] = copy.copy(v) if isinstance(v, Mapping) else copy.deepcopy(v)
     for k, v in (facts or {}).items():
         merged[str(k)] = copy.copy(v) if isinstance(v, Mapping) else copy.deepcopy(v)
     return merged

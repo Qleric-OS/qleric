@@ -75,26 +75,48 @@ TOOLS = [
            "query": {"type": "string"},
            "no_llm": {"type": "boolean"},
            "as_of": {"type": "string"}}, ["state", "paths"]),
-    _tool("stress", "Stress a loaded IssuerState at $0 with zero re-parsing: op simulate|tipping|capacity|cliffs|sweep|path|spread|stack|consent|amend. Same core as `qleric stress`.",
-          {"state": {"type": ["object", "string"]},
-           "op": {"type": "string", "enum": ["simulate", "tipping", "capacity", "cliffs", "sweep", "path", "spread", "stack", "consent", "amend"]},
-           "changes": {"type": "array"},
-           "assumptions": {"type": "object"},
-           "program_id": {"type": "string"},
-           "program_ids": {"type": "array", "items": {"type": "string"}},
-           "target_amount": {"type": "number"},
-           "min_headroom": {"type": "number"},
-           "protected_invariants": {"type": "array"},
-           "include_spread": {"type": "boolean"},
-           "facts": {"type": "object"},
-           "items": {"type": "array"},
-           "target": {"type": "string"},
-           "lo": {"type": "number"}, "hi": {"type": "number"},
-           "overrides": {"type": "object"}, "deltas": {"type": "object"},
-           "grid": {"type": "object"},
-           "objective_scope": {"type": "string"},
-           "objective_tier": {"type": ["integer", "string"]},
-           "valid_as_of": {"type": "string"}}, ["state"]),
+    _tool(
+        "stress",
+        "Stress a loaded IssuerState at $0 with zero re-parsing. Same core as `qleric stress`.\n"
+        "Per-op args:\n"
+        "- stack: program_ids?, target_amount?, include_spread?, assumptions?, items?, facts?, valid_as_of?\n"
+        "- consent: proposed_changes (REQUIRED: [{program_id, kind, target_id?, tags}]), assumptions?, program_ids?\n"
+        "- amend: target_amount (REQUIRED, full USD), min_headroom?, protected_invariants?, assumptions?, program_ids?, valid_as_of?\n"
+        "- simulate|capacity|path|spread|cliffs: program_id?, facts?, items?, overrides?, deltas?, valid_as_of?\n"
+        "- tipping|sweep: target (REQUIRED field name), lo?, hi?, grid?, program_id?, facts?",
+        {
+            "state": {"type": ["object", "string"], "description": "IssuerState JSON object or path to state.json"},
+            "op": {"type": "string", "enum": ["simulate", "tipping", "capacity", "cliffs", "sweep", "path", "spread", "stack", "consent", "amend"],
+                   "description": "Counterfactual solver operation (default: simulate)"},
+            "program_id": {"type": "string", "description": "Single program ID from state.programs"},
+            "program_ids": {"type": "array", "items": {"type": "string"},
+                            "description": "Subset of program IDs from state.programs (defaults to all for stack/consent/amend)"},
+            "proposed_changes": {
+                "type": "array",
+                "description": "Required for op=consent: list of {program_id, kind, target_id?, tags:[...]} using exact scope words (payment_terms, maturity_extension, tier_subordination, lien_release, cap_edit)",
+                "items": {"type": "object"},
+            },
+            "changes": {"type": "array", "description": "Alias for proposed_changes (op=consent)", "items": {"type": "object"}},
+            "target_amount": {"type": "number", "description": "Proposed transaction amount in FULL dollars (e.g. 500000000 for $500M; required for op=amend, optional for op=stack)"},
+            "min_headroom": {"type": "number", "description": "Additional cushion in FULL dollars on top of target_amount for op=amend (keep separate from target_amount)"},
+            "protected_invariants": {"type": "array", "description": "Optional algebra predicate expressions that amended programs must still satisfy (op=amend)"},
+            "include_spread": {"type": "boolean", "description": "Compute joint assumption hypercube min/max spread across instruments (op=stack)"},
+            "assumptions": {"type": "object", "description": "Map of {assumption_id: bool} toggles for explicit clause carve-outs or interpretations"},
+            "facts": {"type": "object", "description": "Optional explicit fact overrides {field_name: scalar_or_money_str}"},
+            "items": {"type": "array", "description": "Optional transaction/breach items [{item_id, basket_id, amount}] in FULL dollars"},
+            "target": {"type": "string", "description": "Field name to solve tipping point or sweep over (op=tipping|sweep)"},
+            "lo": {"type": "number", "description": "Lower bound for tipping/sweep search"},
+            "hi": {"type": "number", "description": "Upper bound for tipping/sweep search"},
+            "overrides": {"type": "object", "description": "Absolute fact overrides {field: value}"},
+            "deltas": {"type": "object", "description": "Relative fact deltas {field: delta}"},
+            "grid": {"type": "object", "description": "Sweep grid specification (op=sweep)"},
+            "objective_scope": {"type": "string", "description": "Optional basket scope filter"},
+            "objective_tier": {"type": ["integer", "string"], "description": "Optional basket priority tier filter"},
+            "valid_as_of": {"type": "string", "description": "ISO date YYYY-MM-DD for temporal window evaluation"},
+            "filed_as_of": {"type": "string", "description": "ISO date YYYY-MM-DD for filing vintage filtering"},
+        },
+        ["state"],
+    ),
 ]
 
 
@@ -304,11 +326,12 @@ def call(name: str, args: dict) -> dict:
                 objective_scope=args.get("objective_scope"),
                 objective_tier=args.get("objective_tier"),
                 valid_as_of=args.get("valid_as_of"),
+                filed_as_of=args.get("filed_as_of"),
                 program_ids=args.get("program_ids"),
                 target_amount=args.get("target_amount"),
                 include_spread=bool(args.get("include_spread")),
-                proposed_changes=(args.get("changes") if args.get("changes") is not None
-                                  else args.get("proposed_changes")),
+                proposed_changes=(args.get("proposed_changes") if args.get("proposed_changes") is not None
+                                  else args.get("changes")),
                 min_headroom=float(args.get("min_headroom") or 0.0),
                 protected_invariants=args.get("protected_invariants"),
                 assumptions=args.get("assumptions"))

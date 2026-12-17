@@ -1519,13 +1519,15 @@ def discover_covenant_shards(docs: Any, *, max_shards: int | None = None) -> lis
                           "in principal amount); add one non-default rule per sacred, each-holder, "
                           "each-lender or each-affected-holder item in any enumerated list: "
                           "threshold_pct 100.0, scope_tags from short snake_case keywords of that "
-                          "item, section_id this section id, verbatim the exact item text. Emit "
-                          "derived_fields only for defined-term cap formulas stated here. Bind "
-                          "every numeric percent or amount relied on with exact verbatim. Never "
-                          "invent a threshold that is not stated. Always also emit base_rule DENY "
-                          "with baskets=[] (unless a numeric cap is stated) and exactly one ALLOW "
-                          "exception with no basket_id so the program is non-empty even when this "
-                          "section states no threshold at all.")
+                          "item, section_id this section id, verbatim the exact item text. "
+                          "For a 'Without Consent' section (no holder vote required), emit one "
+                          "non-default rule {rule_id: G_NOCONSENT, threshold_pct: 0.0, "
+                          "scope_tags: ['administrative'], section_id, verbatim} copying exact "
+                          "passage text. When governance_rules carry exact verbatims from the "
+                          "passage, bindings may stay {} unless a numeric cap is stated. "
+                          "Never invent a threshold that is not stated. Always also emit "
+                          "base_rule DENY with baskets=[] (unless a numeric cap is stated) and "
+                          "exactly one ALLOW exception with no basket_id.")
             elif category == "negative_covenants":
                 _guide = (" Emit at most 4 baskets for numeric caps stated in this section or in "
                           "the definitions of the baskets it incorporates. Every basket must carry "
@@ -1538,22 +1540,23 @@ def discover_covenant_shards(docs: Any, *, max_shards: int | None = None) -> lis
                           "and no exception; never emit an empty program.")
             else:
                 _guide = (" Emit at most 4 baskets, only for clauses in this section that state a "
-                          "numeric dollar cap. Every basket must carry aggregate_cap "
-                          "{\"field\": \"<bound leaf>\"} (never omit the cap, never use pro_forma, "
+                          "numeric dollar cap or percent-of-defined-term cap. Every basket must carry "
+                          "aggregate_cap {\"field\": \"<bound or derived leaf>\"} (never omit the cap, "
+                          "never use pro_forma, never use table leaves when no table catalog is shown, "
                           "add no temporal_windows) and must be referenced by exactly its exception. "
-                          "Bind cap values as plain numeric amounts (e.g. $200,000,000), never "
-                          "phrases like '15% of ...'. Use one condition {condition_id: C1, "
-                          "expr: {const: true}} for all exceptions; never invent condition fields. "
-                          "Clauses with no numeric cap get no basket. "
-                          "If a clause states a formula cap over a defined term (a percent of "
-                          "Consolidated EBITDA, a cost-savings or synergy add-back cap), emit "
-                          "derived_fields [{name, expr}] for the capped metric, reference it by "
-                          "field leaf in the basket cap, and bind every leaf the formula uses. "
+                          "Bind fixed dollar caps as plain numeric amounts (e.g. $200,000,000). "
+                          "Use one condition {condition_id: C1, expr: {const: true}} for all exceptions; "
+                          "never invent condition fields. "
+                          "If a clause or ## Referenced Definitions states a formula cap over a defined "
+                          "term (e.g. 15% of Consolidated Net Tangible Assets, a percent of Consolidated "
+                          "EBITDA, Total Assets less goodwill, or a synergy add-back cap), emit "
+                          "derived_fields [{name, expr}] (e.g. {op:'mul', args:[{const:0.15}, {field:'cnta'}]}), "
+                          "reference that derived name in the basket cap, and bind each symbolic input "
+                          "leaf with {value: null, verbatim: '<exact clause/definition sentence>'}. "
                           "If this section states no numeric cap, ratio, or percent-of-term amount "
-                          "at all (prohibition-only, e.g. triggered only after a Default), emit "
-                          "base_rule DENY with baskets: [], conditions: [], and exactly one ALLOW "
-                          "exception with no basket_id; bind any numeric timing amount it states "
-                          "(e.g. 60 days) as a numeric binding.")
+                          "at all (prohibition-only), emit base_rule DENY with baskets: [], conditions: [], "
+                          "and exactly one ALLOW exception with no basket_id; bind any stated numeric "
+                          "timing amount (e.g. 60 days).")
             shards.append({
                 "shard_id": f"{slug}-{sec_id.replace('.', '_').replace('(', '').replace(')', '').replace('-', '_')}",
                 "doc_id": doc_id, "section_id": sec_id, "base_section_id": sid,
@@ -1649,6 +1652,70 @@ def discover_covenant_shards(docs: Any, *, max_shards: int | None = None) -> lis
     return shards
 
 
+_DOSS_FORMULA_DEF_RE = re.compile(
+    r"(?i)%|percent|ratio\s+of|\bless\b|\bplus\b|\bminus\b|greater\s+of|not\s+to\s+exceed|\bsum\b|multiplied|divided")
+
+
+def _doss_shard_referenced_defs(docs: Any, doc_id: str, span: str,
+                                *, max_chars: int = 2400) -> tuple[str, list[str]]:
+    """Extract formulaic Article 1 definitions referenced inside ``span`` ($0)."""
+    if not span:
+        return "", []
+    entries, given = _doss_normalize_docs(docs, None)
+    target_doc = next((d for did, d, _h in entries if did == doc_id), None)
+    if target_doc is None and entries:
+        target_doc = entries[0][1]
+    if target_doc is None:
+        return "", []
+    graph = None
+    if given is not None and doc_id in given.docs:
+        graph = given.docs[doc_id].graph
+    else:
+        try:
+            from ..layout.graph import build_graph
+
+            graph = build_graph(target_doc)
+        except Exception:
+            return "", []
+    defs = getattr(graph, "definitions", None) or {}
+    if not defs:
+        return "", []
+    pages_by_num = {int(getattr(p, "number", i + 1) or (i + 1)): str(getattr(p, "text", "") or "")
+                    for i, p in enumerate(getattr(target_doc, "pages", ()) or ())}
+    span_low = span.lower()
+    hits: list[tuple[int, str, int, str]] = []
+    for d in defs.values():
+        term = str(getattr(d, "term", "") or "").strip()
+        if len(term) < 4 or term.lower() not in span_low:
+            continue
+        verb = _norm_ws(str(getattr(d, "verbatim", "") or ""))
+        pg = int(getattr(d, "page_number", 0) or 0)
+        if len(verb) < 220 and pg in pages_by_num:
+            ptxt = _norm_ws(pages_by_num[pg])
+            idx = ptxt.find(verb[:40]) if len(verb) >= 20 else ptxt.lower().find(term.lower())
+            if idx >= 0:
+                verb = ptxt[idx: idx + 650]
+        if not verb or not _DOSS_FORMULA_DEF_RE.search(verb):
+            continue
+        score = (3 if ("%" in verb or "percent" in verb.lower()) else 0) + (
+            2 if re.search(r"(?i)ratio\s+of|greater\s+of|\bless\b|\bplus\b", verb) else 0) + min(2, len(term.split()))
+        hits.append((score, term, pg, verb[:650]))
+    if not hits:
+        return "", []
+    hits.sort(key=lambda x: (-x[0], -len(x[1]), x[1]))
+    lines: list[str] = ["## Referenced Definitions"]
+    terms: list[str] = []
+    used = len(lines[0]) + 1
+    for _sc, term, pg, verb in hits[:6]:
+        line = f"- [Page {pg}] {verb}"
+        if used + len(line) + 1 > max_chars and terms:
+            break
+        lines.append(line)
+        terms.append(term)
+        used += len(line) + 1
+    return "\n".join(lines), terms
+
+
 def build_shard_dossier(docs: Any, shard: Mapping[str, Any], *,
                         max_chars: int = SHARD_MAX_CHARS) -> SynthesisDossier:
     """Bounded dossier for one shard: seeded $0 dossier + guaranteed section text.
@@ -1727,11 +1794,20 @@ def build_shard_dossier(docs: Any, shard: Mapping[str, Any], *,
                     & _Counter(_DOSS_TOKEN_RE.findall(text.lower()))).values()) / len(_span_toks)
     else:
         _cov = 1.0
-    if span and _cov < 0.98:
-        _reserve = min(3000, budget // 4)
-        _head_span = span if len(span) <= budget - _reserve else span[: max(4000, budget // 2)]
+    def_block, def_terms = ("", []) if str(shard.get("category") or "") == "amendments" \
+        else _doss_shard_referenced_defs(docs, doc_id, span)
+    if def_terms:
+        existing_defs = list(dossier.get("defined_terms") or [])
+        for _dt in def_terms:
+            if _dt not in existing_defs:
+                existing_defs.append(_dt)
+        dossier["defined_terms"] = existing_defs
+    if span and (_cov < 0.98 or def_block):
+        _def_part = (def_block + "\n\n") if def_block else ""
+        _reserve = min(3000, budget // 4) + len(_def_part)
+        _head_span = span if len(span) <= max(4000, budget - _reserve) else span[: max(4000, (budget - len(_def_part)) // 2)]
         head = (f"## Shard Section {shard.get('section_id') or ''} "
-                f"{shard.get('title') or ''} ({doc_id})\n{_head_span}\n\n")
+                f"{shard.get('title') or ''} ({doc_id})\n{_head_span}\n\n{_def_part}")
         text = (head + text)[:budget]
         dossier["text"] = text
         stats = dossier.get("stats")
@@ -1739,6 +1815,7 @@ def build_shard_dossier(docs: Any, shard: Mapping[str, Any], *,
             stats["output_chars"] = len(text)
             stats["shard_spliced"] = True
             stats["shard_token_coverage"] = round(float(_cov), 3)
+            stats["referenced_def_count"] = len(def_terms)
     return dossier
 
 

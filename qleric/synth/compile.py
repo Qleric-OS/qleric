@@ -36,6 +36,7 @@ _DIAG_KINDS = {
     "SCHEMA_ERROR": "RULE_UNDERSPECIFIED", "PROGRAM_CYCLE": "PROGRAM_CYCLE",
     "UNGROUNDED_VERBATIM": "REJECTED_UNGROUNDED", "STRUCK_VERBATIM": "REJECTED_STRUCK_TEXT",
     "UNGROUNDED_LEAF": "REJECTED_UNGROUNDED",
+    "UNGROUNDED_TABLE_REF": "REJECTED_UNGROUNDED",
     "SUPERSEDED_RESTATEMENT": "REJECTED_SUPERSEDED_RESTATEMENT",
     "SCALE_OR_UNIT_DRIFT": "REJECTED_SCALE_OR_UNIT_DRIFT",
     "CURRENCY_MISMATCH": "REJECTED_CURRENCY_MISMATCH",
@@ -628,8 +629,16 @@ def _syn_const_grounded(value: Any, span_texts: list[str]) -> bool:
         return True
     if isinstance(value, (int, float)):
         num = float(value)
-        return num in (0.0, 1.0, -1.0) or any(
-            _syn_close(num, n) for t in span_texts for n in _syn_numbers_in_text(t))
+        if num in (0.0, 1.0, -1.0):
+            return True
+        for t in span_texts:
+            nums = _syn_numbers_in_text(t)
+            if any(_syn_close(num, n) for n in nums):
+                return True
+            if 0.0 < abs(num) < 1.0 and ("%" in t or "percent" in t.lower()) \
+                    and any(_syn_close(num * 100.0, n) for n in nums):
+                return True
+        return False
     text = str(value)
     from ..normalize.canonical import _l4_claim_value as _l4cv
 
@@ -1200,6 +1209,29 @@ def _syn_leaf_section(ctx: dict[str, Any]):
                     "value": named[lname].get("value"),
                     "spans": list(binding_clean_spans.get(lname) or []),
                     "kind": "field", "path": str(leaf["path"])}
+        elif leaf["kind"] == "table":
+            _cat = [it for it in (ctx.get("catalog") or []) if isinstance(it, dict) and _syn_item_latest(it) is not None]
+            _want_t = re.sub(r"[^a-z0-9]+", "_", str(leaf.get("table") or "").lower()).strip("_")
+            _want_r = _syn_canon_row(leaf.get("row")) if leaf.get("row") is not None else ""
+            _want_c = _syn_canon_period(leaf.get("column")) if leaf.get("column") is not None else ""
+            def _tmatch(it: Mapping[str, Any]) -> bool:
+                if _want_r and _syn_canon_row(it.get("row_key") or it.get("row_label")) != _want_r:
+                    return False
+                if _want_c and _syn_canon_period(it.get("period_key") or it.get("col_header")) != _want_c:
+                    return False
+                if _want_t:
+                    _hay = " ".join(str(it.get(k) or "") for k in ("table", "table_id", "statement_type", "scope_id", "title")).lower()
+                    _hay_n = re.sub(r"[^a-z0-9]+", "_", _hay)
+                    if _want_t not in _hay_n:
+                        return False
+                return True
+            _hit = any(_tmatch(it) for it in _cat)
+            if not _hit:
+                diags.append(_syn_diag(
+                    "UNGROUNDED_TABLE_REF", str(leaf["path"]), "L1",
+                    f"table leaf {leaf.get('table')!r} (row={leaf.get('row')!r}, column={leaf.get('column')!r}) "
+                    f"has no grounded row in the table catalog; bind a plain numeric field from the passage instead",
+                    hint={"table": leaf.get("table"), "row": leaf.get("row"), "column": leaf.get("column")}))
         elif leaf["kind"] == "const":
             const_leaves_now.append(leaf)
             if not _syn_const_grounded(leaf.get("value"), grounded_texts + _query_span_texts):
@@ -1478,13 +1510,31 @@ def _syn_vacuity_section(ctx: dict[str, Any]) -> None:
     _empty_cands = _syn_rank_candidates(
         catalog, _first_field_leaf or _query_text, None, None, 0.0, "unknown", limit=2) \
         if catalog else []
-    if not facts:
+    _gov_rules = getattr(compiled, "governance_rules", ()) or ()
+    _has_grounded_gov = (
+        bool(_gov_rules)
+        and all(len(_syn_norm_ws(getattr(r, "verbatim", ""))) >= 8 for r in _gov_rules)
+        and not any(str(d.get("path") or "").startswith("governance_rules.") for d in diags))
+    _derived_specs_prog = getattr(compiled, "derived_fields", ()) or ()
+    _derived_leaves: list[dict[str, Any]] = []
+    for _ds in _derived_specs_prog:
+        if isinstance(_ds.expr, dict):
+            _syn_walk_expr(_ds.expr, f"derived_fields.{_ds.name}.expr", _derived_leaves)
+    _has_grounded_derived = bool(_derived_specs_prog) and any(
+        _leaf_is_active(lf) for lf in _derived_leaves)
+    _derived_names_vac = {str(s.name) for s in _derived_specs_prog}
+    if _has_grounded_derived and any(
+            lf.get("kind") == "field" and str(lf.get("name") or "") in _derived_names_vac
+            for lf in _capcond_leaves):
+        _active_numeric = True
+    if not facts and not _has_grounded_gov:
         diags.append(_syn_diag(
             "EMPTY_PROGRAM", "bindings", "compile",
             "candidate binds no facts (facts is empty); bind a grounded "
             "numeric, date, or table fact for every leaf",
             hint={"bound_fact_count": 0, "fact_names": [], "candidates": _empty_cands}))
-    elif _bound_count == 0 and (_solver_shaped or _query_solver):
+    elif _bound_count == 0 and (_solver_shaped or _query_solver) \
+            and not _has_grounded_gov and not _has_grounded_derived:
         diags.append(_syn_diag(
             "EMPTY_PROGRAM", "bindings", "compile",
             "candidate binds zero numeric, date, or table facts; string-only "
@@ -1502,7 +1552,7 @@ def _syn_vacuity_section(ctx: dict[str, Any]) -> None:
     _base_rule = str(getattr(compiled, "base_rule", "") or "")
     _empty_shell = not _all_exceptions and not _declared_baskets
     if (_base_rule == "DENY" or _solver_shaped or _query_solver or _empty_shell) \
-            and not _reachable_allow and not _active_numeric:
+            and not _reachable_allow and not _active_numeric and not _has_grounded_gov:
         diags.append(_syn_diag(
             "NON_EXECUTABLE_SOLVER_PROGRAM", "program", "compile",
             "program has no reachable ALLOW exception and no active numeric "

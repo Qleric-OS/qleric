@@ -184,6 +184,51 @@ class TestShardMergeCarryThrough(unittest.TestCase):
         self.assertEqual(lien["target_ids"], [prog["baskets"][0]["basket_id"]])
         self.assertIn("GOVERNANCE_DEFAULT_DEDUPED", [d.get("code") for d in diags])
 
+    def test_merge_symbolic_null_derived_inputs_no_self_cycle(self):
+        verb = "greater of $2.5 billion and 15% of Consolidated Net Tangible Assets"
+        raw = {
+            "program_id": "sh_sym", "base_rule": "DENY",
+            "conditions": [{"condition_id": "C1", "expr": {"const": True}}],
+            "baskets": [{"basket_id": "B1", "cycle_mode": "pre_cap",
+                         "aggregate_cap": {"field": "lien_cap"}}],
+            "exceptions": [{"exception_id": "E1", "effect": "ALLOW",
+                            "conditions": ["C1"], "basket_id": "B1"}],
+            "derived_fields": [{"name": "lien_cap", "expr": {"op": "max", "args": [
+                {"const": 2_500_000_000.0},
+                {"op": "mul", "args": [{"const": 0.15}, {"field": "cnta"}]}]}}],
+        }
+        facts = {
+            "lien_cap": {"value": None, "verbatim": verb},
+            "cnta": {"value": None, "verbatim": verb},
+            "goodwill": {"value": None, "verbatim": verb},
+        }
+        r1 = SimpleNamespace(program=compile_rule_program(raw), status="COMPILED",
+                             facts=facts, items=[], derived_specs=None)
+        r2 = SimpleNamespace(program=compile_rule_program(raw), status="COMPILED",
+                             facts=facts, items=[], derived_specs=None)
+        candidate, _diags, _ren = merge_shard_results([
+            {"shard_id": "s0", "section_id": "2.10", "result": r1},
+            {"shard_id": "s1", "section_id": "2.11", "result": r2}])
+        compiled = compile_rule_program(candidate["rule_program"])
+        self.assertEqual(len(compiled.derived_fields), 1)
+        self.assertIn("cnta", candidate["bindings"])
+        self.assertIn("goodwill", candidate["bindings"])
+        self.assertNotIn("lien_cap", candidate["bindings"])
+        from qleric.synth.cegis import run_global_verification
+
+        g_diags, g_sum = run_global_verification(
+            compiled, {"cnta": {"value": None, "grounded": True, "verbatim": verb}})
+        self.assertEqual(g_diags, [])
+        self.assertTrue(g_sum["path_witness_verified"])
+        # Also verify money-typed sibling constants (e.g. "$2,500,000,000")
+        raw_usd = copy.deepcopy(raw)
+        raw_usd["derived_fields"][0]["expr"]["args"][0] = {"const": "$2,500,000,000"}
+        g_diags_usd, g_sum_usd = run_global_verification(
+            compile_rule_program(raw_usd),
+            {"cnta": {"value": None, "grounded": True, "verbatim": verb}})
+        self.assertEqual(g_diags_usd, [])
+        self.assertTrue(g_sum_usd["path_witness_verified"])
+
 
 class TestMockEndToEnd(unittest.TestCase):
     def _candidate(self, gov_verbatim=MAJORITY_SENT):
@@ -241,6 +286,133 @@ class TestMockEndToEnd(unittest.TestCase):
                                 proposer_fn=_Mock([bad]))
         self.assertNotEqual(res.status, "COMPILED")
         self.assertIn("UNGROUNDED_VERBATIM", _codes(res))
+
+    def test_ungrounded_table_leaf_rejected(self):
+        doc = _doc(INDENTURE_TEXT)
+        bad = self._candidate()
+        bad["rule_program"]["baskets"][0]["aggregate_cap"] = {
+            "table": "commitments", "row": "total", "column": "2024"}
+        res = compile_from_docs([("notes", doc, "base")], "maximum permitted debt?",
+                                proposer_fn=_Mock([bad]))
+        self.assertNotEqual(res.status, "COMPILED")
+        self.assertIn("UNGROUNDED_TABLE_REF", _codes(res))
+
+    def test_governance_only_shard_compiles_without_bindings(self):
+        doc = _doc(INDENTURE_TEXT)
+        gov_only = {
+            "rule_program": {
+                "program_id": "amend_prog",
+                "predicate": {
+                    "predicate_id": "p1",
+                    "statement": "amendment_threshold must not exceed majority_pct",
+                    "polarity_mode": "absence",
+                    "target_entities": ["Company"],
+                    "deontic_scope": ["amendments"],
+                    "as_of_date": "2024-01-01",
+                    "threshold_ast": None,
+                },
+                "base_rule": "DENY",
+                "exceptions": [{"exception_id": "E1", "effect": "ALLOW", "conditions": []}],
+                "baskets": [], "conditions": [], "temporal_windows": [],
+                "governance_rules": [
+                    {"rule_id": "G_DEF", "threshold_pct": 50.1, "is_default": True,
+                     "section_id": "9.02", "verbatim": MAJORITY_SENT},
+                    {"rule_id": "G_PAY", "threshold_pct": 100.0,
+                     "scope_tags": ["payment_terms"], "section_id": "9.02",
+                     "verbatim": SACRED_SENT}],
+            },
+            "bindings": {}, "items": [],
+        }
+        res = compile_from_docs([("notes", doc, "base")], "amendment consent thresholds",
+                                proposer_fn=_Mock([gov_only]))
+        self.assertEqual(res.status, "COMPILED")
+        self.assertEqual(len(res.program.governance_rules), 2)
+        self.assertNotIn("EMPTY_PROGRAM", _codes(res))
+
+    def test_symbolic_derived_fields_with_null_input_compiles(self):
+        cnta_doc = _doc(
+            "ARTICLE I DEFINITIONS\n"
+            "\"Consolidated Net Tangible Assets\" means Total Assets less goodwill and intangibles." + PAD + "\n"
+            "ARTICLE IV COVENANTS\n"
+            "Section 4.11. Limitation on Liens. The Company will not create Liens securing debt "
+            "exceeding 15% of Consolidated Net Tangible Assets." + PAD + "\n"
+        )
+        cand = {
+            "rule_program": {
+                "program_id": "liens_prog",
+                "predicate": {
+                    "predicate_id": "p1",
+                    "statement": "secured_debt must not exceed cnta_cap",
+                    "polarity_mode": "absence",
+                    "target_entities": ["Company"],
+                    "deontic_scope": ["liens"],
+                    "as_of_date": "2024-01-01",
+                    "threshold_ast": {"field": "cnta_cap"},
+                },
+                "base_rule": "DENY",
+                "exceptions": [{"exception_id": "E1", "effect": "ALLOW",
+                                "conditions": ["C1"], "basket_id": "B1"}],
+                "baskets": [{"basket_id": "B1", "cycle_mode": "pre_cap",
+                             "aggregate_cap": {"field": "cnta_cap"}}],
+                "conditions": [{"condition_id": "C1", "expr": {"const": True}}],
+                "temporal_windows": [],
+                "derived_fields": [{"name": "cnta_cap", "expr": {"op": "mul", "args": [
+                    {"const": 0.15}, {"field": "consolidated_net_tangible_assets"}]}}],
+            },
+            "bindings": {
+                "consolidated_net_tangible_assets": {
+                    "value": None,
+                    "verbatim": "exceeding 15% of Consolidated Net Tangible Assets."}},
+            "items": [],
+        }
+        res = compile_from_docs([("notes", cnta_doc, "base")], "maximum permitted liens",
+                                proposer_fn=_Mock([cand]))
+        self.assertEqual(res.status, "COMPILED")
+        self.assertEqual(res.program.derived_fields[0].name, "cnta_cap")
+
+    def test_shard_dossier_injects_referenced_definitions(self):
+        from qleric.synth.dossier import build_shard_dossier
+
+        cnta_doc = _doc(
+            "ARTICLE I DEFINITIONS\n"
+            "\"Consolidated Net Tangible Assets\" means Total Assets less goodwill and intangibles "
+            "as shown on the consolidated balance sheet." + PAD + "\n"
+            "ARTICLE IV COVENANTS\n"
+            "Section 4.11. Limitation on Liens. The Company will not create Liens securing debt "
+            "exceeding 15% of Consolidated Net Tangible Assets." + PAD + "\n"
+        )
+        shards = discover_covenant_shards({"notes": cnta_doc})
+        lien = next(s for s in shards if s["section_id"] == "4.11")
+        doss = build_shard_dossier({"notes": cnta_doc}, lien)
+        self.assertIn("Referenced Definitions", doss["text"])
+        self.assertIn("Consolidated Net Tangible Assets", doss.get("defined_terms") or [])
+
+    def test_stress_stack_fills_null_placeholder_from_state_statements(self):
+        from qleric.state import IssuerState, statements_from_claims
+        from qleric.surface import _bind_program_statement_facts, stress_state
+
+        st = IssuerState.from_dict({
+            "schema_version": "7.1",
+            "statements": {"fy24": statements_from_claims("fy24", [
+                {"statement_type": "balance_sheet", "row_key": "total_assets",
+                 "period_key": "2024", "scaled_value": 1_000_000_000.0}])},
+            "programs": {"notes": {
+                "program_id": "notes", "base_rule": "DENY",
+                "conditions": [{"condition_id": "C1", "expr": {"const": True}}],
+                "baskets": [{"basket_id": "B1", "cycle_mode": "pre_cap",
+                             "aggregate_cap": {"field": "asset_cap"}}],
+                "exceptions": [{"exception_id": "E1", "effect": "ALLOW",
+                                "conditions": ["C1"], "basket_id": "B1"}],
+                "derived_fields": [{"name": "asset_cap", "expr": {"op": "mul", "args": [
+                    {"const": 0.15}, {"field": "total_assets"}]}}],
+            }},
+            "facts": {"total_assets": {"value": None, "grounded": True,
+                                       "verbatim": "15% of Total Assets"}},
+        })
+        self.assertEqual(_bind_program_statement_facts(st), 1)
+        out = stress_state(st, op="stack")
+        self.assertTrue(out["ok"])
+        self.assertAlmostEqual(out["stack_max_capacity"], 150_000_000.0, places=1)
 
 
 if __name__ == "__main__":

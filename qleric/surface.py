@@ -136,6 +136,9 @@ def solve_program(program: Any, facts: Any = None, *, op: str = "simulate",
     ``errors`` instead of raising, so CLI/MCP callers stay uniform.
     """
     op = str(op or "simulate").strip().lower()
+    if op not in _VALID_STRESS_OPS:
+        return _stress_err(op, [f"unknown stress op {op!r}"],
+                           hint=f"valid ops: {', '.join(_VALID_STRESS_OPS)}")
     try:
         if op == "simulate":
             from .solve import simulate_program
@@ -373,6 +376,43 @@ def _ingest_doc(state: IssuerState, doc_id: str, data: bytes | None,
     return counts
 
 
+def _fact_has_value(rec: Any) -> bool:
+    if rec is None:
+        return False
+    if isinstance(rec, Mapping):
+        return rec.get("value") is not None or rec.get("numeric_value") is not None or rec.get("scaled_value") is not None
+    return True
+
+
+def _bind_program_statement_facts(state: IssuerState) -> int:
+    """Auto-bind missing/placeholder program fields from state.statements ($0)."""
+    if not state.programs or not state.statements:
+        return 0
+    from .program import bind_state_facts, compile_rule_program
+
+    bound_n = 0
+    derived_union: set[str] = set()
+    for prog in state.programs.values():
+        try:
+            derived_union.update(d.name for d in compile_rule_program(prog).derived_fields)
+        except Exception:
+            continue
+    for prog in state.programs.values():
+        needed = _program_referenced_fields(prog)
+        missing = {k for k in needed if k not in derived_union and not _fact_has_value(state.facts.get(k))}
+        if not missing:
+            continue
+        try:
+            bound = bind_state_facts(prog, state, only_fields=missing)
+        except Exception:
+            continue
+        for key in missing:
+            if key in bound and _fact_has_value(bound[key]):
+                state.facts[key] = bound[key]
+                bound_n += 1
+    return bound_n
+
+
 def _apply_synth(state: IssuerState, res: Mapping[str, Any]) -> str | None:
     """Store a synth result's program/facts/assumptions into state."""
     program = res.get("program")
@@ -444,6 +484,8 @@ def compile_docs(docs: Any, query: str = "", *, issuer_id: str = "",
                           res.get("diagnostics_history") or [res.get("status") or "synthesis failed"])]
             else:
                 mode = "llm_synth"
+    if state.programs and state.statements:
+        _bind_program_statement_facts(state)
     record_history(state, "compile", doc_ids=doc_ids, program_id=program_id)
     out: dict[str, Any] = {
         "ok": ok, "op": "compile", "mode": mode,
@@ -619,20 +661,33 @@ def _program_referenced_fields(program: Any) -> set[str]:
     return _referenced_field_names(program)
 
 
+_VALID_STRESS_OPS = ("simulate", "tipping", "capacity", "cliffs", "sweep",
+                     "path", "spread", "stack", "consent", "amend")
+
+
+def _stress_err(op: str, errors: list[str], *, hint: str = "", **extra: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {"ok": False, "op": op, "errors": list(errors)}
+    if hint:
+        out["hint"] = hint
+    out.update(extra)
+    return out
+
+
 def _stress_consent(programs_map: Mapping[str, Any], state_ref: Any, *,
                     program_id: str | None, program_ids: Any,
                     proposed_changes: Any, assumptions: Any) -> dict[str, Any]:
     from .solve import solve_consent_requirements
 
     if not programs_map:
-        return {"ok": False, "op": "consent", "errors": [
-            "no compiled program in state; run compile with --query or --program first"]}
+        return _stress_err("consent", [
+            "no compiled program in state; run compile with --query or --program first"],
+            hint="compile at least one document with a query or program before calling stress")
     if proposed_changes is None:
-        return {"ok": False, "op": "consent", "errors": [
-            "proposed_changes is required for op=consent"]}
+        return _stress_err("consent", ["proposed_changes is required for op=consent"],
+                           hint="pass proposed_changes=[{'program_id': '<pid>', 'kind': 'payment_terms|cap_edit|tier_subordination|maturity_extension|lien_release', 'tags': [...]}]")
     if program_id is not None and str(program_id) not in programs_map:
-        return {"ok": False, "op": "consent",
-                "errors": [f"unknown program_id {program_id!r}"]}
+        return _stress_err("consent", [f"unknown program_id {program_id!r}"],
+                           hint=f"available program_ids: {sorted(programs_map)}")
     if program_ids:
         selected = [str(p) for p in program_ids]
     elif program_id is not None:
@@ -641,15 +696,15 @@ def _stress_consent(programs_map: Mapping[str, Any], state_ref: Any, *,
         selected = [str(pid) for pid in programs_map]
     unknown = [pid for pid in selected if pid not in programs_map]
     if unknown:
-        return {"ok": False, "op": "consent",
-                "errors": [f"unknown program_ids {unknown!r}"]}
+        return _stress_err("consent", [f"unknown program_ids {unknown!r}"],
+                           hint=f"available program_ids: {sorted(programs_map)}")
     try:
         res = solve_consent_requirements(
             {pid: programs_map[pid] for pid in selected}, proposed_changes,
             state=state_ref, assumptions=assumptions)
     except Exception as e:
-        return {"ok": False, "op": "consent", "program_ids": selected,
-                "errors": [f"{type(e).__name__}: {e}"]}
+        return _stress_err("consent", [f"{type(e).__name__}: {e}"], program_ids=selected,
+                           hint=f"check proposed_changes program_id in {sorted(programs_map)} and valid governance_rules / tags")
     out = json_clean(res)
     out.update({"op": "consent", "program_ids": selected})
     return _strip_timing(out)
@@ -665,11 +720,12 @@ def _stress_stack(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any
     from .solve import solve_multi_instrument_stack
 
     if not programs_map:
-        return {"ok": False, "op": "stack", "errors": [
-            "no compiled program in state; run compile with --query or --program first"]}
+        return _stress_err("stack", [
+            "no compiled program in state; run compile with --query or --program first"],
+            hint="compile at least one document with a query or program before calling stress")
     if program_id is not None and str(program_id) not in programs_map:
-        return {"ok": False, "op": "stack",
-                "errors": [f"unknown program_id {program_id!r}"]}
+        return _stress_err("stack", [f"unknown program_id {program_id!r}"],
+                           hint=f"available program_ids: {sorted(programs_map)}")
     if program_ids:
         selected = [str(p) for p in program_ids]
     elif program_id is not None:
@@ -678,8 +734,8 @@ def _stress_stack(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any
         selected = [str(pid) for pid in programs_map]
     unknown = [pid for pid in selected if pid not in programs_map]
     if unknown:
-        return {"ok": False, "op": "stack",
-                "errors": [f"unknown program_ids {unknown!r}"]}
+        return _stress_err("stack", [f"unknown program_ids {unknown!r}"],
+                           hint=f"available program_ids: {sorted(programs_map)}")
     bound_facts: dict[str, Any] = dict(state_facts)
     if isinstance(facts, Mapping):
         bound_facts.update(dict(facts))
@@ -697,7 +753,7 @@ def _stress_stack(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any
         prog = programs_map[pid]
         needed = _program_referenced_fields(prog)
         missing = [k for k in needed
-                   if k not in bound_facts
+                   if not _fact_has_value(bound_facts.get(k))
                    and not (k in derived_union and k not in explicit_keys)]
         if not missing:
             continue
@@ -716,8 +772,8 @@ def _stress_stack(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any
             valid_as_of=valid_as_of, as_of=as_of, filed_as_of=filed_as_of,
             assumptions=assumptions, include_spread=include_spread)
     except Exception as e:
-        return {"ok": False, "op": "stack", "program_ids": selected,
-                "errors": [f"{type(e).__name__}: {e}"]}
+        return _stress_err("stack", [f"{type(e).__name__}: {e}"], program_ids=selected,
+                           hint=f"check program_ids in {sorted(programs_map)}, full-USD amounts, and required facts/items")
     out = json_clean(res)
     out.update({"op": "stack", "program_ids": selected})
     return _strip_timing(out)
@@ -735,14 +791,15 @@ def _stress_amend(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any
     from .solve import solve_minimal_amendment
 
     if not programs_map:
-        return {"ok": False, "op": "amend", "errors": [
-            "no compiled program in state; run compile with --query or --program first"]}
+        return _stress_err("amend", [
+            "no compiled program in state; run compile with --query or --program first"],
+            hint="compile at least one document with a query or program before calling stress")
     if target_amount is None:
-        return {"ok": False, "op": "amend", "errors": [
-            "target_amount is required for op=amend"]}
+        return _stress_err("amend", ["target_amount is required for op=amend"],
+                           hint="pass target_amount=<full USD number> (and optional min_headroom=<extra USD> kept separate)")
     if program_id is not None and str(program_id) not in programs_map:
-        return {"ok": False, "op": "amend",
-                "errors": [f"unknown program_id {program_id!r}"]}
+        return _stress_err("amend", [f"unknown program_id {program_id!r}"],
+                           hint=f"available program_ids: {sorted(programs_map)}")
     if program_ids:
         selected = [str(p) for p in program_ids]
     elif program_id is not None:
@@ -751,8 +808,8 @@ def _stress_amend(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any
         selected = [str(pid) for pid in programs_map]
     unknown = [pid for pid in selected if pid not in programs_map]
     if unknown:
-        return {"ok": False, "op": "amend",
-                "errors": [f"unknown program_ids {unknown!r}"]}
+        return _stress_err("amend", [f"unknown program_ids {unknown!r}"],
+                           hint=f"available program_ids: {sorted(programs_map)}")
     bound_facts: dict[str, Any] = dict(state_facts)
     if isinstance(facts, Mapping):
         bound_facts.update(dict(facts))
@@ -767,7 +824,7 @@ def _stress_amend(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any
         prog = programs_map[pid]
         needed = _program_referenced_fields(prog)
         missing = [k for k in needed
-                   if k not in bound_facts
+                   if not _fact_has_value(bound_facts.get(k))
                    and not (k in derived_union and k not in explicit_keys)]
         if not missing:
             continue
@@ -787,8 +844,8 @@ def _stress_amend(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any
             assumptions=assumptions,
             state=({"assumptions": _assumps} if _assumps else None))
     except Exception as e:
-        return {"ok": False, "op": "amend", "program_ids": selected,
-                "errors": [f"{type(e).__name__}: {e}"]}
+        return _stress_err("amend", [f"{type(e).__name__}: {e}"], program_ids=selected,
+                           hint=f"pass target_amount>=0 (full USD), min_headroom>=0, and program_ids in {sorted(programs_map)}")
     out = json_clean(res)
     out.update({"op": "amend", "program_ids": selected})
     return _strip_timing(out)
@@ -819,6 +876,9 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
     clearing ``target_amount`` + ``min_headroom``).
     """
     op = str(op or "simulate").strip().lower()
+    if op not in _VALID_STRESS_OPS:
+        return _stress_err(op, [f"unknown stress op {op!r}"],
+                           hint=f"valid ops: {', '.join(_VALID_STRESS_OPS)}")
     if isinstance(state, IssuerState):
         programs_map = state.programs or {}
         state_facts = state.facts or {}
@@ -855,12 +915,12 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
             valid_as_of=valid_as_of, as_of=as_of, filed_as_of=filed_as_of,
             assumptions=assumptions)
     if program_id is not None and str(program_id) not in programs_map:
-        return {"ok": False, "op": op,
-                "errors": [f"unknown program_id {program_id!r}"]}
+        return _stress_err(op, [f"unknown program_id {program_id!r}"],
+                           hint=f"available program_ids: {sorted(programs_map)}")
     pid = str(program_id) if program_id is not None else next(iter(programs_map), None)
     if pid is None:
-        return {"ok": False, "op": op,
-                "errors": ["no compiled program in state; run compile with --query or --program first"]}
+        return _stress_err(op, ["no compiled program in state; run compile with --query or --program first"],
+                           hint="compile at least one document with a query or program before calling stress")
     program = programs_map[pid]
     needed = _program_referenced_fields(program)
     if target:

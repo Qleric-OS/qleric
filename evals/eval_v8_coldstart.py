@@ -32,7 +32,7 @@ sys.path.insert(0, str(ROOT))
 LIVE = "--live" in sys.argv
 RESULTS: list[tuple[str, str, bool, str]] = []
 FAB_CODES = ("UNGROUNDED_ASSUMPTION", "UNGROUNDED_VERBATIM", "UNGROUNDED_LEAF",
-             "UNGROUNDED_CONST", "CONST_CHEATING", "STRUCK_VERBATIM")
+             "UNGROUNDED_TABLE_REF", "UNGROUNDED_CONST", "CONST_CHEATING", "STRUCK_VERBATIM")
 INSTRUMENT_ROLES = ("credit_agreement", "senior_notes_indenture",
                     "convertible_indenture", "base_indenture",
                     "supplemental_indenture", "officers_certificate")
@@ -107,7 +107,7 @@ def _run_live() -> bool:
         pass
     from qleric import costs, lm
     from qleric.state import IssuerState
-    from qleric.surface import stress_state
+    from qleric.surface import _bind_program_statement_facts, compile_docs, stress_state
     from qleric.synth import compile_sharded_from_docs
 
     if not lm.has_key():
@@ -115,7 +115,7 @@ def _run_live() -> bool:
         return False
     cache = _cache()
     tot_shards = ok_shards = 0
-    fabrications = double_counts = 0
+    fabrications = double_counts = derived_total = 0
     spends: list[float] = []
     queries_ok = True
 
@@ -123,7 +123,13 @@ def _run_live() -> bool:
         ticker = str(stack["issuer"].get("ticker") or "?")
         programs: dict[str, Any] = {}
         facts: dict[str, Any] = {}
+        periodic_docs: dict[str, Any] = {}
         for d in stack["documents"]:
+            if d["role"] == "periodic_report":
+                pdoc = _load_doc(cache, d["url"])
+                if pdoc is not None:
+                    periodic_docs[f"{ticker}_{d['role']}"] = pdoc
+                continue
             if d["role"] not in INSTRUMENT_ROLES:
                 continue
             doc = _load_doc(cache, d["url"])
@@ -149,10 +155,12 @@ def _run_live() -> bool:
             fabrications += sum(1 for c in merged_codes if c in FAB_CODES)
             double_counts += sum(1 for c in merged_codes
                                  if c == "SUBLIMIT_DOUBLE_COUNT")
+            d_n = len(getattr(res.program, "derived_fields", ()) or ())
+            derived_total += d_n
             print(f"  [LIVE] {ticker}/{d['role']}: status={res.status} "
                   f"shards={ok_n}/{len(metas)} cost=${spent:.4f} "
                   f"gov={len(getattr(res.program, 'governance_rules', ()) or ())} "
-                  f"derived={len(getattr(res.program, 'derived_fields', ()) or ())}")
+                  f"derived={d_n}")
             if res.status == "COMPILED" and res.program is not None:
                 pid = f"{ticker}_{d['role']}"
                 programs[pid] = res.program.to_dict()
@@ -162,8 +170,15 @@ def _run_live() -> bool:
             rec("live", f"{ticker}_compiled", False, "no instrument compiled")
             queries_ok = False
             continue
-        state = IssuerState.from_dict({
-            "schema_version": "7.1", "programs": programs, "facts": facts})
+        if periodic_docs:
+            st_dict = compile_docs(periodic_docs, issuer_id=ticker, no_llm=True)["state"]
+            state = IssuerState.from_dict(st_dict)
+            state.programs.update(programs)
+            state.facts.update(facts)
+            _bind_program_statement_facts(state)
+        else:
+            state = IssuerState.from_dict({
+                "schema_version": "7.1", "programs": programs, "facts": facts})
         t0 = time.perf_counter()
         stack_out = stress_state(state, op="stack", target_amount=100_000_000.0)
         stack_ms = (time.perf_counter() - t0) * 1000.0
@@ -218,7 +233,7 @@ def _run_live() -> bool:
 
     conv = (ok_shards / tot_shards) if tot_shards else 0.0
     print(f"LIVE: shards={ok_shards}/{tot_shards} ({conv:.3f}) "
-          f"fabrications={fabrications} double_counts={double_counts} "
+          f"derived={derived_total} fabrications={fabrications} double_counts={double_counts} "
           f"spends={spends}")
     rec("live", "convergence_90", tot_shards > 0 and conv >= 0.90,
         f"conv={conv:.3f} ({ok_shards}/{tot_shards})")

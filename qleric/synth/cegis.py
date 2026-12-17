@@ -203,15 +203,29 @@ def _check_unbounded_leakage(compiled: Any, facts: Mapping[str, Any],
     return diags
 
 
+def _probe_symbolic_facts(facts: Mapping[str, Any] | None, *,
+                          probe_value: Any = 100_000_000.0) -> dict[str, Any]:
+    """Substitute deterministic positive probe amounts for grounded null
+    symbolic inputs during CEGIS witness verification (never returned)."""
+    return {
+        k: ({"value": probe_value, "grounded": True,
+             "verbatim": str(v.get("verbatim") or "")}
+            if isinstance(v, Mapping) and v.get("value") is None and v.get("grounded")
+            else v)
+        for k, v in (facts or {}).items()
+    }
+
+
 def _check_pro_forma_and_paths(compiled: Any, facts: Mapping[str, Any]) -> list[dict[str, Any]]:
     diags: list[dict[str, Any]] = []
     baskets = list(getattr(compiled, "baskets", ()) or ())
+    probe = _probe_symbolic_facts(facts)
     has_interactive = False
     for b in baskets:
         if b.pro_forma is not None:
             has_interactive = True
             try:
-                res = solve_pro_forma_capacity(compiled, facts, b.basket_id)
+                res = solve_pro_forma_capacity(compiled, probe, b.basket_id)
                 if not res.get("verified"):
                     diags.append(_diag(
                         "PRO_FORMA_CONTRADICTORY", f"baskets.{b.basket_id}.pro_forma", "cegis",
@@ -232,7 +246,7 @@ def _check_pro_forma_and_paths(compiled: Any, facts: Mapping[str, Any]) -> list[
 
     if has_interactive and not diags:
         try:
-            pres = solve_optimal_path(compiled, facts)
+            pres = solve_optimal_path(compiled, probe)
             if not pres.get("witness_verified"):
                 diags.append(_diag(
                     "PATH_WITNESS_VIOLATION", "program", "cegis",
@@ -306,11 +320,14 @@ def _merge_shard_derived(pdict: Mapping[str, Any], leaf_map: Mapping[str, str],
     """
     derived_map: dict[str, str] = {}
     shard_rows: list[dict[str, Any]] = []
+    derived_names_here = {str(d.get("name")) for d in (pdict.get("derived_fields") or ())
+                          if isinstance(d, Mapping) and d.get("name")}
+    safe_leaf_map = {k: v for k, v in leaf_map.items() if v not in derived_names_here}
     for drow in pdict.get("derived_fields") or ():
         if not isinstance(drow, Mapping) or not drow.get("name"):
             continue
         old_name = str(drow["name"])
-        new_d = _rewrite_fields(copy.deepcopy(dict(drow)), leaf_map)
+        new_d = _rewrite_fields(copy.deepcopy(dict(drow)), safe_leaf_map)
         canon = json.dumps(new_d.get("expr"), sort_keys=True, default=str)
         existing_final = next(
             (fn for fn, fc in derived_final.items() if fc == canon), None)
@@ -440,13 +457,20 @@ def merge_shard_results(shard_results: Sequence[Any], *,
         prefix = f"s{idx}_{base_slug}"
         facts = getattr(result, "facts", {}) or {}
         # -- leaf bindings: dedupe on (verbatim, value), rename conflicts --
+        # Symbolic placeholders (val is None) key by leaf name too so distinct
+        # inputs quoted from the same definition never collapse or cycle.
         leaf_map: dict[str, str] = {}
+        _shard_derived_names = {str(d.get("name")) for d in (pdict.get("derived_fields") or ())
+                                if isinstance(d, Mapping) and d.get("name")}
         for leaf, rec in (facts.items() if isinstance(facts, Mapping) else ()):
             if leaf == "__clause_fallback__" or not isinstance(rec, Mapping):
                 continue
             verb = str(rec.get("verbatim") or "")
             val = _binding_value(rec)
-            key = (" ".join(verb.split()).lower(), json.dumps(val, sort_keys=True, default=str))
+            if val is None and str(leaf) in _shard_derived_names:
+                continue
+            key = (("__sym__", str(leaf), " ".join(verb.split()).lower()) if val is None
+                   else (" ".join(verb.split()).lower(), json.dumps(val, sort_keys=True, default=str)))
             if key in kept_leaf_by_key:
                 leaf_map[str(leaf)] = kept_leaf_by_key[key]
                 continue
@@ -856,11 +880,20 @@ def run_global_verification(compiled: Any, facts: Mapping[str, Any]) -> tuple[li
                                "spread": None}
     if compiled is None:
         return diags, summary
+    probe = _probe_symbolic_facts(facts)
+    has_sym_null = any(isinstance(v, Mapping) and v.get("value") is None and v.get("grounded")
+                       for v in (facts or {}).values())
     if getattr(compiled, "baskets", ()):
         try:
             from ..solve.paths import solve_optimal_path as _sop
 
-            pres = _sop(compiled, facts)
+            try:
+                pres = _sop(compiled, probe)
+            except Exception:
+                if not has_sym_null:
+                    raise
+                probe = _probe_symbolic_facts(facts, probe_value="$100,000,000")
+                pres = _sop(compiled, probe)
             summary["path_witness_verified"] = bool(pres.get("witness_verified"))
             summary["path_steps"] = len(pres.get("steps") or [])
             summary["path_max_capacity"] = pres.get("max_capacity")
@@ -877,7 +910,7 @@ def run_global_verification(compiled: Any, facts: Mapping[str, Any]) -> tuple[li
         try:
             from ..solve.spread import solve_interpretation_spread as _sis
 
-            sp = _sis(compiled, facts)
+            sp = _sis(compiled, probe)
             summary["spread"] = {
                 "ok": bool(sp.get("ok")), "default_value": sp.get("default_value"),
                 "min_value": sp.get("min_value"), "max_value": sp.get("max_value"),

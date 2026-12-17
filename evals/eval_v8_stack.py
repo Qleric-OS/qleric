@@ -935,28 +935,84 @@ def _normalize_plan(task, plan):
     return out
 
 
-def _run_planner_arm(task, model):
-    from qleric.lm import chat
+def _compact_tool_summary(outputs):
+    """Compact MCP tool result returned to the agent on multi-turn loops."""
+    keep = ("ok", "op", "program_ids", "errors", "hint", "stack_max_capacity",
+            "binding_instrument_id", "binding_basket_id", "target_feasible",
+            "shortfall_by_instrument", "max_threshold_pct", "verified",
+            "edit_count", "new_stack_capacity")
+    out = []
+    for idx, res in enumerate(outputs or ()):
+        if not isinstance(res, dict):
+            continue
+        row = {"call_index": idx, **{k: res.get(k) for k in keep if k in res}}
+        if isinstance(res.get("cascade"), dict):
+            row["cascade"] = {k: res["cascade"].get(k)
+                              for k in ("baseline_breached", "breached_programs", "accelerated_programs")}
+        if isinstance(res.get("stack_spread"), dict):
+            row["stack_spread"] = {k: res["stack_spread"].get(k)
+                                   for k in ("min_value", "max_value", "total_spread")}
+        out.append(row)
+    return out
 
+
+def _run_planner_arm(task, model, *, max_turns: int = 1):
+    from qleric.lm import chat
+    from qleric.mcp import TOOLS
+
+    stress_tool = next((t for t in TOOLS if t.get("name") == "stress"), None)
+    mcp_lines = [ln for ln in str((stress_tool or {}).get("description") or "").splitlines()
+                 if any(k in ln for k in ("- stack:", "- consent:", "- amend:"))]
+    mcp_block = ("MCP stress schema:\n" + "\n".join(mcp_lines) + "\n\n") if mcp_lines else ""
+    system = ("You are an agent driving qleric mcp tools. Emit a compact stress call plan as JSON. "
+              "Do NOT do arithmetic yourself; qleric computes every number.")
     user = (f"QUESTION ({task['id']}): {task['question']}\n\nPrograms:\n" + _id_glossary(task)
-            + f"\n\n{_PLAN_PROMPT_OPS}\n"
+            + f"\n\n{mcp_block}{_PLAN_PROMPT_OPS}\n"
             'Return JSON: {"calls": [{"op": "stack|consent|amend", "program_ids": ["..."]}]}')
     schema = '{"calls": [{"op": "stack|consent|amend", "program_ids": ["..."]}]}'
+    review_schema = '{"done": true} OR {"calls": [{"op": "stack|consent|amend", "program_ids": ["..."]}]}'
     t0 = time.perf_counter()
+    turns_used = 0
+    history: list[dict[str, str]] = []
+    plan: Any = None
+    outputs: list[dict[str, Any]] = []
+    ms = 0.0
+    fab = 0
+    cur_user = user
+    cur_schema = schema
     with track_costs() as ct:
-        try:
-            resp = chat("You are an agent driving qleric mcp tools. Emit a compact stress call plan as JSON. "
-                        "Do NOT do arithmetic yourself; qleric computes every number.",
-                        user, schema, model=model, timeout=45)
-            plan = resp.get("calls") if isinstance(resp, dict) else None
-        except Exception:
-            plan = None
+        for turn in range(max(1, int(max_turns))):
+            turns_used += 1
+            try:
+                resp = chat(system, cur_user, cur_schema, model=model, timeout=45,
+                            history=(history or None))
+            except Exception:
+                resp = None
+            if turn > 0 and isinstance(resp, dict) and resp.get("done") is True and not resp.get("calls"):
+                break
+            new_plan = resp.get("calls") if isinstance(resp, dict) else None
+            if turn > 0 and not isinstance(new_plan, list):
+                break
+            plan = new_plan
+            fab = _plan_fabrications(task, plan)
+            calls = _normalize_plan(task, plan)
+            outputs, ms = _execute(task, calls)
+            if turns_used >= max(1, int(max_turns)):
+                break
+            history.append({"role": "user", "content": cur_user})
+            history.append({"role": "assistant", "content": json.dumps({"calls": plan}, default=str)})
+            summary = _compact_tool_summary(outputs)
+            cur_user = (
+                "MCP tool output:\n" + json.dumps(summary, default=str)
+                + "\nIf the output has any errors/hints OR missed a required argument from the question "
+                "(e.g., items for a breach cascade, proposed_changes for consent, include_spread for spread, "
+                "min_headroom for amend, or a second call for a before/after delta), emit the corrected "
+                "complete call list as {\"calls\": [...]}. Otherwise return {\"done\": true}.")
+            cur_schema = review_schema
     cost = float(ct.snapshot().get("cost_usd") or 0.0)
-    fab = _plan_fabrications(task, plan)
-    calls = _normalize_plan(task, plan)
-    outputs, ms = _execute(task, calls)
     return {"answer": _extract_answer(task, outputs), "plan": plan, "fab": fab,
-            "solve_ms": ms, "cost_usd": cost, "wall_s": round(time.perf_counter() - t0, 3)}
+            "turns": turns_used, "solve_ms": ms, "cost_usd": cost,
+            "wall_s": round(time.perf_counter() - t0, 3)}
 
 
 def _write_report(rows, summary):
@@ -992,6 +1048,8 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=0, help="first N tasks")
     ap.add_argument("--only", default="", help="comma-separated task ids")
     ap.add_argument("--max-cost-usd", type=float, default=5.0)
+    ap.add_argument("--agent-loop", action="store_true",
+                    help="allow up to 3 tool-call turns using MCP error hints (real MCP client loop)")
     ap.add_argument("--write-report", action="store_true", help="write artifacts/v8_stack/* (live)")
     args = ap.parse_args()
 
@@ -1042,7 +1100,8 @@ def main() -> int:
     if not has_key():
         print("VERDICT: FAIL (--live but no provider API key configured)")
         return 1
-    print(f"V8_STACK --live: big={big} small={small} arms={args.arm} tasks={len(tasks)}", flush=True)
+    max_turns = 3 if args.agent_loop else 1
+    print(f"V8_STACK --live: big={big} small={small} arms={args.arm} tasks={len(tasks)} max_turns={max_turns}", flush=True)
     rows: list[dict[str, Any]] = []
     agg = {k: {"passed": 0, "n": 0, "cost": 0.0} for k in ("A", "B", "C")}
     mcp_fab, mcp_ms = 0, []
@@ -1056,7 +1115,8 @@ def main() -> int:
             if not arms[arm]:
                 continue
             try:
-                res = _run_arm_a(task, model) if arm == "A" else _run_planner_arm(task, model)
+                res = (_run_arm_a(task, model) if arm == "A"
+                       else _run_planner_arm(task, model, max_turns=max_turns))
             except Exception as exc:  # planner/executor crash = failed arm, never abort suite
                 res = {"answer": {}, "cost_usd": 0.0, "fab": 1, "solve_ms": 0.0,
                        "error": f"{type(exc).__name__}: {exc}"}
