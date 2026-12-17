@@ -1,4 +1,4 @@
-"""Standing battery: canonical $0 regression gates (13 suites).
+"""Standing battery: canonical $0 regression gates (14 suites).
 
 Runs the standing suites sequentially and exits 0 iff every floor holds.
 
@@ -28,6 +28,7 @@ SUITES: list[tuple[str, list[list[str]], str]] = [
     ("eval_state", [["evals/eval_state.py"]], "precision>=0.95 collisions=0 stress<5ms $0"),
     ("eval_arena", [["evals/eval_arena.py"]], "20x5=100 turns ($0 MCP replay) acc=1 fab=0 sym<10ms"),
     ("eval_v8_stack", [["evals/eval_v8_stack.py"]], "n=13 acc=1 fab=0 med<15ms $0 (v8 frontier replay)"),
+    ("eval_v9_e2e", [["evals/eval_v9_e2e.py"]], "n=12 tiers 4/4/4 zero-IR provenance hermetic $0 (v9 dev e2e smoke)"),
 ]
 
 TIMEOUT_S = 600

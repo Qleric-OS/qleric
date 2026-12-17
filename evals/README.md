@@ -4,7 +4,7 @@ Canonical entry point: `python3 evals/run_battery.py` — runs all **13 standing
 
 Standing `$0` suites are deterministic and keyless. Live model benchmarks (`--live`) require API credentials and stay outside the `$0` battery.
 
-## Standing Gates (13 `$0` Suites in `run_battery.py`)
+## Standing Gates (14 `$0` Suites in `run_battery.py`)
 
 | Script | Coverage | Floor |
 |---|---|---|
@@ -21,6 +21,7 @@ Standing `$0` suites are deterministic and keyless. Live model benchmarks (`--li
 | `eval_state.py` | Persistent `IssuerState`, table identity, CLI/MCP parity (`--live` separate) | `precision>=0.95`, `collisions=0`, `stress<5ms`, `$0` |
 | `eval_arena.py` | Multi-turn agent benchmark (`$0` MCP replay; `--live` head-to-head separate) | `20×5=100` turns, `acc=1.0`, `fab=0`, `sym<10ms` |
 | `eval_v8_stack.py` | v8 frontier hard eval: 13 real-EDGAR stack/consent/amend tasks (`--live` Raw vs MCP Flagship/Small separate) | `n=13`, `acc=1.0`, `fab=0`, `med<15ms`, `$0` |
+| `eval_v9_e2e.py` | v9 dev raw-HTML e2e benchmark: 12 zero-IR tasks (Tier 1/2/3) over TALO/EQT/MKSI/LYB + AXON pair (`--live` Raw/Flagship+MCP/Small+MCP, stage telemetry separate) | `n=12`, tiers `4/4/4`, hermetic provenance, `$0` |
 
 ## Live Benchmarks & Helpers
 
