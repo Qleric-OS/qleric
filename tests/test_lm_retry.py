@@ -223,6 +223,28 @@ class TestLMRetryBackoff(unittest.TestCase):
         self.assertEqual(costs.LEDGER[-1]["reasoning_tokens"], 7)
         self.assertEqual(costs.LEDGER[-1]["cached_tokens"], 0)
 
+    def test_multiturn_history_preserves_prefix_and_system_schema(self):
+        captured: list[dict] = []
+
+        def _fake_urlopen(req, timeout=120):
+            captured.append(json.loads(req.data.decode()))
+            return _Resp(_ok_envelope())
+
+        hist = [
+            {"role": "user", "content": "DOSSIER: Section 6.01 Indebtedness $100M"},
+            {"role": "assistant", "content": '{"rule_program":{}}'},
+        ]
+        with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            chat("SYS_PREFIX", "Fix diagnostic X", schema_hint='{"rule_program":{}}', history=hist)
+        self.assertEqual(len(captured), 1)
+        msgs = captured[0]["messages"]
+        self.assertEqual([m["role"] for m in msgs], ["system", "user", "assistant", "user"])
+        self.assertIn("SYS_PREFIX", msgs[0]["content"])
+        self.assertIn('{"rule_program":{}}', msgs[0]["content"])
+        self.assertEqual(msgs[1]["content"], hist[0]["content"])
+        self.assertEqual(msgs[2]["content"], hist[1]["content"])
+        self.assertEqual(msgs[3]["content"], "Fix diagnostic X")
+
 
 if __name__ == "__main__":
     unittest.main()

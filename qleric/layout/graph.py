@@ -444,7 +444,12 @@ def _format_node_entry(
 ) -> tuple[str, str] | None:
     body_txt = (clean(node.full_body() or "")).strip()
     title_txt = _norm_ws(clean(node.title or ""))
-    content = _norm_ws(f"{title_txt}: {body_txt}" if title_txt and body_txt else (body_txt or title_txt))
+    # Space-join (never synthetic ": ") so quoted closure text stays
+    # character-exact groundable against the source document pages.
+    if title_txt and body_txt:
+        content = _norm_ws(body_txt if body_txt.startswith(title_txt) else f"{title_txt} {body_txt}")
+    else:
+        content = _norm_ws(body_txt or title_txt)
     if not content or len(content) < 12:
         return None
     entry = f"[Page {node.page_start} {tag} {node.id}] {content}"

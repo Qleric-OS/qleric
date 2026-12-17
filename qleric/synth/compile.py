@@ -73,10 +73,40 @@ _SYN_SYSTEM = (
     "and set threshold_ast to the cap or condition expression with no answer arithmetic. Numbers stated only in "
     "the question are premises: use them as const leaves, never as quoted bindings. Diagnostic hints are not verbatim sources: never "
     "quote hint JSON; copy row labels and figures from passage text. For every override "
-    "entry listed in the dossier, add one bindings.clauses entry {override_id, verbatim} "
+    "entry listed under the ## Overrides heading (not ## Closure evidence), add one bindings.clauses entry {override_id, verbatim} "
     "whose verbatim copies the FULL override passage text exactly (entire passage, not the first line). "
     "Every declared basket must be referenced by at least one exception, a DENY program needs a reachable ALLOW exception or an active numeric "
-    "bound, and every candidate must bind numeric, date, or table facts. Return {rule_program, bindings, items?}."
+    "bound, and every candidate must bind numeric, date, or table facts. Return {rule_program, bindings, items?}.\n"
+    "Worked examples (copy exact structure; replace placeholder verbatims with exact quotes from the passages):\n"
+    "1) Ratio or financial boundary covenant (headline maximum or minimum ratio, no extra conditions):\n"
+    '{"rule_program":{"program_id":"fin_ratio","predicate":{"predicate_id":"p_fin",'
+    '"statement":"leverage_ratio must not exceed max_ratio","polarity_mode":"absence",'
+    '"target_entities":["Borrower"],"deontic_scope":["financial_covenant"],"as_of_date":"2024-01-01",'
+    '"threshold_ast":{"field":"max_ratio"}},"base_rule":"DENY",'
+    '"exceptions":[{"exception_id":"E1","effect":"ALLOW","conditions":[],"basket_id":"B1"}],'
+    '"baskets":[{"basket_id":"B1","cycle_mode":"pre_cap","aggregate_cap":{"field":"max_ratio"}}],'
+    '"conditions":[],"temporal_windows":[]},'
+    '"bindings":{"max_ratio":{"value":"3.50","verbatim":"<exact passage sentence containing 3.50>"}},"items":[]}\n'
+    "2) Capped basket covenant (one or more numeric dollar caps with const-true condition C1):\n"
+    '{"rule_program":{"program_id":"cap_cov","predicate":{"predicate_id":"p_cap",'
+    '"statement":"incurred_amount must not exceed general_cap","polarity_mode":"absence",'
+    '"target_entities":["Borrower"],"deontic_scope":["indebtedness"],"as_of_date":"2024-01-01",'
+    '"threshold_ast":{"field":"general_cap"}},"base_rule":"DENY",'
+    '"exceptions":[{"exception_id":"E1","effect":"ALLOW","conditions":["C1"],"basket_id":"B1"}],'
+    '"baskets":[{"basket_id":"B1","cycle_mode":"pre_cap","aggregate_cap":{"field":"general_cap"}}],'
+    '"conditions":[{"condition_id":"C1","expr":{"const":true}}],"temporal_windows":[]},'
+    '"bindings":{"general_cap":{"value":"$200,000,000","verbatim":"<exact passage clause containing $200,000,000>"}},"items":[]}\n'
+    "3) Prohibition-only clause with no numeric dollar cap or ratio (bind any stated numeric day/period or percentage figure; keep baskets empty with one bare ALLOW exception):\n"
+    '{"rule_program":{"program_id":"prohib_only","predicate":{"predicate_id":"p_prohib",'
+    '"statement":"action is restricted within notice_days","polarity_mode":"absence",'
+    '"target_entities":["Borrower"],"deontic_scope":["negative_covenant"],"as_of_date":"2024-01-01",'
+    '"threshold_ast":{"field":"notice_days"}},"base_rule":"DENY",'
+    '"exceptions":[{"exception_id":"E1","effect":"ALLOW","conditions":[]}],'
+    '"baskets":[],"conditions":[],"temporal_windows":[]},'
+    '"bindings":{"notice_days":{"value":"60 days","verbatim":"<exact passage phrase containing 60 days>"}},"items":[]}\n'
+    "4) Repair discipline: when fixing diagnostics on a follow-up turn, keep every already-grounded binding verbatim from the source passages "
+    "unless a diagnostic flags it, replace any missing or ungrounded verbatim with an exact character-for-character substring from the dossier, "
+    "never drop a previously validated basket or override clause, and never return an empty program."
 )
 
 _SYN_HINT = (
@@ -97,11 +127,11 @@ def _syn_diag(code: str, path: str, layer: str, reason: str, **kw: Any) -> dict[
     return diag
 
 def _syn_fingerprint(diags: list[dict[str, Any]]) -> frozenset:
-    """(code, path) pairs; reason prefix folded in for SCHEMA_ERROR only
-    (distinct schema errors must not abort as repeats)."""
+    """(code, path) pairs; reason prefix folded in for SCHEMA_ERROR and
+    UNGROUNDED_VERBATIM (distinct schema/verbatim attempts must not abort as repeats)."""
     return frozenset(
         (str(d.get("code")), str(d.get("path")),
-         str(d.get("reason") or "")[:80] if str(d.get("code")) == "SCHEMA_ERROR" else "")
+         str(d.get("reason") or "")[:80] if str(d.get("code")) in ("SCHEMA_ERROR", "UNGROUNDED_VERBATIM") else "")
         for d in diags or [])
 
 def _syn_jsonable(value: Any) -> Any:
@@ -417,7 +447,9 @@ def _syn_dispatch(fn: Any, system: str, user: str, hint: str, prompt: dict[str, 
         from ..lm import chat as _chat
         from ..lm import DEFAULT_MODEL as _DM
 
-        return _chat(system, user, hint, model=model or _DM)
+        hist = prompt.get("chat_history") if isinstance(prompt, dict) else None
+        live_user = str(prompt.get("live_user") or user) if isinstance(prompt, dict) and hist else user
+        return _chat(system, live_user, hint, model=model or _DM, history=hist)
     import inspect as _inspect
 
     try:
@@ -1810,6 +1842,7 @@ def _coerce_and_compile(
     best_count: int | None = None
     stall = 0
     abort_reason: str | None = None
+    chat_turns: list[dict[str, str]] = []
 
     def _guard(round_diags: list[dict[str, Any]]) -> str | None:
         nonlocal prev_fp, best_count, stall
@@ -1848,6 +1881,7 @@ def _coerce_and_compile(
                 best_count = None
                 _escalating_fresh = True
         if round_no == 1 or last_candidate is None or _escalating_fresh:
+            chat_turns = []
             _prior_note = ""
             if _escalating_fresh and prev_diags:
                 _codes_brief = sorted({str(d.get("code") or "") for d in prev_diags if d.get("code")})
@@ -1857,20 +1891,26 @@ def _coerce_and_compile(
                 )
             user = (f"Question: {question}\n\nAs of: {eff_as_of or '-'}\n\n" + _prior_note
                     + f"DOSSIER:\n{ctx.get('text') or ''}\n\nReturn the bare candidate JSON object now.")
+            live_user = user
         else:
             import json as _json
 
             cand_blob = _json.dumps(last_candidate, separators=(",", ":"), default=str)
             snippet_block = _syn_snippets_for(ctx, prev_diags)
+            diag_txt = _syn_diag_prompt_text(prev_diags)
+            snip_txt = f"Override snippets:\n{snippet_block}\n\n" if snippet_block else ""
             user = (f"Question: {question}\n\nPrevious candidate (compact): {cand_blob}\n\n"
-                    f"Compiler diagnostics (fix all): {_syn_diag_prompt_text(prev_diags)}\n\n"
-                    + (f"Override snippets:\n{snippet_block}\n\n" if snippet_block else "")
-                    + "Return the corrected bare candidate JSON object only.")
+                    f"Compiler diagnostics (fix all): {diag_txt}\n\n{snip_txt}"
+                    "Return the corrected bare candidate JSON object only.")
+            live_user = (f"Compiler diagnostics (fix all): {diag_txt}\n\n{snip_txt}"
+                         "Return the corrected bare candidate JSON object only.")
         # Sanitized payload: inventory + dossier text/snippets only.
         _inventory = [{"doc_id": d, "role": r, "page_count": len(getattr(doc, "pages", None) or [])}
                       for d, doc, r in entries]
         prompt = {
-            "system": _SYN_SYSTEM, "user": user, "schema_hint": _SYN_HINT, "question": question,
+            "system": _SYN_SYSTEM, "user": user, "live_user": live_user,
+            "chat_history": list(chat_turns) if chat_turns else None,
+            "schema_hint": _SYN_HINT, "question": question,
             "docs": _inventory,
             "dossier": {"text": ctx.get("text") or "", "override_snippets": ctx.get("snippets") or {},
                         "sections": list(ctx.get("sections") or [])},
@@ -1897,12 +1937,16 @@ def _coerce_and_compile(
             if abort_reason:
                 break
             last_candidate = None
+            chat_turns = []
             continue
         diags, compiled, facts, items, trace, tables_rec, derived_norm = \
             _syn_verify_round(candidate, ctx, entries, registry,
                               eff_as_of, filed_as_of)
         history.append(diags)
         last_candidate = candidate
+        import json as _json_hist
+        chat_turns.append({"role": "user", "content": live_user})
+        chat_turns.append({"role": "assistant", "content": _json_hist.dumps(candidate, separators=(",", ":"), default=str)})
         last_facts = facts
         last_items = items
         last_tables = tables_rec

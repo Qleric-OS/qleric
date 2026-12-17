@@ -323,5 +323,59 @@ class TestCatalogScaleStarvation(unittest.TestCase):
         self.assertEqual(item["latest_value"], 9_999_000_000.0)
 
 
+class TestC8BareShardingAndClosureGrounding(unittest.TestCase):
+    """C8: bare/§/Roman article headings + space-joined groundable closure."""
+
+    def test_bare_numeric_and_section_sign_covenant_sharding(self):
+        from qleric.synth.dossier import discover_covenant_shards
+
+        pad = " Additional operative basket terms and conditions apply to the Borrower and its Subsidiaries." * 6
+        doc_bare = _doc([
+            "5. AFFIRMATIVE COVENANTS.\n"
+            "5.1 Taxes and Liens. Borrower shall pay all taxes and discharge statutory liens promptly." + pad + "\n"
+            "6. NEGATIVE COVENANTS.\n"
+            "6.1 Indebtedness. Borrower shall not incur Indebtedness exceeding $150,000,000." + pad + "\n"
+            "6.2 Liens. Borrower shall not create Liens securing more than $50,000,000." + pad + "\n"
+            "6.7 Distributions. Borrower shall not make Distributions exceeding $25,000,000." + pad + "\n"
+            "7. EVENTS OF DEFAULT.\n7.1 Payment Default. Failure to pay principal when due.\n",
+        ])
+        shards = discover_covenant_shards({"abl": doc_bare})
+        ids = {s["section_id"]: s["category"] for s in shards}
+        self.assertNotIn("5.1", ids)  # affirmative covenants skipped
+        self.assertEqual(ids.get("6.1"), "indebtedness")
+        self.assertEqual(ids.get("6.2"), "liens")
+        self.assertEqual(ids.get("6.7"), "restricted_payments")
+
+        doc_sec = _doc([
+            "§8. NEGATIVE COVENANTS.\n"
+            "§8.1 Restrictions on Indebtedness. Borrower will not incur debt over $100,000,000." + pad + "\n"
+            "§8.5 Intentionally Omitted." + pad + "\n"
+            "§9. FINANCIAL COVENANTS.\n"
+            "§9.2 Total Leverage Ratio. Borrower shall not permit Total Leverage Ratio to exceed 3.50 to 1.00." + pad + "\n",
+        ])
+        shards2 = discover_covenant_shards({"reit": doc_sec})
+        ids2 = {s["section_id"]: s["category"] for s in shards2}
+        self.assertEqual(ids2.get("8.1"), "indebtedness")
+        self.assertNotIn("8.5", ids2)
+        self.assertEqual(ids2.get("9.2"), "financial")
+
+    def test_closure_node_entry_has_no_synthetic_colon(self):
+        from qleric import grounding
+        from qleric.layout.graph import SectionNode, _format_node_entry
+
+        page_txt = "Article 2\nThe Credits Section 2.01. Commitments. Lenders agree to extend $100,000,000."
+        doc = _doc([page_txt])
+        node = SectionNode(
+            id="Article 2", title="Article 2", level=1, page_start=1, page_end=1,
+            bbox=(0.0, 0.0, 100.0, 20.0),
+            body="The Credits Section 2.01. Commitments. Lenders agree to extend $100,000,000.",
+        )
+        res = _format_node_entry(node, "Ref", lambda s: s, 500)
+        self.assertIsNotNone(res)
+        _entry, content = res
+        self.assertNotIn("Article 2:", content)
+        self.assertIsNotNone(grounding.locate(content, doc.pages, exact=True))
+
+
 if __name__ == "__main__":
     unittest.main()

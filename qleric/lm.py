@@ -65,24 +65,35 @@ def _system_with_schema(system: str, schema_hint: str) -> str:
     return f"{system}\n\nRespond with JSON matching this shape:\n{schema_hint}"
 
 
-def _anthropic_payload(model: str, system: str, user: str, schema_hint: str) -> dict:
+def _anthropic_payload(model: str, system: str, user: str, schema_hint: str,
+                       history: Sequence[dict] | None = None) -> dict:
+    msgs = [{"role": str(m["role"]), "content": str(m["content"])} for m in (history or ())]
+    msgs.append({"role": "user", "content": user})
     return {
         "model": model,
         "max_tokens": 4096,
         "system": _system_with_schema(system, schema_hint),
-        "messages": [{"role": "user", "content": user}],
+        "messages": msgs,
     }
 
 
 def _openai_payload(model: str, system: str, user: str, schema_hint: str,
-                    max_completion: int | None = None) -> dict:
+                    max_completion: int | None = None,
+                    history: Sequence[dict] | None = None) -> dict:
     augmented_system = _system_with_schema(system, schema_hint)
+    hist_msgs = [{"role": str(m["role"]), "content": str(m["content"])} for m in (history or ())]
     if is_reasoning_model(model):
         # o-series: user role only, no response_format, completion tokens.
+        if hist_msgs:
+            msgs = [{"role": "user", "content": f"{augmented_system}\n\n{hist_msgs[0]['content']}"}]
+            msgs.extend(hist_msgs[1:])
+            msgs.append({"role": "user", "content": user})
+        else:
+            msgs = [{"role": "user", "content": f"{augmented_system}\n\n{user}"}]
         return {"model": model,
                 "reasoning_effort": "low",
                 "max_completion_tokens": 4096,
-                "messages": [{"role": "user", "content": f"{augmented_system}\n\n{user}"}]}
+                "messages": msgs}
     # gpt-6-luna 400s `temperature` (probed) but honors `reasoning_effort`
     # (reasoning_tokens 19->0); the chat fallback strips effort for
     # endpoints that reject it.
@@ -92,6 +103,7 @@ def _openai_payload(model: str, system: str, user: str, schema_hint: str,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": augmented_system},
+            *hist_msgs,
             {"role": "user", "content": user},
         ],
     }
@@ -219,19 +231,25 @@ def _send_json_chat(
 
 def chat(system: str, user: str, schema_hint: str = '{"fields": {}}',
          model: str | None = None, timeout: int = 120,
-         max_completion: int | None = None) -> dict:
+         max_completion: int | None = None,
+         history: Sequence[dict] | None = None) -> dict:
     """Call the configured model, return parsed JSON. Raises LMError on failure.
 
     Transient 429/5xx + socket/read timeouts retry 3x with backoff; client/auth
     and JSON errors fail fast. Failed attempts never touch costs.LEDGER.
+    Optional ``history`` appends prior ``{"role", "content"}`` turns between
+    the static system prefix and the current ``user`` message so multi-turn
+    repairs keep the Round-1 dossier byte-identical for automatic prefix caching.
     """
     base_url, api_key, resolved = _config(model)
     if not api_key:
         raise LMError("No API key: set API_KEY (or OPENAI_API_KEY / ANTHROPIC_API_KEY).")
     is_anthropic = "anthropic.com" in base_url
-    payload = (_anthropic_payload(resolved, system, user, schema_hint) if is_anthropic
-               else _openai_payload(resolved, system, user, schema_hint, max_completion))
-    prompt_chars = len(system) + len(user) + len(schema_hint)
+    payload = (_anthropic_payload(resolved, system, user, schema_hint, history=history)
+               if is_anthropic
+               else _openai_payload(resolved, system, user, schema_hint, max_completion, history=history))
+    hist_chars = sum(len(str(m.get("content") or "")) for m in (history or ()))
+    prompt_chars = len(system) + hist_chars + len(user) + len(schema_hint)
     variants = [payload]
     if "reasoning_effort" in payload:
         variants.append({k: v for k, v in payload.items() if k != "reasoning_effort"})

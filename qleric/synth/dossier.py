@@ -1183,16 +1183,19 @@ _DOSS_SECT_TITLE_RE = re.compile(
     r"(?i)^\s*(?:SECTION|Section|SEC\.?)\s+(\d+\.\d{1,3})\.?\s*(.*)$")
 _DOSS_ARTICLE_HEAD2_RE = re.compile(
     r"(?i)\b(?:ARTICLE|SECTION)\s+([IVXLC]{1,6}|\d{1,2})(?!\.\d)(?:\.\s+|\s+)(?-i:(?![a-z]))")
+_DOSS_BARE_ARTICLE_RE = re.compile(
+    r"(?m)^[ \t\xa0]*§?\s*([IVXLC]{1,6}|\d{1,2})\.[ \t\xa0]+([A-Z][A-Z0-9 \t\xa0&,\-/]{4,70})\.?\s*$")
 _DOSS_BARE_SECT_RE = re.compile(
-    r"(?<![\d.])(\d+\.\d{1,3})\.?\s+([A-Z][A-Za-z0-9 ,;&'/()\-]{2,60}?)\.\s+(?=[A-Z(\[])")
+    r"(?<![\d.])§?\s*(\d+\.\d{1,3})\.?\s+"
+    r"([A-Z][A-Za-z0-9 ,;&'/()\-]{2,65}?)\.(?:\s+(?=[A-Z(\[])|[ \t\xa0]*\n)")
 _DOSS_COV_INTRO_RE = re.compile(
     r"(?i)negative\s+covenants?|covenants?\s+(?:and\s+agrees|of\s+the\s+(?:borrower|company))")
 _DOSS_COV_CATEGORIES = (
     ("financial", re.compile(
         r"(?i)financial\s+covenants?|leverage\s+ratio|fixed\s+charge|interest\s+coverage"
-        r"|maximum\s+.{0,30}ratio|minimum\s+.{0,30}ratio")),
+        r"|debt\s+service\s+coverage|maximum\s+.{0,30}ratio|minimum\s+.{0,30}ratio")),
     ("restricted_payments", re.compile(
-        r"(?i)restricted\s+payments?|dividends?|restricted\s+dividends?")),
+        r"(?i)restricted\s+payments?|dividends?|restricted\s+dividends?|\bdistributions?\b")),
     ("investments", re.compile(r"(?i)\binvestments?\b")),
     ("liens", re.compile(r"(?i)\bliens?\b|secured\s+debt|encumbrances?")),
     ("indebtedness", re.compile(
@@ -1332,27 +1335,34 @@ def _doss_raw_covenant_spans(doc: Any) -> list[dict[str, Any]]:
             page = num
         return page
 
-    heads = list(_DOSS_ARTICLE_HEAD2_RE.finditer(full))
-    out: list[dict[str, Any]] = []
-    for i, m in enumerate(heads):
-        end = heads[i + 1].start() if i + 1 < len(heads) else len(full)
-        head_txt = full[m.start():m.start() + 400]
-        covenant = bool(re.search(r"(?i)covenants?", head_txt[:220])
-                        or _DOSS_COV_INTRO_RE.search(full[m.end():m.end() + 600]))
-        if not covenant or end - m.end() < 400:
-            continue
-        seg = full[m.end():end]
-        spans = _doss_inline_sections(seg)
-        seen_starts = {s["start"] for s in spans}
-        spans.extend(s for s in _doss_bare_sections(seg) if s["start"] not in seen_starts)
-        spans.sort(key=lambda s: s["start"])
-        for span in spans:
-            if len(span["text"]) < 300:
+    def _collect(heads: list[re.Match[str]]) -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        for i, m in enumerate(heads):
+            end = heads[i + 1].start() if i + 1 < len(heads) else len(full)
+            head_txt = full[m.start():m.start() + 400]
+            if re.search(r"(?i)\baffirmative\s+covenants?\b", head_txt[:140]):
                 continue
-            span = dict(span)
-            span["page_start"] = _page_at(m.end() + span["start"])
-            span["article_id"] = f"Article {m.group(1)}"
-            out.append(span)
+            covenant = bool(re.search(r"(?i)covenants?", head_txt[:220])
+                            or _DOSS_COV_INTRO_RE.search(full[m.end():m.end() + 600]))
+            if not covenant or end - m.end() < 400:
+                continue
+            seg = full[m.end():end]
+            spans = _doss_inline_sections(seg)
+            seen_starts = {s["start"] for s in spans}
+            spans.extend(s for s in _doss_bare_sections(seg) if s["start"] not in seen_starts)
+            spans.sort(key=lambda s: s["start"])
+            for span in spans:
+                if len(span["text"]) < 300:
+                    continue
+                span = dict(span)
+                span["page_start"] = _page_at(m.end() + span["start"])
+                span["article_id"] = f"Article {m.group(1)}"
+                found.append(span)
+        return found
+
+    out = _collect(list(_DOSS_ARTICLE_HEAD2_RE.finditer(full)))
+    if not out:
+        out = _collect(list(_DOSS_BARE_ARTICLE_RE.finditer(full)))
     return out
 
 
@@ -1383,14 +1393,15 @@ def discover_covenant_shards(docs: Any, *, max_shards: int | None = None) -> lis
              page_start: int | None, page_end: int | None,
              seeds: list[str]) -> None:
         category = _doss_cov_category(title)
-        if category is None or "[reserved]" in title.lower():
+        _tlow = (title or "").lower()
+        if category is None or "[reserved]" in _tlow or "intentionally omitted" in _tlow or _tlow.strip() == "reserved":
             return
         text = (text or "").strip()
         if len(text) < 40:
             return
         chunks = _doss_clause_chunks(text) if len(text) > 18000 else [("", text)]
         if len(chunks) > 1:
-            if (doc_id, sid) in plain_bases:
+            if (doc_id, sid) in plain_bases or (doc_id, sid) in chunked_bases:
                 return
             chunked_bases.add((doc_id, sid))
         elif (doc_id, sid) in chunked_bases:
@@ -1554,6 +1565,11 @@ def build_shard_dossier(docs: Any, shard: Mapping[str, Any], *,
         _ov_block = (f"## Overrides ({len(_ov_lines)})\n" + "\n".join(_ov_lines)) if _ov_lines else ""
         text = re.sub(r"## Overrides \(\d+\)\n.*?(?=\n## |\Z)",
                       lambda _m: _ov_block, text, count=1, flags=re.S)
+        text = re.sub(r"overrides=\d+", f"overrides={len(_kept_overrides)}", text)
+        if not _kept_overrides:
+            # Neutralize closure "[Page N Override X]" tags once no overrides
+            # apply to this shard so the proposer does not bind phantom clauses.
+            text = re.sub(r"(\[Page \d+\s+)Override(\s+)", r"\1Context\2", text)
         dossier["text"] = text
     # Splice the shard span when seeded text does not already carry it
     # token-wise. (A trailing-probe match inside one window masked missing
