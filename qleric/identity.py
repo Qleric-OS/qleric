@@ -251,20 +251,20 @@ def classify_tables(tables: Sequence[Mapping[str, Any]], doc: Any = None,
 
 
 def _claim_type(claim: Any) -> str:
-    if isinstance(claim, Mapping):
+    if type(claim) is dict or isinstance(claim, Mapping):
         return str(claim.get("statement_type") or "other")
     return str(getattr(claim, "statement_type", "") or "other")
 
 
 def _claim_header(claim: Any) -> str:
-    if isinstance(claim, Mapping):
+    if type(claim) is dict or isinstance(claim, Mapping):
         return str(claim.get("col_header") or "")
     return str(getattr(claim, "col_header", "") or "")
 
 
 def _claim_duration(claim: Any) -> str | None:
     """Stamped vote duration wins; else the claim's own header evidence."""
-    stamped = claim.get("duration") if isinstance(claim, Mapping) \
+    stamped = claim.get("duration") if (type(claim) is dict or isinstance(claim, Mapping)) \
         else getattr(claim, "duration", None)
     if stamped in ("3M", "6M", "9M", "FY"):
         return str(stamped)
@@ -272,7 +272,7 @@ def _claim_duration(claim: Any) -> str | None:
 
 
 def _claim_filed_year(claim: Any, filed_years: Sequence[int] = ()) -> int | None:
-    src = claim.get("filed_as_of") if isinstance(claim, Mapping) \
+    src = claim.get("filed_as_of") if (type(claim) is dict or isinstance(claim, Mapping)) \
         else getattr(claim, "filed_as_of", "")
     year = period_year(str(src or ""))
     if year:
@@ -306,7 +306,7 @@ def pair_blocked_by_identity(old_claim: Any, new_claim: Any, period_key: str,
         # Bucket-year rows (LEN-style schedules): a bucket year at/after
         # its own filing year is still decaying, never a comparative.
         for c in (old_claim, new_claim):
-            rk = str(c.get("row_key") or "") if isinstance(c, Mapping) \
+            rk = str(c.get("row_key") or "") if (type(c) is dict or isinstance(c, Mapping)) \
                 else str(getattr(c, "row_key", "") or "")
             if _YEAR_RE.match(rk.strip()):
                 ry = period_year(rk)
@@ -421,6 +421,7 @@ _REVENUE_EXACT = frozenset({
     "sales", "total sales", "operating revenue", "operating revenues",
     "total operating revenue", "total operating revenues",
     "total premiums earned",
+    "turnover", "total turnover", "net turnover",
 })
 _CASH_EXACT = frozenset({
     "cash and cash equivalents", "cash and cash equivalent",

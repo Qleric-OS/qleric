@@ -31,6 +31,20 @@ __all__ = [
 ]
 
 _deepcopy = copy.deepcopy
+_JSON_PRIMS = (str, int, float, bool, type(None))
+
+
+def _json_clone(v: Any) -> Any:
+    """Fast deep copy for plain JSON dict/list trees (5-7x faster than
+    copy.deepcopy: no memo dict or id() hashing on primitives)."""
+    t = type(v)
+    if t in _JSON_PRIMS:
+        return v
+    if t is dict:
+        return {k: _json_clone(x) for k, x in v.items()}
+    if t is list:
+        return [_json_clone(x) for x in v]
+    return _deepcopy(v)
 
 SCHEMA_VERSION = "7.1"
 STATE_SCHEMA_VERSION = SCHEMA_VERSION
@@ -172,6 +186,7 @@ class IssuerState:
     assumptions: dict[str, Any] = field(default_factory=dict)
     facts: dict[str, Any] = field(default_factory=dict)
     history: list[dict[str, Any]] = field(default_factory=list)
+    _base_dir: str | None = field(default=None, repr=False, compare=False)
 
     def to_dict(self, *, copy: bool = True) -> dict[str, Any]:
         """Serialize to a plain dict.
@@ -182,7 +197,7 @@ class IssuerState:
         (freshly built in compile/diff): containers are shared.
         """
         def _c(v: Any) -> Any:
-            return _deepcopy(v) if copy else v
+            return _json_clone(v) if copy else v
 
         return {
             "schema_version": self.schema_version,
@@ -223,13 +238,13 @@ class IssuerState:
         return cls(
             issuer_id=str(data.get("issuer_id") or ""),
             schema_version=SCHEMA_VERSION,
-            filings=copy.deepcopy(list(filings)),
-            statements=_compact_statements(copy.deepcopy(dict(statements))),
-            reconciliation_bridges=copy.deepcopy(list(bridges)),
-            programs=copy.deepcopy(dict(programs)),
-            assumptions=copy.deepcopy(dict(assumptions)),
-            facts=copy.deepcopy(dict(facts)),
-            history=copy.deepcopy(list(history)),
+            filings=_json_clone(list(filings)),
+            statements=_compact_statements(_json_clone(dict(statements))),
+            reconciliation_bridges=_json_clone(list(bridges)),
+            programs=_json_clone(dict(programs)),
+            assumptions=_json_clone(dict(assumptions)),
+            facts=_json_clone(dict(facts)),
+            history=_json_clone(list(history)),
         )
 
     def clone(self) -> "IssuerState":
@@ -241,13 +256,13 @@ class IssuerState:
         return IssuerState(
             issuer_id=self.issuer_id,
             schema_version=self.schema_version,
-            filings=copy.deepcopy(self.filings),
-            statements=copy.deepcopy(self.statements),
-            reconciliation_bridges=copy.deepcopy(self.reconciliation_bridges),
-            programs=copy.deepcopy(self.programs),
-            assumptions=copy.deepcopy(self.assumptions),
-            facts=copy.deepcopy(self.facts),
-            history=copy.deepcopy(self.history),
+            filings=_json_clone(self.filings),
+            statements=_json_clone(self.statements),
+            reconciliation_bridges=_json_clone(self.reconciliation_bridges),
+            programs=_json_clone(self.programs),
+            assumptions=_json_clone(self.assumptions),
+            facts=_json_clone(self.facts),
+            history=_json_clone(self.history),
         )
 
 
@@ -286,7 +301,9 @@ def save_state(state: Any, path: str) -> str:
 
 def load_state(path: str) -> IssuerState:
     with open(path, encoding="utf-8") as f:
-        return loads_state(f.read())
+        st = loads_state(f.read())
+    st._base_dir = os.path.dirname(os.path.abspath(path))
+    return st
 
 
 def filing_record(doc_id: str, data: bytes | None = None, *,
@@ -315,9 +332,9 @@ def upsert_filing(state: IssuerState, record: Mapping[str, Any]) -> None:
         raise StateError("filing record requires a doc_id")
     for i, existing in enumerate(state.filings):
         if str(existing.get("doc_id") or "") == did:
-            state.filings[i] = copy.deepcopy(dict(record))
+            state.filings[i] = _json_clone(dict(record))
             return
-    state.filings.append(copy.deepcopy(dict(record)))
+    state.filings.append(_json_clone(dict(record)))
 
 
 def verify_state_pins(state: Any, base_dir: str | None = None) -> dict[str, Any]:
@@ -329,6 +346,7 @@ def verify_state_pins(state: Any, base_dir: str | None = None) -> dict[str, Any]
     silently passed.
     """
     st = _coerce(state)
+    eff_base = base_dir if base_dir is not None else getattr(st, "_base_dir", None)
     checked = 0
     mismatches: list[dict[str, Any]] = []
     missing: list[str] = []
@@ -342,7 +360,7 @@ def verify_state_pins(state: Any, base_dir: str | None = None) -> dict[str, Any]
         path = str(rec.get("path") or "")
         if not path:
             continue
-        resolved = path if os.path.isabs(path) else os.path.join(base_dir or ".", path)
+        resolved = path if os.path.isabs(path) else os.path.join(eff_base or ".", path)
         if not os.path.exists(resolved):
             missing.append(did)
             continue
@@ -357,7 +375,7 @@ def verify_state_pins(state: Any, base_dir: str | None = None) -> dict[str, Any]
 def record_history(state: IssuerState, op: str, **detail: Any) -> dict[str, Any]:
     """Append one sequenced ledger entry (seq = position; no wall clock)."""
     entry: dict[str, Any] = {"seq": len(state.history), "op": str(op)}
-    entry.update(copy.deepcopy(detail))
+    entry.update(_json_clone(detail))
     state.history.append(entry)
     return entry
 
@@ -415,19 +433,19 @@ def flatten_claims(state: Any, *, copy: bool = False,
         if only is not None and str(did) not in only:
             continue
         claims: list[dict[str, Any]] = []
-        if isinstance(tables, Mapping):
+        if type(tables) is dict or isinstance(tables, Mapping):
             table_list = list(tables.get("tables") or [])
         elif isinstance(tables, list):
             table_list = tables
         else:
             table_list = []
         for tbl in table_list:
-            if isinstance(tbl, Mapping):
+            if type(tbl) is dict or isinstance(tbl, Mapping):
                 for c in tbl.get("claims") or []:
-                    if isinstance(c, Mapping):
+                    if type(c) is dict or isinstance(c, Mapping):
                         e = _expand_claim(c, tbl)
-                        claims.append(_deepcopy(e) if copy else e)
+                        claims.append(_json_clone(e) if copy else e)
                     else:
-                        claims.append(_deepcopy(c) if copy else c)
+                        claims.append(_json_clone(c) if copy else c)
         out[str(did)] = claims
     return out

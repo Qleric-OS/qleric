@@ -1163,38 +1163,69 @@ def _referenced_field_names(program: Any) -> set[str]:
     coverage: predicate metadata, condition exprs, temporal-window
     fields, and basket caps/pro-forma exprs are the only places
     ``{"field": ...}`` leaves can appear in ``to_dict()`` output.
+    Pro-forma loop variables (``var``) are bound dynamically by the
+    bisection solver, never from state claims, so they are excluded
+    within their own pro-forma expression.
     """
     names: set[str] = set()
 
-    def _walk(node: Any) -> None:
-        if isinstance(node, Mapping):
+    def _walk(node: Any, out: set[str]) -> None:
+        if type(node) is dict or isinstance(node, Mapping):
             f = node.get("field")
             if isinstance(f, str) and f:
-                names.add(f)
-            for v in node.values():
-                _walk(v)
+                out.add(f)
+            for k, v in node.items():
+                if k == "pro_forma":
+                    _walk_pf(v, out)
+                else:
+                    _walk(v, out)
         elif isinstance(node, (list, tuple)):
             for v in node:
-                _walk(v)
+                _walk(v, out)
+
+    def _walk_pf(pf: Any, out: set[str]) -> None:
+        if isinstance(pf, (list, tuple)):
+            for item in pf:
+                _walk_pf(item, out)
+        elif type(pf) is dict or isinstance(pf, Mapping):
+            var = str(pf.get("var") or "x")
+            sub: set[str] = set()
+            _walk(pf.get("expr"), sub)
+            sub.discard(var)
+            out.update(sub)
 
     if isinstance(program, RuleProgram):
-        _walk(program.predicate)
+        _walk(program.predicate, names)
         for c in program.conditions:
-            _walk(c.expr)
+            _walk(c.expr, names)
         for w in program.temporal_windows:
-            _walk(w.field)
+            _walk(w.field, names)
         for b in program.baskets:
-            _walk(b.per_item_cap)
-            _walk(b.aggregate_cap)
-            _walk(b.pro_forma)
+            _walk(b.per_item_cap, names)
+            _walk(b.aggregate_cap, names)
+            _walk_pf(b.pro_forma, names)
     else:
-        _walk(program)
+        _walk(program, names)
     return names
+
+
+_ALL_CANON_CONCEPTS = frozenset({
+    "eps_diluted", "diluted_shares", "cash", "total_assets",
+    "total_current_assets", "total_current_liabilities", "total_liabilities",
+    "total_equity", "retained_earnings", "total_debt", "short_term_debt",
+    "long_term_debt", "operating_cash_flow", "capex", "accounts_receivable",
+    "inventory", "accounts_payable", "da", "ebitda", "ebit",
+    "interest_expense", "interest_income", "other_income_expense",
+    "income_before_tax", "income_tax_expense", "operating_income",
+    "gross_profit", "cost_of_revenue", "research_and_development",
+    "selling_general_administrative", "net_income", "revenue",
+})
 
 
 def bind_state_facts(program: Any, state: Any,
                      facts: Mapping[str, Any] | None = None,
-                     *, period_key: str | None = None) -> dict[str, Any]:
+                     *, period_key: str | None = None,
+                     only_fields: set[str] | None = None) -> dict[str, Any]:
     """Cross-doc binding: merge latest grounded ``IssuerState`` claims into solver facts.
 
     Explicit caller ``facts`` win over ``state.facts``, which win over
@@ -1207,16 +1238,35 @@ def bind_state_facts(program: Any, state: Any,
         statements = getattr(state, "statements", None) or {}
         state_facts = getattr(state, "facts", None) or {}
     else:
-        st = state.to_dict() if hasattr(state, "to_dict") else (dict(state) if isinstance(state, Mapping) else {})
+        st = state.to_dict() if hasattr(state, "to_dict") else (dict(state) if (type(state) is dict or isinstance(state, Mapping)) else {})
         filings_raw = st.get("filings") or []
         statements = st.get("statements") or {}
         state_facts = st.get("facts") or {}
     merged: dict[str, Any] = {}
     needed: set[str] = _referenced_field_names(program) if program is not None else set()
     skip_scan = bool(needed) and not period_key and all(
-        (k in state_facts or (isinstance(facts, Mapping) and k in facts)) for k in needed
+        (k in state_facts or ((type(facts) is dict or isinstance(facts, Mapping)) and k in facts)) for k in needed
     )
-    filing_order = [str(f.get("doc_id") or "") for f in filings_raw if isinstance(f, Mapping)]
+    want_exact: set[str] | None = None
+    want_concepts: set[str] | None = None
+    want_ltm_concepts: set[str] | None = None
+    if only_fields is not None:
+        want_exact = set(only_fields)
+        want_concepts = set()
+        want_ltm_concepts = set()
+        for f in only_fields:
+            if f in _ALL_CANON_CONCEPTS:
+                want_concepts.add(f)
+            c = METRIC_FIELD_ALIASES.get(f)
+            if c and c in _ALL_CANON_CONCEPTS:
+                want_concepts.add(c)
+            if f.startswith("ltm_"):
+                base = f[4:]
+                c2 = METRIC_FIELD_ALIASES.get(base) or (base if base in _ALL_CANON_CONCEPTS else None)
+                if c2 and c2 in _ALL_CANON_CONCEPTS:
+                    want_concepts.add(c2)
+                    want_ltm_concepts.add(c2)
+    filing_order = [str(f.get("doc_id") or "") for f in filings_raw if (type(f) is dict or isinstance(f, Mapping))]
     doc_ids = [] if skip_scan else (filing_order + [d for d in statements if d not in filing_order])
     claim_index: dict[str, dict[str, Any]] = {}
     claim_ranks: dict[str, tuple[int, int, str]] = {}
@@ -1227,18 +1277,28 @@ def bind_state_facts(program: Any, state: Any,
     _seq = 0
     for did in doc_ids:
         tables = statements.get(did) or []
-        if isinstance(tables, Mapping):
+        if type(tables) is dict or isinstance(tables, Mapping):
             tables = tables.get("tables") or []
         for tbl in tables:
-            if not isinstance(tbl, Mapping):
+            if type(tbl) is not dict and not isinstance(tbl, Mapping):
                 continue
+            tbl_stype = tbl.get("statement_type")
             for claim in tbl.get("claims") or []:
-                if not isinstance(claim, Mapping):
+                if type(claim) is not dict and not isinstance(claim, Mapping):
                     continue
                 if period_key and str(claim.get("period_key") or "") != str(period_key):
                     continue
-                rk = _canon_field_key(claim.get("row_key") or claim.get("row_label"))
+                raw_row = claim.get("row_key") or claim.get("row_label")
+                rk = _canon_field_key(raw_row)
                 if not rk:
+                    continue
+                need_exact = want_exact is None or rk in want_exact
+                stype = str(claim.get("statement_type") or tbl_stype or "other")
+                concept: str | None = None
+                if stype not in _CANON_SKIP_TYPES and (want_concepts is None or want_concepts):
+                    concept = canonical_metric(raw_row, stype)
+                need_canon = bool(concept) and (want_concepts is None or concept in want_concepts)
+                if not need_exact and not need_canon:
                     continue
                 val = claim.get("normalized_value", claim.get("scaled_value"))
                 if val is None or isinstance(val, bool):
@@ -1250,10 +1310,6 @@ def bind_state_facts(program: Any, state: Any,
                 pkey = str(claim.get("period_key") or "")
                 rank = _claim_rank(pkey, uk)
                 _seq += 1
-                stype = str(claim.get("statement_type") or tbl.get("statement_type") or "other")
-                # H4.1 canonical alias (read-only; raw row_key untouched).
-                concept = canonical_metric(
-                    claim.get("row_key") or claim.get("row_label"), stype)
                 crank = None
                 if concept and stype not in _CANON_SKIP_TYPES:
                     home = 1 if _CANON_HOME.get(concept) == stype else 0
@@ -1262,15 +1318,16 @@ def bind_state_facts(program: Any, state: Any,
                     # qualified look-alikes ("net income attributable
                     # to noncontrolling interests ...").
                     spec = -len(rk.split("_"))
-                    crank = (home, has_year, spec) + rank
+                    crank = (has_year, home) + rank + (spec,)
                 rec: dict[str, Any] | None = None
-                prev_rank = claim_ranks.get(rk)
-                if prev_rank is None or rank >= prev_rank:
-                    rec = _claim_rec(claim, did, fval, cur, is_money, pkey, stype)
-                    claim_ranks[rk] = rank
-                    claim_index[rk] = rec
-                    exact_cranks[rk] = crank
-                if concept and crank is not None:
+                if need_exact:
+                    prev_rank = claim_ranks.get(rk)
+                    if prev_rank is None or rank >= prev_rank:
+                        rec = _claim_rec(claim, did, fval, cur, is_money, pkey, stype)
+                        claim_ranks[rk] = rank
+                        claim_index[rk] = rec
+                        exact_cranks[rk] = crank
+                if need_canon and concept and crank is not None:
                     prev_c = canon_ranks.get(concept)
                     if prev_c is None or crank >= prev_c:
                         if rec is None:
@@ -1282,7 +1339,8 @@ def bind_state_facts(program: Any, state: Any,
                     # Balance-sheet-home concepts are stocks (point-in-time):
                     # FY+YTD-YTD is wrong for them even when the row sits
                     # on a cash-flow statement (ending cash, WC lines).
-                    if stype in ("income_statement", "cash_flow", "other") \
+                    if (want_ltm_concepts is None or concept in want_ltm_concepts) \
+                            and stype in ("income_statement", "cash_flow", "other") \
                             and _CANON_HOME.get(concept) != "balance_sheet" \
                             and is_money and claim.get("grounded", True) is not False:
                         dur = claim_duration(claim)

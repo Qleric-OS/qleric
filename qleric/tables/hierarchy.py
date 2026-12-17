@@ -166,6 +166,16 @@ def _except_scope(text: str) -> str:
         return "mixed"
     return kinds[0] if len(kinds) == 1 else "mixed"
 
+_TRAILING_CCY_RES = (
+    (re.compile(r"(?i)\b(?:euros?|eur)\b|€"), "EUR"),
+    (re.compile(r"(?i)\b(?:pounds?(?:\s+sterling)?|sterling|gbp)\b|£"), "GBP"),
+    (re.compile(r"(?i)\b(?:canadian\s+dollars?|cad)\b|c\$"), "CAD"),
+    (re.compile(r"(?i)\b(?:swiss\s+francs?|chf)\b"), "CHF"),
+    (re.compile(r"(?i)\b(?:yen|jpy)\b|¥"), "JPY"),
+    (re.compile(r"(?i)\b(?:u\.?s\.?\s+dollars?|dollars?|usd)\b|\$"), "USD"),
+)
+
+
 def _unit_dict_from_match(s: str, m: re.Match[str]) -> dict[str, Any] | None:
     raw = m.group(0).strip()
     groups = m.groups()
@@ -181,6 +191,11 @@ def _unit_dict_from_match(s: str, m: re.Match[str]) -> dict[str, Any] | None:
     currency = _CURRENCY_MAP.get(cur_raw) if cur_raw else None
     if currency is None and "%" in unit_raw:
         currency = "%"
+    if currency is None:
+        for pat, code in _TRAILING_CCY_RES:
+            if pat.search(raw):
+                currency = code
+                break
     return {"raw": raw, "currency": currency, "unit": unit_raw,
             "multiplier": mult, "except_scope": _except_scope(s)}
 
@@ -378,7 +393,7 @@ def nonfinancial_gate(tbl: Mapping[str, Any]) -> str | None:
     density = 0
     text_parts: list[str] = list(cols)
     for r in rows[:40]:
-        if not isinstance(r, Mapping):
+        if type(r) is not dict and not isinstance(r, Mapping):
             continue
         text_parts.append(str(r.get("label") or ""))
         vals = r.get("values") or {}
@@ -436,12 +451,12 @@ def nonfinancial_gate(tbl: Mapping[str, Any]) -> str | None:
     if n:
         item_frac = sum(
             1 for r in rows
-            if isinstance(r, Mapping) and _GATE_ITEM_RE.match(str(r.get("label") or ""))
+            if (type(r) is dict or isinstance(r, Mapping)) and _GATE_ITEM_RE.match(str(r.get("label") or ""))
         ) / n
     heading_toc = "table of contents" in str(tbl.get("preceding_context") or "").lower()
     # TOC vetoes: a repeated stub is a projected row header (scientific
     # rating tables), and real page numbers ascend down the rows.
-    _stubs = [str(r.get("label") or "").strip() for r in rows if isinstance(r, Mapping)]
+    _stubs = [str(r.get("label") or "").strip() for r in rows if (type(r) is dict or isinstance(r, Mapping))]
     _top_stub_frac = 0.0
     if _stubs:
         _counts: dict[str, int] = {}
