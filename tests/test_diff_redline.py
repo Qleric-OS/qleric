@@ -82,6 +82,25 @@ class TestHtmlRedline(unittest.TestCase):
         doc = _parse("<html><body><p>plain $10M text</p></body></html>")
         self.assertNotIn("struck_spans", doc.meta)
 
+    def test_void_br_inside_struck_font_does_not_leak(self):
+        # Regression (HCC HTML4 redline): unclosed <br> inside a struck tag
+        # must not unbalance _struck_stack and swallow subsequent redlines.
+        doc = _parse(
+            '<html><body>'
+            '<p><font style="text-decoration:line-through">old lead<br>arranger</font> '
+            'normal text not to exceed $'
+            '<font style="text-decoration:line-through">55,000,000</font>'
+            '<font style="text-decoration:underline">80,000,000</font>;</p>'
+            '</body></html>'
+        )
+        text = _all_text(doc)
+        self.assertNotIn("55,000,00080,000,000", text)
+        self.assertIn("$ 55,000,000 80,000,000", text)
+        spans = [s["text"] for s in (doc.meta.get("struck_spans") or [])]
+        self.assertIn("55,000,000", spans)
+        self.assertFalse(any("80,000,000" in s for s in spans))
+        self.assertFalse(any("normal text" in s for s in spans))
+
 
 class TestPkg02Exit(unittest.TestCase):
     def test_cached_pkg02_amendment_no_glue(self):

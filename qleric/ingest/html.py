@@ -28,6 +28,17 @@ _STYLE_PAGE_BREAK_RE = re.compile(
 _STYLE_FS_RE = re.compile(r"font-size\s*:\s*(\d+(?:\.\d+)?)\s*(pt|px)?", re.I)
 _STYLE_BOLD_RE = re.compile(r"font-weight\s*:\s*(bold|bolder|[6-9]\d\d)", re.I)
 _STRIKE_TAGS = frozenset({"strike", "s", "del"})
+_INLINE_PASS_TAGS = frozenset({"span", "font", "a", "u", "i", "em", "sup", "sub", "small"})
+_COMMON_LOWER_TAGS = _INLINE_PASS_TAGS | frozenset({
+    "td", "tr", "div", "p", "b", "br", "hr", "table", "tbody", "thead", "tfoot",
+    "th", "strong", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6",
+    "col", "colgroup", "img", "meta", "link", "html", "body", "section", "article",
+    "blockquote", "pre", "strike", "s", "del", "script", "style", "head", "title", "svg",
+})
+_VOID_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img",
+    "input", "link", "meta", "param", "source", "track", "wbr",
+})
 _STYLE_STRIKE_RE = re.compile(r"text-decoration(?:-line)?\s*:[^;]*line-through", re.I)
 _WS_RE = re.compile(r"[ \t\r\f\v]+")
 # Non-rendered blocks stripped in C before HTMLParser tokenizes them: EDGAR
@@ -81,22 +92,25 @@ def _sub_named_entities(text: str) -> str:
     return _NAMED_ENTITY_RE.sub(_repl, text)
 
 
+def _clean_ws(s: str) -> str:
+    """Fast equivalent of _WS_RE.sub(' ', s).strip() (preserves newlines)."""
+    if not s:
+        return ""
+    if "  " not in s and "\t" not in s and "\r" not in s and "\f" not in s and "\v" not in s:
+        return s.strip()
+    return _WS_RE.sub(" ", s).strip()
+
+
 def _feed_expat(handler: _DocHtmlParser, payload: bytes) -> None:
     parser = ParserCreate()
     parser.buffer_text = True
-    parser.ordered_attributes = True
-
-    def _start(name: str, attrs: list[str]) -> None:
-        handler.handle_starttag(
-            name.lower(),
-            [(attrs[i].lower(), attrs[i + 1]) for i in range(0, len(attrs), 2)],
-        )
-
+    # Bind directly onto _start_dict / handle_endtag (single frame per tag,
+    # native C dict attrs; rare uppercase tag/attr names normalized lazily).
     def _skipped(_name: str, _is_param: int) -> None:
         raise _ExpatAbort(_name)
 
-    parser.StartElementHandler = _start
-    parser.EndElementHandler = lambda name: handler.handle_endtag(name.lower())
+    parser.StartElementHandler = handler._start_dict
+    parser.EndElementHandler = handler.handle_endtag
     parser.CharacterDataHandler = handler.handle_data
     parser.SkippedEntityHandler = _skipped
     parser.Parse(payload, True)
@@ -194,8 +208,14 @@ class _DocHtmlParser(HTMLParser):
         return self.pages[-1]
 
     def _flush_block(self) -> None:
-        txt = _WS_RE.sub(" ", "".join(self._cur_block_chunks)).strip()
-        self._cur_block_chunks.clear()
+        chunks = self._cur_block_chunks
+        if not chunks:
+            self._cur_block_bold = False
+            self._cur_block_fs = 10.5
+            return
+        raw = chunks[0] if len(chunks) == 1 else "".join(chunks)
+        chunks.clear()
+        txt = _clean_ws(raw)
         if not txt:
             self._cur_block_bold = False
             self._cur_block_fs = 10.5
@@ -272,23 +292,104 @@ class _DocHtmlParser(HTMLParser):
         self._append_text(" ")
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        # HTMLParser.parse_starttag already lowercases `tag` and every attr
-        # name. Inside a hidden parent nothing else about the tag matters.
+        # HTMLParser.parse_starttag already lowercases `tag` and every attr name.
+        attr = {k: (v or "") for k, v in attrs} if attrs else {}
+        self._start_dict(tag, attr)
+
+    def _start_dict(self, t: str, attr: dict[str, str]) -> None:
+        if t not in _COMMON_LOWER_TAGS and not t.islower():
+            t = t.lower()
         hidden_stack = self._hidden_stack
         if hidden_stack and hidden_stack[-1]:
-            hidden_stack.append(True)
-            if tag in _SKIP_TAGS:
-                self._skip_depth += 1
+            if t not in _VOID_TAGS:
+                hidden_stack.append(True)
+                if t in _SKIP_TAGS:
+                    self._skip_depth += 1
             return
-        t = tag
-        attr = {k: (v or "") for k, v in attrs} if attrs else {}
-        style = attr.get("style", "")
+        if t in _INLINE_PASS_TAGS:
+            if not attr:
+                hidden_stack.append(False)
+                self._style_stack.append(self._style_stack[-1])
+                self._struck_stack.append(self._struck_stack[-1])
+                return
+            style = attr.get("style", "")
+            if not style:
+                for k in attr:
+                    if not k.islower():
+                        attr = {ak.lower(): av for ak, av in attr.items()}
+                        style = attr.get("style", "")
+                        break
+            if style:
+                info = self._style_cache.get(style)
+                if info is None:
+                    fs_val: float | None = None
+                    m_fs = _STYLE_FS_RE.search(style)
+                    if m_fs:
+                        v = float(m_fs.group(1))
+                        fs_val = v * 0.75 if (m_fs.group(2) or "pt").lower() == "px" else v
+                    info = (
+                        bool(_STYLE_HIDDEN_RE.search(style)),
+                        bool(_STYLE_PAGE_BREAK_RE.search(style)),
+                        bool(_STYLE_BOLD_RE.search(style)),
+                        fs_val,
+                        bool(_STYLE_STRIKE_RE.search(style)),
+                    )
+                    self._style_cache[style] = info
+                style_hidden, style_page_break, style_bold, style_fs, style_strike = info
+            else:
+                style_hidden = style_page_break = style_bold = style_strike = False
+                style_fs = None
+            if style_hidden or (attr and "hidden" in attr):
+                hidden_stack.append(True)
+                return
+            hidden_stack.append(False)
+            if style_page_break and not self._table_stack:
+                self._flush_block()
+                self._reset_context()
+                pg = self._cur_page()
+                if pg["blocks"] or pg["tables"] or pg["table_lines"]:
+                    self._new_page()
+            parent_bold, parent_fs = self._style_stack[-1]
+            self._style_stack.append((
+                True if style_bold else parent_bold,
+                style_fs if style_fs is not None else parent_fs,
+            ))
+            struck_prev = self._struck_stack[-1]
+            struck_now = struck_prev or style_strike
+            if struck_now and not struck_prev and not self._struck_run_active:
+                self._struck_begin()
+            self._struck_stack.append(struck_now)
+            return
+        if attr and not (len(attr) == 1 and "style" in attr):
+            for k in attr:
+                if not k.islower():
+                    attr = {ak.lower(): av for ak, av in attr.items()}
+                    break
+        if t in _VOID_TAGS:
+            if t == "br":
+                if self._table_stack and self._table_stack[-1].cur_cell is not None:
+                    self._table_stack[-1].cur_cell["chunks"].append(" ")
+                elif not self._table_stack:
+                    self._flush_block()
+            elif t == "hr" and not self._table_stack:
+                self._flush_block()
+                self._reset_context()
+                pg = self._cur_page()
+                style = attr.get("style", "")
+                style_pb = bool(_STYLE_PAGE_BREAK_RE.search(style)) if style else False
+                cls_attr = attr.get("class", "").lower()
+                has_pb = ("break" in cls_attr) or style_pb
+                cur_chars = sum(len(b.text) for b in pg["blocks"])
+                if (has_pb and (pg["blocks"] or pg["tables"])) or cur_chars >= 400:
+                    self._new_page()
+            return
+        style = attr.get("style", "") if attr else ""
         style_hidden = style_page_break = style_bold = style_strike = False
         style_fs: float | None = None
         if style:
             info = self._style_cache.get(style)
             if info is None:
-                fs_val: float | None = None
+                fs_val = None
                 m_fs = _STYLE_FS_RE.search(style)
                 if m_fs:
                     v = float(m_fs.group(1))
@@ -302,7 +403,7 @@ class _DocHtmlParser(HTMLParser):
                 )
                 self._style_cache[style] = info
             style_hidden, style_page_break, style_bold, style_fs, style_strike = info
-        is_hidden = t in _SKIP_TAGS or "hidden" in attr or style_hidden
+        is_hidden = t in _SKIP_TAGS or (attr and "hidden" in attr) or style_hidden
         hidden_stack.append(is_hidden)
         if is_hidden:
             if t in _SKIP_TAGS:
@@ -356,23 +457,6 @@ class _DocHtmlParser(HTMLParser):
             self._struck_begin()
         self._struck_stack.append(struck_now)
 
-        if t == "br":
-            if self._table_stack and self._table_stack[-1].cur_cell is not None:
-                self._table_stack[-1].cur_cell["chunks"].append(" ")
-            elif not self._table_stack:
-                self._flush_block()
-            return
-        if t == "hr" and not self._table_stack:
-            self._flush_block()
-            self._reset_context()
-            pg = self._cur_page()
-            cls_attr = attr.get("class", "").lower()
-            has_pb = ("break" in cls_attr) or style_page_break
-            cur_chars = sum(len(b.text) for b in pg["blocks"])
-            if (has_pb and (pg["blocks"] or pg["tables"])) or cur_chars >= 400:
-                self._new_page()
-            return
-
         if t == "table":
             if self._table_stack:
                 self._table_stack[-1].has_nested = True
@@ -393,13 +477,25 @@ class _DocHtmlParser(HTMLParser):
             elif t in ("td", "th"):
                 if frame.cur_row is None:
                     frame.cur_row = []
-                try:
-                    cs = max(1, min(50, int(attr.get("colspan") or "1")))
-                except ValueError:
+                if attr:
+                    raw_cs = attr.get("colspan")
+                    if raw_cs:
+                        try:
+                            cs = max(1, min(50, int(raw_cs)))
+                        except ValueError:
+                            cs = 1
+                    else:
+                        cs = 1
+                    raw_rs = attr.get("rowspan")
+                    if raw_rs:
+                        try:
+                            rs = max(1, min(50, int(raw_rs)))
+                        except ValueError:
+                            rs = 1
+                    else:
+                        rs = 1
+                else:
                     cs = 1
-                try:
-                    rs = max(1, min(50, int(attr.get("rowspan") or "1")))
-                except ValueError:
                     rs = 1
                 frame.cur_cell = {
                     "chunks": [],
@@ -418,7 +514,22 @@ class _DocHtmlParser(HTMLParser):
                 # to the old section and must not consume the reset.
                 self._pending_heading_reset = True
     def handle_endtag(self, tag: str) -> None:
-        t = tag  # already lowercased by HTMLParser.parse_endtag
+        t = tag if tag in _COMMON_LOWER_TAGS else (tag if tag.islower() else tag.lower())
+        if t in _INLINE_PASS_TAGS:
+            hidden_stack = self._hidden_stack
+            if hidden_stack and hidden_stack.pop():
+                return
+            style_stack = self._style_stack
+            if len(style_stack) > 1:
+                style_stack.pop()
+            struck_stack = self._struck_stack
+            if len(struck_stack) > 1:
+                _was_struck = struck_stack.pop()
+                if _was_struck and not struck_stack[-1] and self._struck_run_active:
+                    self._struck_finish()
+            return
+        if t in _VOID_TAGS:
+            return
         hidden_stack = self._hidden_stack
         if hidden_stack and hidden_stack.pop():
             if t in _SKIP_TAGS and self._skip_depth > 0:
@@ -451,7 +562,14 @@ class _DocHtmlParser(HTMLParser):
             if t in ("td", "th") and frame.cur_cell is not None:
                 # Soft hyphens are invisible wrap hints, never word breaks:
                 # "Accumu­lated" must stay one token for stub matching.
-                raw_txt = _WS_RE.sub(" ", "".join(frame.cur_cell["chunks"]).replace("\u00ad", "")).strip()
+                chunks = frame.cur_cell["chunks"]
+                if not chunks:
+                    raw_txt = ""
+                else:
+                    s = chunks[0] if len(chunks) == 1 else "".join(chunks)
+                    if "\u00ad" in s:
+                        s = s.replace("\u00ad", "")
+                    raw_txt = _clean_ws(s)
                 _ixm = frame.cur_cell.get("ix") or {}
                 cell = _HtmlCell(
                     text=raw_txt,
@@ -488,11 +606,27 @@ class _DocHtmlParser(HTMLParser):
             self._flush_block()
 
     def handle_data(self, data: str) -> None:
-        if self._hidden_stack and self._hidden_stack[-1]:
+        if not data or (self._hidden_stack and self._hidden_stack[-1]):
             return
         if self._struck_stack[-1]:
             self._struck_buf.append(data)
-        self._append_text(data)
+        tstack = self._table_stack
+        if tstack:
+            cell = tstack[-1].cur_cell
+            if cell is not None:
+                cell["chunks"].append(data)
+            return
+        bold, fs = self._style_stack[-1]
+        chunks = self._cur_block_chunks
+        if not chunks:
+            self._cur_block_bold = bold
+            self._cur_block_fs = fs
+        else:
+            if bold and len("".join(chunks).strip()) < 2:
+                self._cur_block_bold = True
+            if fs > self._cur_block_fs:
+                self._cur_block_fs = fs
+        chunks.append(data)
 
     def _emit_table_frame(self, frame: _HtmlTableFrame) -> None:
         # A table is a context barrier: its banner must never bleed to the next.
@@ -534,6 +668,9 @@ class _DocHtmlParser(HTMLParser):
             if tag:
                 self._cur_page().setdefault("fact_tags", []).append({"label": stub, "tag": tag})
 
+        if len(frame.rows) < 2:
+            self._flush_frame_as_blocks(frame)
+            return
         _has_ix = any(c.ix_scale is not None or c.ix_unit or c.ix_sign
                       for _r in frame.rows for c in _r)
         grid, row_is_hdr, meta_grid = _expand_html_grid(frame.rows, with_meta=_has_ix)
@@ -558,33 +695,29 @@ class _DocHtmlParser(HTMLParser):
         col_w = round(500.0 / max(ncols, 1), 2)
         y0 = round(pg["y"], 2)
         row_h = 18.0
-        header_cells = [
-            [round(x_start + c * col_w, 2), y0, round(x_start + (c + 1) * col_w, 2), round(y0 + row_h, 2)]
-            for c in range(ncols)
-        ]
+        xs = [round(x_start + c * col_w, 2) for c in range(ncols + 1)]
+        header_cells = [[xs[c], y0, xs[c + 1], round(y0 + row_h, 2)] for c in range(ncols)]
         cells: list[list[list[float]]] = []
+        ry1 = round(y0 + row_h, 2)
         for r_idx in range(len(body)):
             ry0 = round(y0 + (r_idx + 1) * row_h, 2)
             ry1 = round(ry0 + row_h, 2)
-            cells.append([
-                [round(x_start + c * col_w, 2), ry0, round(x_start + (c + 1) * col_w, 2), ry1]
-                for c in range(ncols)
-            ])
+            cells.append([[xs[c], ry0, xs[c + 1], ry1] for c in range(ncols)])
         pg["y"] = round(y0 + (len(body) + 1) * row_h + 8.0, 2)
-        pg["tables"].append(
-            Table(
-                page_number=page_num,
-                headers=headers,
-                rows=body,
-                cells=cells,
-                header_cells=header_cells,
-                preceding_context=frame.preceding_context,
-                cell_scales=tuple(tuple(m[0] for m in row) for row in meta_grid) if meta_grid else (),
-                cell_units=tuple(tuple(m[1] for m in row) for row in meta_grid) if meta_grid else (),
-                cell_decimals=tuple(tuple(m[2] for m in row) for row in meta_grid) if meta_grid else (),
-                cell_signs=tuple(tuple(m[3] for m in row) for row in meta_grid) if meta_grid else (),
-            )
+        tbl_obj = Table(
+            page_number=page_num,
+            headers=headers,
+            rows=body,
+            cells=cells,
+            header_cells=header_cells,
+            preceding_context=frame.preceding_context,
+            cell_scales=tuple(tuple(m[0] for m in row) for row in meta_grid) if meta_grid else (),
+            cell_units=tuple(tuple(m[1] for m in row) for row in meta_grid) if meta_grid else (),
+            cell_decimals=tuple(tuple(m[2] for m in row) for row in meta_grid) if meta_grid else (),
+            cell_signs=tuple(tuple(m[3] for m in row) for row in meta_grid) if meta_grid else (),
         )
+        tbl_obj.__dict__["_rect_bbox_cache"] = (xs[0], y0, xs[ncols], ry1)
+        pg["tables"].append(tbl_obj)
         pg["table_lines"].append(" ".join(headers))
         for row in body:
             line = " ".join(c for c in row if c)

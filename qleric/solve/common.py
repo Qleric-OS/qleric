@@ -515,22 +515,22 @@ def _apply_perturbations(facts: Any, overrides: Any = None, deltas: Any = None,
     canonicalization (not a real derived spec output) — exempt from
     the DERIVED_FIELD refusal; explicit derived_names still refuse.
     """
-    if overrides is not None and not isinstance(overrides, Mapping):
+    if overrides is not None and type(overrides) is not dict and not isinstance(overrides, Mapping):
         raise _fail(f"overrides must be a mapping, got {type(overrides).__name__}")
-    if deltas is not None and not isinstance(deltas, Mapping):
+    if deltas is not None and type(deltas) is not dict and not isinstance(deltas, Mapping):
         raise _fail(f"deltas must be a mapping, got {type(deltas).__name__}")
     raw: Any = facts if facts is not None else {}
-    if isinstance(raw, Mapping) and isinstance(raw.get("fields"), Mapping) \
+    if (type(raw) is dict or isinstance(raw, Mapping)) and (type(raw.get("fields")) is dict or isinstance(raw.get("fields"), Mapping)) \
             and set(raw) <= {"fields", "items", "tables_reconciliation", "item_expr"}:
         raw = raw["fields"]
-    if not isinstance(raw, Mapping):
+    if type(raw) is not dict and not isinstance(raw, Mapping):
         raise _fail(f"facts must be a mapping, got {type(raw).__name__}")
     if shallow:
-        records = {str(k): (v if isinstance(v, Mapping) and "value" in v
+        records = {str(k): (v if (type(v) is dict or isinstance(v, Mapping)) and "value" in v
                             else _wrap_record(v))
-                   for k, v in dict(raw).items()}
+                   for k, v in raw.items()}
     else:
-        records = {str(k): _wrap_record(v) for k, v in dict(raw).items()}
+        records = {str(k): _wrap_record(v) for k, v in raw.items()}
 
     def _base_t(field: str) -> dict[str, Any] | None:
         if base_typed is not None and field in base_typed:

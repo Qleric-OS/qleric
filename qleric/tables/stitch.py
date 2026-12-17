@@ -88,7 +88,15 @@ def _norm_hdr(s: str | None) -> str:
     txt = _STRIP_CONT_HDR_RE.sub("", (s or "").strip())
     return _NORM_HDR_RE.sub(" ", txt.lower()).strip()
 
+_BBOX_MISS = object()
+
+
 def _cell_rect_bbox(tbl: Table) -> tuple[float, float, float, float] | None:
+    d = getattr(tbl, "__dict__", None)
+    if d is not None:
+        cached = d.get("_rect_bbox_cache", _BBOX_MISS)
+        if cached is not _BBOX_MISS:
+            return cached
     x0 = y0 = 1e18
     x1 = y1 = -1e18
     found = False
@@ -108,7 +116,10 @@ def _cell_rect_bbox(tbl: Table) -> tuple[float, float, float, float] | None:
                 if c[1] < y0: y0 = c[1]
                 if c[2] > x1: x1 = c[2]
                 if c[3] > y1: y1 = c[3]
-    return (x0, y0, x1, y1) if found else None
+    res = (x0, y0, x1, y1) if found else None
+    if d is not None:
+        d["_rect_bbox_cache"] = res
+    return res
 
 def _column_x_bounds(
     header_cells: list[list[list[float]]],

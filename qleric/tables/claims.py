@@ -255,13 +255,22 @@ def _normalize_numeric_token(tok: str, decimal_sep: str) -> float | None:
     return float(t) if t.isdigit() else None
 
 
+_DEC_TOK_RE = re.compile(r"\d[\d.,]*")
+_EUR_HDR_RE = re.compile(r"\bEUR\b", re.I)
+
+
 def _infer_col_decimal_sep(col_cells: Any, col_header: str = "",
                            tbl_currency: str = "") -> str:
     """Per-column decimal separator: unambiguous cells vote first, then
     caption currency (EUR -> ``,``), defaulting to US ``.``."""
     eu = us = 0
     for raw in col_cells or ():
-        m = re.search(r"\d[\d.,]*", str(raw or ""))
+        if not raw:
+            continue
+        s = raw if type(raw) is str else str(raw)
+        if "." not in s and "," not in s:
+            continue
+        m = _DEC_TOK_RE.search(s)
         if not m:
             continue
         tok = m.group(0).rstrip(".,")
@@ -289,7 +298,7 @@ def _infer_col_decimal_sep(col_cells: Any, col_header: str = "",
         return "."
     cur = str(tbl_currency or "").strip().upper()
     hdr = str(col_header or "")
-    if cur == "EUR" or "€" in hdr or re.search(r"\bEUR\b", hdr, re.I):
+    if cur == "EUR" or "€" in hdr or _EUR_HDR_RE.search(hdr):
         return ","
     return "."
 
@@ -470,7 +479,7 @@ def _ix_cell_multiplier(meta: Any, unit_kind: str, raw_v: str = "") -> float | N
     """iXBRL cell ground truth (H1.1): 10**scale overrides the table banner,
     incl. per-share scale=0 inside an (in millions) statement. Percent/pure
     keeps printed-points semantics unless the tag scale itself is negative."""
-    if not isinstance(meta, Mapping) or meta.get("scale") is None:
+    if not (isinstance(meta, dict) or isinstance(meta, Mapping)) or meta.get("scale") is None:
         return None
     try:
         scale = int(meta["scale"])
@@ -494,7 +503,7 @@ def _ix_num_mult(row: Any, ck: str, unit_kind: str, raw_v: str, num: float) -> t
     """(iXBRL multiplier or None, sign-corrected number) for one cell."""
     meta = (row.get("cell_meta") or {}).get(ck)
     mult = _ix_cell_multiplier(meta, unit_kind, raw_v)
-    if mult is not None and isinstance(meta, Mapping) and str(meta.get("sign") or "") == "-" and num > 0:
+    if mult is not None and (isinstance(meta, dict) or isinstance(meta, Mapping)) and str(meta.get("sign") or "") == "-" and num > 0:
         num = -num
     return mult, num
 
@@ -707,13 +716,12 @@ def _ground_cell_verbatim(doc: Document, page_num: int, label: str, raw_val: str
         if val_index is not None and _vkey2 in val_index:
             lines_with_val = val_index[_vkey2]
         else:
-            lines_with_val = [ln for ln in _page_lines(pg, lines_cache) if ln and rv in ln]
+            lines_with_val = [(ln, ln.lower()) for ln in _page_lines(pg, lines_cache) if ln and rv in ln]
             if val_index is not None:
                 val_index[_vkey2] = lines_with_val
         # First pass needs every label token; second needs any (or none).
         for _all in (True, False):
-            for ln in lines_with_val:
-                low_ln = ln.lower()
+            for ln, low_ln in lines_with_val:
                 _ok = (all(tk in low_ln for tk in lbl_toks) if _all and lbl_toks
                        else (not lbl_toks or any(tk in low_ln for tk in lbl_toks)))
                 if not _ok:
@@ -1187,7 +1195,7 @@ def _eval_table_cells(tbl: dict[str, Any], doc: Document,
             if num is not None:
                 _ixm = (row.get("cell_meta") or {}).get(ck)
                 _ix_mult = _ix_cell_multiplier(_ixm, _uk, raw)
-                if _ix_mult is not None and isinstance(_ixm, Mapping) \
+                if _ix_mult is not None and (isinstance(_ixm, dict) or isinstance(_ixm, Mapping)) \
                         and str(_ixm.get("sign") or "") == "-" and num > 0:
                     num = -num
                 mult = _row_multiplier(_uk, label, col_mult, tbl_scale, except_scope)

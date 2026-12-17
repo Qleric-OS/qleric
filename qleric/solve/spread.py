@@ -23,8 +23,15 @@ __all__ = ["solve_interpretation_spread"]
 
 def _collect_assumptions(prog: RuleProgram, state: Any) -> list[AssumptionSpec]:
     by_id: dict[str, AssumptionSpec] = {a.assumption_id: a for a in prog.assumptions}
-    st = state.to_dict() if hasattr(state, "to_dict") else (dict(state) if isinstance(state, Mapping) else {})
-    for aid, raw in (st.get("assumptions") or {}).items():
+    if hasattr(state, "assumptions"):
+        raw_assumps = getattr(state, "assumptions") or {}
+    elif type(state) is dict or isinstance(state, Mapping):
+        raw_assumps = state.get("assumptions") or {}
+    elif hasattr(state, "to_dict"):
+        raw_assumps = (state.to_dict() or {}).get("assumptions") or {}
+    else:
+        raw_assumps = {}
+    for aid, raw in raw_assumps.items():
         if str(aid) in by_id or not isinstance(raw, Mapping):
             continue
         by_id[str(aid)] = AssumptionSpec(

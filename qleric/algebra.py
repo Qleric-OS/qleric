@@ -754,6 +754,8 @@ def _resolve_table_cells(
 # ---------------------------------------------------------------------------
 
 class _EvalContext:
+    __slots__ = ("fields", "tables", "allow_null_leaves", "collect", "steps", "resolved", "tv_cache")
+
     def __init__(
         self,
         fields: dict[str, dict[str, Any]],
@@ -761,6 +763,7 @@ class _EvalContext:
         tables_reconciliation: dict[str, Any] | None = None,
         allow_null_leaves: bool = False,
         collect: bool = True,
+        tv_cache: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self.fields = fields
         self.tables = tables_reconciliation
@@ -768,6 +771,7 @@ class _EvalContext:
         self.collect = collect
         self.steps: list[dict[str, Any]] = []
         self.resolved: list[dict[str, Any]] = []
+        self.tv_cache = tv_cache
 
 
 def _apply_leaf_assertion(tv: dict[str, Any], leaf: dict[str, Any], label: str) -> dict[str, Any]:
@@ -879,6 +883,19 @@ def _typed_from_derived(rec: dict[str, Any], name: str) -> dict[str, Any] | None
 
 def _resolve_field_leaf(leaf: dict[str, Any], ctx: _EvalContext) -> dict[str, Any]:
     name = str(leaf["field"])
+    tv_cache = ctx.tv_cache
+    if tv_cache is not None:
+        cached = tv_cache.get(name)
+        if cached is not None:
+            tv = _apply_leaf_assertion(cached, leaf, f"field {name!r}")
+            if ctx.collect:
+                rec = ctx.fields.get(name) or {}
+                ctx.resolved.append({"kind": "field", "ref": name, "raw_value": rec.get("value"),
+                                     "parsed": _jsonable_typed(tv), "unit": tv.get("unit"),
+                                     "currency": tv.get("currency")})
+                ctx.steps.append({"op": "field", "ref": name, "raw": rec.get("value"),
+                                  "parsed": _jsonable_typed(tv), "unit": tv.get("unit")})
+            return tv
     rec = ctx.fields.get(name)
     if not isinstance(rec, dict) or rec.get("value") is None or not rec.get("grounded"):
         if ctx.allow_null_leaves or leaf.get("default") is not None:
@@ -893,10 +910,12 @@ def _resolve_field_leaf(leaf: dict[str, Any], ctx: _EvalContext) -> dict[str, An
         raise AlgebraError(f"leaf field {name!r} is NEEDS_REVIEW")
     if isinstance(rec.get("value"), list):
         raise AlgebraError(f"leaf field {name!r} is a table; use a table leaf with row/column")
-    tv = _typed_from_derived(rec, name)
-    if tv is None:
-        tv = _typed_value(rec.get("value"), None, rec.get("verbatim"))
-    tv = _apply_leaf_assertion(tv, leaf, f"field {name!r}")
+    raw_tv = _typed_from_derived(rec, name)
+    if raw_tv is None:
+        raw_tv = _typed_value(rec.get("value"), None, rec.get("verbatim"))
+    if tv_cache is not None and raw_tv.get("kind") not in ("null", "str"):
+        tv_cache[name] = raw_tv
+    tv = _apply_leaf_assertion(raw_tv, leaf, f"field {name!r}")
     if tv.get("kind") == "null":
         if ctx.allow_null_leaves:
             return tv
@@ -1011,7 +1030,9 @@ def _require_commensurate(tvs: list[dict[str, Any]], op: str) -> str:
 def _eval_op(op: str, raw_args: list[Any], node: dict[str, Any], ctx: _EvalContext) -> Any:
     if op == "coalesce":
         for i, sub in enumerate(node["args"]):
-            sub_ctx = _EvalContext(ctx.fields, tables_reconciliation=ctx.tables, allow_null_leaves=True)
+            sub_ctx = _EvalContext(ctx.fields, tables_reconciliation=ctx.tables,
+                                   allow_null_leaves=True, collect=ctx.collect,
+                                   tv_cache=ctx.tv_cache)
             sub_ctx.steps = ctx.steps
             sub_ctx.resolved = ctx.resolved
             try:
@@ -1021,8 +1042,9 @@ def _eval_op(op: str, raw_args: list[Any], node: dict[str, Any], ctx: _EvalConte
             if isinstance(val, list):
                 val = val[0] if val else {"kind": "null"}
             if isinstance(val, dict) and val.get("kind") != "null":
-                ctx.steps.append({"op": "coalesce", "picked": i, "output": _tv_display(val),
-                                  "unit": val.get("unit")})
+                if ctx.collect:
+                    ctx.steps.append({"op": "coalesce", "picked": i, "output": _tv_display(val),
+                                      "unit": val.get("unit")})
                 return val
         raise AlgebraError("coalesce: every operand is null or ungrounded")
     if op == "if_else":
@@ -1036,7 +1058,9 @@ def _eval_op(op: str, raw_args: list[Any], node: dict[str, Any], ctx: _EvalConte
         if isinstance(val, list):
             raise AlgebraError("if_else: branches must be scalar")
         try:
-            probe_ctx = _EvalContext(ctx.fields, tables_reconciliation=ctx.tables, allow_null_leaves=True)
+            probe_ctx = _EvalContext(ctx.fields, tables_reconciliation=ctx.tables,
+                                     allow_null_leaves=True, collect=False,
+                                     tv_cache=ctx.tv_cache)
             other_val = _eval_node(other, probe_ctx)
             if isinstance(other_val, dict) and other_val.get("kind") != "null":
                 _require_commensurate([val, other_val], "if_else")
@@ -1045,8 +1069,9 @@ def _eval_op(op: str, raw_args: list[Any], node: dict[str, Any], ctx: _EvalConte
                 raise
         if not isinstance(val, dict) or val.get("kind") == "null":
             raise AlgebraError("if_else: taken branch is null")
-        ctx.steps.append({"op": "if_else", "cond": flag, "output": _tv_display(val),
-                          "unit": val.get("unit")})
+        if ctx.collect:
+            ctx.steps.append({"op": "if_else", "cond": flag, "output": _tv_display(val),
+                              "unit": val.get("unit")})
         return val
 
     vals = [_eval_node(a, ctx) for a in node["args"]]
@@ -1079,15 +1104,17 @@ def _eval_op(op: str, raw_args: list[Any], node: dict[str, Any], ctx: _EvalConte
             days = float((a["date"] - b["date"]).days)
             out = {"kind": "dur", "num": days, "date": None, "bool": None,
                    "str": None, "currency": None, "unit": "days"}
-            ctx.steps.append({"op": "sub", "inputs": [_tv_display(a), _tv_display(b)],
-                              "output": days, "unit": "days"})
+            if ctx.collect:
+                ctx.steps.append({"op": "sub", "inputs": [_tv_display(a), _tv_display(b)],
+                                  "output": days, "unit": "days"})
             return out
         if a["kind"] == "date" and b["kind"] == "dur":
             out_date = a["date"] + _dt.timedelta(days=-int(round(float(b["num"]))))
             out = {"kind": "date", "num": None, "date": out_date, "bool": None,
                    "str": None, "currency": None, "unit": "date"}
-            ctx.steps.append({"op": "sub", "inputs": [_tv_display(a), _tv_display(b)],
-                              "output": out_date.isoformat(), "unit": "date"})
+            if ctx.collect:
+                ctx.steps.append({"op": "sub", "inputs": [_tv_display(a), _tv_display(b)],
+                                  "output": out_date.isoformat(), "unit": "date"})
             return out
         kind = _require_commensurate([a, b], op)
         if kind in ("date", "bool", "str"):
@@ -1120,8 +1147,9 @@ def _eval_op(op: str, raw_args: list[Any], node: dict[str, Any], ctx: _EvalConte
         res = _round_num(float(a["num"]) / den * 100.0)
         out = {"kind": "pct", "num": res, "date": None, "bool": None,
                "str": None, "currency": None, "unit": "%"}
-        ctx.steps.append({"op": "pct_of", "inputs": [_tv_display(a), _tv_display(b)],
-                          "output": res, "unit": "%"})
+        if ctx.collect:
+            ctx.steps.append({"op": "pct_of", "inputs": [_tv_display(a), _tv_display(b)],
+                              "output": res, "unit": "%"})
         return out
     if op == "ratio":
         a, b = vals
@@ -1138,8 +1166,9 @@ def _eval_op(op: str, raw_args: list[Any], node: dict[str, Any], ctx: _EvalConte
         res = _round_num(float(a["num"]) / den)
         out = {"kind": "number", "num": res, "date": None, "bool": None,
                "str": None, "currency": None, "unit": ""}
-        ctx.steps.append({"op": "ratio", "inputs": [_tv_display(a), _tv_display(b)],
-                          "output": res, "unit": ""})
+        if ctx.collect:
+            ctx.steps.append({"op": "ratio", "inputs": [_tv_display(a), _tv_display(b)],
+                              "output": res, "unit": ""})
         return out
     if op == "date_add_days":
         a, b = vals
@@ -1158,8 +1187,9 @@ def _eval_op(op: str, raw_args: list[Any], node: dict[str, Any], ctx: _EvalConte
         out_date = a["date"] + _dt.timedelta(days=int(round(days)))
         out = {"kind": "date", "num": None, "date": out_date, "bool": None,
                "str": None, "currency": None, "unit": "date"}
-        ctx.steps.append({"op": "date_add_days", "inputs": [_tv_display(a), _tv_display(b)],
-                          "output": out_date.isoformat(), "unit": "date"})
+        if ctx.collect:
+            ctx.steps.append({"op": "date_add_days", "inputs": [_tv_display(a), _tv_display(b)],
+                              "output": out_date.isoformat(), "unit": "date"})
         return out
     if op in ("gt", "ge", "lt", "le", "eq", "ne"):
         a, b = vals
@@ -1170,28 +1200,32 @@ def _eval_op(op: str, raw_args: list[Any], node: dict[str, Any], ctx: _EvalConte
             if a.get("kind") == "null" or b.get("kind") == "null":
                 out = {"kind": "bool", "num": 1.0 if res else 0.0, "date": None,
                        "bool": res, "str": None, "currency": None, "unit": "bool"}
-                ctx.steps.append({"op": op, "inputs": [_tv_display(a), _tv_display(b)],
-                                  "output": res, "unit": "bool"})
+                if ctx.collect:
+                    ctx.steps.append({"op": op, "inputs": [_tv_display(a), _tv_display(b)],
+                                      "output": res, "unit": "bool"})
                 return out
         result = _compare(op, a, b)
         out = {"kind": "bool", "num": 1.0 if result else 0.0, "date": None,
                "bool": result, "str": None, "currency": None, "unit": "bool"}
-        ctx.steps.append({"op": op, "inputs": [_tv_display(a), _tv_display(b)],
-                          "output": result, "unit": "bool"})
+        if ctx.collect:
+            ctx.steps.append({"op": op, "inputs": [_tv_display(a), _tv_display(b)],
+                              "output": result, "unit": "bool"})
         return out
     if op in ("and", "or"):
         flags = [_as_bool(v, op) for v in _flatten_tvs(vals, "and")]
         res = all(flags) if op == "and" else any(flags)
         out = {"kind": "bool", "num": 1.0 if res else 0.0, "date": None,
                "bool": res, "str": None, "currency": None, "unit": "bool"}
-        ctx.steps.append({"op": op, "inputs": flags, "output": res, "unit": "bool"})
+        if ctx.collect:
+            ctx.steps.append({"op": op, "inputs": flags, "output": res, "unit": "bool"})
         return out
     if op == "not":
         flag = _as_bool(vals[0], op)
         res = not flag
         out = {"kind": "bool", "num": 1.0 if res else 0.0, "date": None,
                "bool": res, "str": None, "currency": None, "unit": "bool"}
-        ctx.steps.append({"op": op, "inputs": [flag], "output": res, "unit": "bool"})
+        if ctx.collect:
+            ctx.steps.append({"op": op, "inputs": [flag], "output": res, "unit": "bool"})
         return out
     if op in _CONVERT_OPS:
         inner = vals[0]
@@ -1209,27 +1243,31 @@ def _wrap_numeric_result(kind: str, operands: list[dict[str, Any]], res: float, 
         cur = operands[0].get("currency")
         out = {"kind": "money", "num": _round_money(res), "date": None, "bool": None,
                "str": None, "currency": cur, "unit": cur}
-        ctx.steps.append({"op": op, "inputs": [_tv_display(v) for v in operands],
-                          "output": out["num"], "unit": cur})
+        if ctx.collect:
+            ctx.steps.append({"op": op, "inputs": [_tv_display(v) for v in operands],
+                              "output": out["num"], "unit": cur})
         return out
     if kind == "pct":
         out = {"kind": "pct", "num": _round_num(res), "date": None, "bool": None,
                "str": None, "currency": None, "unit": "%"}
-        ctx.steps.append({"op": op, "inputs": [_tv_display(v) for v in operands],
-                          "output": out["num"], "unit": "%"})
+        if ctx.collect:
+            ctx.steps.append({"op": op, "inputs": [_tv_display(v) for v in operands],
+                              "output": out["num"], "unit": "%"})
         return out
     if kind == "dur":
         out = {"kind": "dur", "num": round(float(res), 4), "date": None, "bool": None,
                "str": None, "currency": None, "unit": "days"}
-        ctx.steps.append({"op": op, "inputs": [_tv_display(v) for v in operands],
-                          "output": out["num"], "unit": "days"})
+        if ctx.collect:
+            ctx.steps.append({"op": op, "inputs": [_tv_display(v) for v in operands],
+                              "output": out["num"], "unit": "days"})
         return out
     unit = operands[0].get("unit") or ""
     out_v = _num_out([float(v["num"]) for v in operands], res)
     out = {"kind": "number", "num": float(out_v), "date": None, "bool": None,
            "str": None, "currency": None, "unit": unit}
-    ctx.steps.append({"op": op, "inputs": [_tv_display(v) for v in operands],
-                      "output": out_v, "unit": unit})
+    if ctx.collect:
+        ctx.steps.append({"op": op, "inputs": [_tv_display(v) for v in operands],
+                          "output": out_v, "unit": unit})
     return out
 
 
@@ -1257,8 +1295,9 @@ def _eval_mul(operands: list[dict[str, Any]], ctx: _EvalContext) -> dict[str, An
         res = round(float(durs[0]["num"]) * factor, 4)
         out = {"kind": "dur", "num": res, "date": None, "bool": None,
                "str": None, "currency": None, "unit": "days"}
-        ctx.steps.append({"op": "mul", "inputs": [_tv_display(v) for v in operands],
-                          "output": res, "unit": "days"})
+        if ctx.collect:
+            ctx.steps.append({"op": "mul", "inputs": [_tv_display(v) for v in operands],
+                              "output": res, "unit": "days"})
         return out
     unitful = [v for v in operands if v.get("kind") == "number" and v.get("unit")]
     if len(unitful) > 1 and not monies:
@@ -1277,23 +1316,26 @@ def _eval_mul(operands: list[dict[str, Any]], ctx: _EvalContext) -> dict[str, An
         res = _round_money(prod)
         out = {"kind": "money", "num": res, "date": None, "bool": None,
                "str": None, "currency": cur, "unit": cur}
-        ctx.steps.append({"op": "mul", "inputs": [_tv_display(v) for v in operands],
-                          "output": res, "unit": cur})
+        if ctx.collect:
+            ctx.steps.append({"op": "mul", "inputs": [_tv_display(v) for v in operands],
+                              "output": res, "unit": cur})
         return out
     pcts = [v for v in operands if v.get("kind") == "pct"]
     if pcts and all(v.get("kind") == "pct" for v in operands):
         res = _round_num(prod * 100.0)
         out = {"kind": "pct", "num": res, "date": None, "bool": None,
                "str": None, "currency": None, "unit": "%"}
-        ctx.steps.append({"op": "mul", "inputs": [_tv_display(v) for v in operands],
-                          "output": res, "unit": "%"})
+        if ctx.collect:
+            ctx.steps.append({"op": "mul", "inputs": [_tv_display(v) for v in operands],
+                              "output": res, "unit": "%"})
         return out
     unit = unitful[0].get("unit") if unitful else ""
     res = _round_num(prod)
     out = {"kind": "number", "num": res, "date": None, "bool": None,
            "str": None, "currency": None, "unit": unit or ""}
-    ctx.steps.append({"op": "mul", "inputs": [_tv_display(v) for v in operands],
-                      "output": res, "unit": unit or ""})
+    if ctx.collect:
+        ctx.steps.append({"op": "mul", "inputs": [_tv_display(v) for v in operands],
+                          "output": res, "unit": unit or ""})
     return out
 
 
@@ -1313,22 +1355,25 @@ def _eval_div(a: dict[str, Any], b: dict[str, Any], ctx: _EvalContext) -> dict[s
         res = _round_num(float(a["num"]) / float(b["num"]))
         out = {"kind": "number", "num": res, "date": None, "bool": None,
                "str": None, "currency": None, "unit": ""}
-        ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
-                          "output": res, "unit": ""})
+        if ctx.collect:
+            ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
+                              "output": res, "unit": ""})
         return out
     if ka == "money" and kb in ("number", "pct", "dur"):
         if kb == "number" and b.get("unit"):
             res = _round_money(float(a["num"]) / float(b["num"]))
             out = {"kind": "money", "num": res, "date": None, "bool": None,
                    "str": None, "currency": a.get("currency"), "unit": a.get("currency")}
-            ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
-                              "output": res, "unit": a.get("currency")})
+            if ctx.collect:
+                ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
+                                  "output": res, "unit": a.get("currency")})
             return out
         res = _round_money(float(a["num"]) / denom)
         out = {"kind": "money", "num": res, "date": None, "bool": None,
                "str": None, "currency": a.get("currency"), "unit": a.get("currency")}
-        ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
-                          "output": res, "unit": a.get("currency")})
+        if ctx.collect:
+            ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
+                              "output": res, "unit": a.get("currency")})
         return out
     if ka == "money":
         raise AlgebraError(f"op 'div': money cannot divide by {kb}")
@@ -1336,8 +1381,9 @@ def _eval_div(a: dict[str, Any], b: dict[str, Any], ctx: _EvalContext) -> dict[s
         res = _round_num(float(a["num"]) / float(b["num"]))
         out = {"kind": "number", "num": res, "date": None, "bool": None,
                "str": None, "currency": None, "unit": ""}
-        ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
-                          "output": res, "unit": ""})
+        if ctx.collect:
+            ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
+                              "output": res, "unit": ""})
         return out
     if ka == "dur" and kb in ("number", "pct"):
         if kb == "number" and b.get("unit"):
@@ -1345,8 +1391,9 @@ def _eval_div(a: dict[str, Any], b: dict[str, Any], ctx: _EvalContext) -> dict[s
         res = round(float(a["num"]) / denom, 4)
         out = {"kind": "dur", "num": res, "date": None, "bool": None,
                "str": None, "currency": None, "unit": "days"}
-        ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
-                          "output": res, "unit": "days"})
+        if ctx.collect:
+            ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
+                              "output": res, "unit": "days"})
         return out
     if ka == "number" and kb == "number":
         ua, ub = a.get("unit") or "", b.get("unit") or ""
@@ -1356,38 +1403,43 @@ def _eval_div(a: dict[str, Any], b: dict[str, Any], ctx: _EvalContext) -> dict[s
             res = _round_num(float(a["num"]) / float(b["num"]))
             out = {"kind": "number", "num": res, "date": None, "bool": None,
                    "str": None, "currency": None, "unit": ""}
-            ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
-                              "output": res, "unit": ""})
+            if ctx.collect:
+                ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
+                                  "output": res, "unit": ""})
             return out
         if ub and not ua:
             raise AlgebraError("op 'div': unitless cannot divide by unit-ful")
         res = _round_num(float(a["num"]) / float(b["num"]))
         out = {"kind": "number", "num": res, "date": None, "bool": None,
                "str": None, "currency": None, "unit": ua}
-        ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
-                          "output": res, "unit": ua})
+        if ctx.collect:
+            ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
+                              "output": res, "unit": ua})
         return out
     if ka == "pct" and kb == "pct":
         res = _round_num(float(a["num"]) / float(b["num"]))
         out = {"kind": "number", "num": res, "date": None, "bool": None,
                "str": None, "currency": None, "unit": ""}
-        ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
-                          "output": res, "unit": ""})
+        if ctx.collect:
+            ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
+                              "output": res, "unit": ""})
         return out
     if ka == "pct" and kb == "number" and not b.get("unit"):
         res = _round_num(float(a["num"]) / float(b["num"]))
         out = {"kind": "pct", "num": res, "date": None, "bool": None,
                "str": None, "currency": None, "unit": "%"}
-        ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
-                          "output": res, "unit": "%"})
+        if ctx.collect:
+            ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
+                              "output": res, "unit": "%"})
         return out
     if ka == "number" and not a.get("unit") and kb == "pct":
         _ = numer
         res = _round_num(float(a["num"]) / (float(b["num"]) / 100.0))
         out = {"kind": "number", "num": res, "date": None, "bool": None,
                "str": None, "currency": None, "unit": ""}
-        ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
-                          "output": res, "unit": ""})
+        if ctx.collect:
+            ctx.steps.append({"op": "div", "inputs": [_tv_display(a), _tv_display(b)],
+                              "output": res, "unit": ""})
         return out
     raise AlgebraError(f"op 'div': cannot divide {ka} by {kb}")
 
@@ -1459,28 +1511,35 @@ def _eval_convert(op: str, inner: dict[str, Any], node: dict[str, Any], ctx: _Ev
             raise AlgebraError(f"op {op!r}: currency target needs money or plain number, got {inner.get('kind')}")
         out = {"kind": "money", "num": res, "date": None, "bool": None,
                "str": None, "currency": to_cur, "unit": to_cur}
-        ctx.steps.append({"op": op, "inputs": [_tv_display(inner)], "rate": rate,
-                          "output": res, "unit": to_cur,
-                          "from": inner.get("currency") or inner.get("unit")})
+        if ctx.collect:
+            ctx.steps.append({"op": op, "inputs": [_tv_display(inner)], "rate": rate,
+                              "output": res, "unit": to_cur,
+                              "from": inner.get("currency") or inner.get("unit")})
         return out
     if inner.get("kind") != "number":
         raise AlgebraError(f"op {op!r}: unit target needs a number, got {inner.get('kind')}")
     res = _round_num(float(inner["num"]) * rate)
     out = {"kind": "number", "num": res, "date": None, "bool": None,
            "str": None, "currency": None, "unit": to_unit or ""}
-    ctx.steps.append({"op": op, "inputs": [_tv_display(inner)], "rate": rate,
-                      "output": res, "unit": to_unit or "",
-                      "from": inner.get("unit")})
+    if ctx.collect:
+        ctx.steps.append({"op": op, "inputs": [_tv_display(inner)], "rate": rate,
+                          "output": res, "unit": to_unit or "",
+                          "from": inner.get("unit")})
     return out
 
 
 def _eval_node(node: dict[str, Any], ctx: _EvalContext) -> Any:
     if "const" in node:
-        tv = _typed_value(node.get("const"))
-        if tv.get("kind") == "str":
-            raise AlgebraError(f"const literal {node.get('const')!r} is non-numeric text")
+        c = node["const"]
+        if type(c) is float or type(c) is int:
+            tv = {"kind": "number", "num": float(c), "date": None, "bool": None,
+                  "str": None, "currency": None, "unit": ""}
+        else:
+            tv = _typed_value(c)
+            if tv.get("kind") == "str":
+                raise AlgebraError(f"const literal {c!r} is non-numeric text")
         if ctx.collect:
-            ctx.steps.append({"op": "const", "raw": node.get("const"),
+            ctx.steps.append({"op": "const", "raw": c,
                               "parsed": _tv_display(tv), "unit": tv.get("unit")})
         return tv
     if "field" in node:

@@ -869,18 +869,18 @@ def _eval_basket(ctx: _Ctx, basket: BasketSpec, items_all: list[dict[str, Any]],
             amt = item.get("amount", item.get("value"))
             if amt is None:
                 err = f"item {iid!r} holds no amount/value"
-            elif isinstance(amt, Mapping) and "value" not in amt and (
+            elif (type(amt) is dict or isinstance(amt, Mapping)) and "value" not in amt and (
                     {"field", "op", "table", "const"} & set(amt)):
                 res, err = ctx.eval_expr(amt, merged)
             else:
-                if ctx.summary_only and isinstance(amt, Mapping) \
+                if ctx.summary_only and (type(amt) is dict or isinstance(amt, Mapping)) \
                         and "value" in amt and "grounded" in amt:
                     merged["__basket_amount__"] = amt  # type: ignore[assignment]
                 else:
                     merged["__basket_amount__"] = _wrap_record(amt)
                 res, err = ctx.eval_expr(_AMOUNT_LEAF, merged)
         scale_raw = item.get("scale")
-        if scale_raw is None and isinstance(item.get("amount"), Mapping):
+        if scale_raw is None and (type(item.get("amount")) is dict or isinstance(item.get("amount"), Mapping)):
             scale_raw = item["amount"].get("scale")
         scale_f: float | None = None
         if isinstance(scale_raw, (int, float)) and not isinstance(scale_raw, bool):
@@ -1142,7 +1142,8 @@ def evaluate_program(
     if prog.assumptions or assumptions:
         prog = _apply_assumptions_cached(prog, assumptions)
     raw_fields: Any = fields if fields is not None else facts
-    if isinstance(raw_fields, Mapping) and isinstance(raw_fields.get("fields"), Mapping) \
+    if (type(raw_fields) is dict or isinstance(raw_fields, Mapping)) \
+            and (type(raw_fields.get("fields")) is dict or isinstance(raw_fields.get("fields"), Mapping)) \
             and set(raw_fields) <= {"fields", "items", "tables_reconciliation", "item_expr"}:
         if items is None and isinstance(raw_fields.get("items"), list):
             items = raw_fields["items"]
@@ -1151,7 +1152,7 @@ def evaluate_program(
         raw_fields = raw_fields["fields"]
     if raw_fields is None:
         raw_fields = {}
-    if not isinstance(raw_fields, Mapping):
+    if type(raw_fields) is not dict and not isinstance(raw_fields, Mapping):
         raise _fail(f"facts/fields must be a mapping, got {type(raw_fields).__name__}")
     fields_in: dict[str, Any] = dict(raw_fields)
     if holes is None:

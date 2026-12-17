@@ -33,9 +33,19 @@ __all__ = ["synth_docs", "solve_program", "json_clean",
            "compile_docs", "diff_state", "stress_state"]
 
 
+_JSON_SCALARS = (str, int, float, bool, type(None))
+
+
 def json_clean(value: Any) -> Any:
     """Recursively coerce to JSON-safe values (tuples -> lists)."""
-    if value is None or isinstance(value, (str, int, float, bool)):
+    t = type(value)
+    if t in _JSON_SCALARS:
+        return value
+    if t is dict:
+        return {str(k): json_clean(v) for k, v in value.items()}
+    if t is list or t is tuple:
+        return [json_clean(v) for v in value]
+    if isinstance(value, (str, int, float, bool)):
         return value
     if isinstance(value, Mapping):
         return {str(k): json_clean(v) for k, v in value.items()}
@@ -604,19 +614,9 @@ def _strip_timing(value: Any) -> Any:
 
 
 def _program_referenced_fields(program: Any) -> set[str]:
-    names: set[str] = set()
-    def _walk(node: Any) -> None:
-        if isinstance(node, Mapping):
-            f = node.get("field")
-            if isinstance(f, str) and f:
-                names.add(f)
-            for v in node.values():
-                _walk(v)
-        elif isinstance(node, (list, tuple)):
-            for v in node:
-                _walk(v)
-    _walk(program.to_dict() if hasattr(program, "to_dict") else program)
-    return names
+    from .program_ir import _referenced_field_names
+
+    return _referenced_field_names(program)
 
 
 def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = None,
@@ -671,7 +671,7 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
     bound: dict[str, Any] = {}
     if needed and any(k not in merged_facts for k in needed):
         from .program import bind_state_facts
-        bound = bind_state_facts(program, state_ref)
+        bound = bind_state_facts(program, state_ref, only_fields=needed)
         for k in needed:
             if k not in merged_facts and k in bound:
                 merged_facts[k] = bound[k]
@@ -692,11 +692,11 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
         try:
             from .solve import solve_interpretation_spread
 
-            _assumps = (state_ref.get("assumptions") if isinstance(state_ref, Mapping)
+            _assumps = (state_ref.get("assumptions") if (type(state_ref) is dict or isinstance(state_ref, Mapping))
                         else getattr(state_ref, "assumptions", None))
             res = solve_interpretation_spread(
-                program, merged_facts if _assumps else bound_facts,
-                state=state_ref if _assumps else None,
+                program, bound_facts,
+                state=({"assumptions": _assumps} if _assumps else None),
                 objective_scope=objective_scope, objective_tier=objective_tier,
                 valid_as_of=valid_as_of, as_of=as_of, filed_as_of=filed_as_of)
         except Exception as e:

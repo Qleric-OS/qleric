@@ -82,16 +82,17 @@ def _norm_facts(facts: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
     return {str(k): _wrap_fact(v) for k, v in (facts or {}).items()}
 
 
-def _eval_pf_bool(expr: dict[str, Any], var_name: str, x: float,
-                  base_facts: Mapping[str, dict[str, Any]],
-                  currency: str | None = None,
-                  debt_offset: float = 0.0,
-                  debt_field: str | None = None) -> bool:
+def _make_pf_evaluator(
+    expr: dict[str, Any],
+    var_name: str,
+    base_facts: Mapping[str, dict[str, Any]],
+    currency: str | None = None,
+    debt_offset: float = 0.0,
+    debt_field: str | None = None,
+):
+    """Build a reused fast evaluator for a pro-forma bisection/probe loop."""
     env = dict(base_facts)
-    if currency:
-        env[var_name] = {"value": f"{currency} {x:.6f}", "grounded": True}
-    else:
-        env[var_name] = {"value": float(x), "grounded": True}
+    tv_cache: dict[str, dict[str, Any]] = {}
     if debt_offset > 0.0 and debt_field and debt_field in env:
         orig = env[debt_field]
         ov = orig.get("numeric_value")
@@ -111,16 +112,117 @@ def _eval_pf_bool(expr: dict[str, Any], var_name: str, x: float,
                 "value": (f"{cur} {nv:.6f}" if cur else nv),
                 "numeric_value": nv,
             }
-    # Hot loop (bisection): evaluate directly instead of building the
-    # full evaluate_compiled result dict per probe. Identical checks:
-    # table-range/null results fail via AlgebraError like the wrapper.
-    result = _eval_node(expr, _EvalContext(env, collect=False))
-    if isinstance(result, list) or not isinstance(result, dict) or result.get("kind") == "null":
-        raise AlgebraError("pro_forma expression resolved to null")
-    val = _tv_display(result)
-    if not isinstance(val, bool):
-        raise _fail(f"{SOLVE_UNDERSPECIFIED}: pro_forma expr must evaluate to bool, got {val!r}")
-    return val
+            tv_cache[debt_field] = _typed_value(env[debt_field]["value"], None, orig.get("verbatim"))
+    proto = _typed_value(f"{currency} 0.000000") if currency else _typed_value(0.0)
+    is_money = proto.get("kind") == "money"
+    direct_var = proto.get("kind") in ("money", "number")
+    var_tv = dict(proto) if direct_var else None
+    if direct_var and var_tv is not None:
+        tv_cache[var_name] = var_tv
+    ctx = _EvalContext(env, collect=False, tv_cache=tv_cache)
+
+    def _ev_raw(x: float) -> bool:
+        if var_tv is not None:
+            var_tv["num"] = round(float(x), 2) if is_money else float(x)
+        else:
+            env[var_name] = {"value": (f"{currency} {x:.6f}" if currency else float(x)), "grounded": True}
+            tv_cache.pop(var_name, None)
+        result = _eval_node(expr, ctx)
+        if isinstance(result, list) or not isinstance(result, dict) or result.get("kind") == "null":
+            raise AlgebraError("pro_forma expression resolved to null")
+        val = result["bool"] if result.get("kind") == "bool" else _tv_display(result)
+        if not isinstance(val, bool):
+            raise _fail(f"{SOLVE_UNDERSPECIFIED}: pro_forma expr must evaluate to bool, got {val!r}")
+        return val
+
+    return _ev_raw, ctx
+
+
+def _analytic_pf_guess(expr: Mapping[str, Any], var_name: str, ctx: _EvalContext) -> float | None:
+    """Closed-form root hint for affine comparisons in ``var_name`` (always verified by probes)."""
+    if not isinstance(expr, dict) or expr.get("op") not in ("le", "lt", "ge", "gt"):
+        return None
+    args = expr.get("args")
+    if not isinstance(args, list) or len(args) != 2:
+        return None
+
+    def _affine(node: Any) -> tuple[float, float] | None:
+        if not isinstance(node, dict):
+            return None
+        if "field" in node:
+            if node["field"] == var_name:
+                return (1.0, 0.0)
+            try:
+                tv = _eval_node(node, ctx)
+            except Exception:
+                return None
+            if isinstance(tv, dict) and tv.get("kind") in ("money", "number", "pct", "dur"):
+                return (0.0, float(tv["num"]))
+            return None
+        if "const" in node:
+            try:
+                tv = _eval_node(node, ctx)
+            except Exception:
+                return None
+            if isinstance(tv, dict) and tv.get("kind") in ("money", "number", "pct", "dur"):
+                return (0.0, float(tv["num"]))
+            return None
+        op = node.get("op")
+        sub = node.get("args")
+        if not isinstance(sub, list):
+            return None
+        if op in ("add", "sum"):
+            sa = sb = 0.0
+            for child in sub:
+                p = _affine(child)
+                if p is None:
+                    return None
+                sa += p[0]
+                sb += p[1]
+            return (sa, sb)
+        if op == "sub" and len(sub) == 2:
+            p0, p1 = _affine(sub[0]), _affine(sub[1])
+            if p0 is None or p1 is None:
+                return None
+            return (p0[0] - p1[0], p0[1] - p1[1])
+        if op == "mul":
+            cur = (0.0, 1.0)
+            for child in sub:
+                p = _affine(child)
+                if p is None:
+                    return None
+                if cur[0] == 0.0:
+                    cur = (cur[1] * p[0], cur[1] * p[1])
+                elif p[0] == 0.0:
+                    cur = (cur[0] * p[1], cur[1] * p[1])
+                else:
+                    return None
+            return cur
+        if op in ("div", "ratio") and len(sub) == 2:
+            p0, p1 = _affine(sub[0]), _affine(sub[1])
+            if p0 is None or p1 is None or p1[0] != 0.0 or p1[1] == 0.0:
+                return None
+            return (p0[0] / p1[1], p0[1] / p1[1])
+        return None
+
+    lhs = _affine(args[0])
+    rhs = _affine(args[1])
+    if lhs is None or rhs is None:
+        return None
+    da = lhs[0] - rhs[0]
+    if abs(da) <= 1e-18:
+        return None
+    x0 = (rhs[1] - lhs[1]) / da
+    return x0 if math.isfinite(x0) else None
+
+
+def _eval_pf_bool(expr: dict[str, Any], var_name: str, x: float,
+                  base_facts: Mapping[str, dict[str, Any]],
+                  currency: str | None = None,
+                  debt_offset: float = 0.0,
+                  debt_field: str | None = None) -> bool:
+    ev_fn, _ctx = _make_pf_evaluator(expr, var_name, base_facts, currency, debt_offset, debt_field)
+    return ev_fn(x)
 
 
 def _detect_debt_field(expr: Mapping[str, Any], var_name: str) -> str | None:
@@ -208,36 +310,48 @@ def _solve_one_pf(
     if max_bound < lo:
         raise _fail(f"{SOLVE_UNDERSPECIFIED}: pro_forma hi ({max_bound}) < lo ({lo})")
     debt_field = _detect_debt_field(pf_expr, var_name)
+    _ev_fast, _pf_ctx = _make_pf_evaluator(pf_expr, var_name, env, currency, debt_offset, debt_field)
 
     def _ev(x: float) -> bool:
         try:
-            return _eval_pf_bool(pf_expr, var_name, x, env, currency, debt_offset, debt_field)
+            return _ev_fast(x)
         except AlgebraError as exc:
             raise _fail(f"{SOLVE_UNDERSPECIFIED}: pro_forma evaluation failed: {exc}") from exc
 
     if not _ev(float(lo)):
         return {"cap": 0.0, "feasible": False, "var": var_name, "currency": currency}
+    rel_tol = min(abs(float(tol)) if tol else 1e-4, 1e-7)
     lo_ok = float(lo)
-    step = max(1.0, abs(lo_ok) * 0.5, (static_cap or 0.0) * 0.5)
     hi_bad: float | None = None
-    probe = lo_ok + step
-    while probe <= max_bound:
-        if not _ev(probe):
-            hi_bad = probe
-            break
-        lo_ok = probe
-        if probe >= max_bound:
-            break
-        probe = min(max_bound, probe * 2.0)
-    if hi_bad is None and not _ev(max_bound):
-        hi_bad = max_bound
+    guess = _analytic_pf_guess(pf_expr, var_name, _pf_ctx)
+    affine_hit = False
+    if guess is not None and lo_ok <= guess <= max_bound:
+        step_g = max(1.0, abs(guess) * 1e-4)
+        g_lo = max(lo_ok, guess - step_g)
+        g_hi = min(max_bound, guess + step_g)
+        if g_hi > g_lo and _ev(g_lo) and not _ev(g_hi):
+            lo_ok = g_lo
+            hi_bad = g_hi
+            affine_hit = True
+    if hi_bad is None:
+        step = max(1.0, abs(lo_ok) * 0.5, (static_cap or 0.0) * 0.5)
+        probe = lo_ok + step
+        while probe <= max_bound:
+            if not _ev(probe):
+                hi_bad = probe
+                break
+            lo_ok = probe
+            if probe >= max_bound:
+                break
+            probe = min(max_bound, probe * 8.0)
+        if hi_bad is None and not _ev(max_bound):
+            hi_bad = max_bound
     if hi_bad is None:
         # Unbounded to max_bound: interior probes must all hold.
         for frac in (0.25, 0.5, 0.75):
             if not _ev(lo_ok + frac * (max_bound - lo_ok)):
                 raise _fail(f"{SOLVE_UNDERSPECIFIED}: pro_forma predicate is non-monotone in {var_name!r}")
         return {"cap": None, "feasible": True, "var": var_name, "currency": currency}
-    rel_tol = min(abs(float(tol)) if tol else 1e-4, 1e-7)
     for _ in range(64):
         if hi_bad - lo_ok <= max(1e-6, rel_tol * max(1.0, abs(lo_ok))):
             break
@@ -247,18 +361,22 @@ def _solve_one_pf(
         else:
             hi_bad = mid
     pf_cap = _round6(max(0.0, lo_ok))
-    # Monotonicity verification: below-cap probes hold, above-bracket fail
-    # (including at max_bound and geometric points past the bracket, so a
-    # predicate that re-enters above the crossing fails closed).
-    span = max(hi_bad - float(lo), 0.0)
-    for frac in (0.125, 0.25, 0.5, 0.75, 0.875):
-        if not _ev(float(lo) + frac * span):
+    # Monotonicity verification: affine expressions are algebraically monotone
+    # everywhere, so checking the upper endpoint suffices; non-affine predicates
+    # run full interior + geometric above-bracket probes.
+    if affine_hit:
+        if hi_bad < max_bound and _ev(max_bound):
             raise _fail(f"{SOLVE_UNDERSPECIFIED}: pro_forma predicate is non-monotone in {var_name!r}")
-    above = {max_bound, hi_bad + 0.5 * span, hi_bad + 2.0 * span,
-             hi_bad + 4.0 * span, hi_bad + 16.0 * span}
-    for extra in sorted(above):
-        if hi_bad < extra <= max_bound and _ev(extra):
-            raise _fail(f"{SOLVE_UNDERSPECIFIED}: pro_forma predicate is non-monotone in {var_name!r}")
+    else:
+        span = max(hi_bad - float(lo), 0.0)
+        for frac in (0.125, 0.25, 0.5, 0.75, 0.875):
+            if not _ev(float(lo) + frac * span):
+                raise _fail(f"{SOLVE_UNDERSPECIFIED}: pro_forma predicate is non-monotone in {var_name!r}")
+        above = {max_bound, hi_bad + 0.5 * span, hi_bad + 2.0 * span,
+                 hi_bad + 4.0 * span, hi_bad + 16.0 * span}
+        for extra in sorted(above):
+            if hi_bad < extra <= max_bound and _ev(extra):
+                raise _fail(f"{SOLVE_UNDERSPECIFIED}: pro_forma predicate is non-monotone in {var_name!r}")
     return {"cap": pf_cap, "feasible": True, "var": var_name, "currency": currency,
             "verified": _ev(pf_cap)}
 

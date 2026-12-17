@@ -518,26 +518,26 @@ class _TipAnalytic:
         out: list[tuple[float, str]] = []
         exprs: list[tuple[str, Any]] = []
         for cond in self.prog.conditions:
-            exprs.append((f"condition:{cond.condition_id}", cond.expr))
-        baskets_caps: list[tuple[str, Any]] = []
+            exprs.append((f"condition:{cond.condition_id}", cond.expr, True))
+        baskets_caps: list[tuple[str, str, Any]] = []
         for basket in self.prog.baskets:
             if basket.per_item_cap is not None:
-                exprs.append((f"basket:{basket.basket_id}.per_item_cap", basket.per_item_cap))
+                exprs.append((f"basket:{basket.basket_id}.per_item_cap", basket.per_item_cap, True))
                 baskets_caps.append((basket.basket_id, "per_item_cap", basket.per_item_cap))
             if basket.aggregate_cap is not None:
-                exprs.append((f"basket:{basket.basket_id}.aggregate_cap", basket.aggregate_cap))
+                exprs.append((f"basket:{basket.basket_id}.aggregate_cap", basket.aggregate_cap, True))
                 baskets_caps.append((basket.basket_id, "aggregate_cap", basket.aggregate_cap))
         thr = _prog_threshold_ast(self.prog)
         if thr is not None:
             try:
-                exprs.append(("predicate.threshold_ast", _tip_compile_expr(thr)))
+                exprs.append(("predicate.threshold_ast", _tip_compile_expr(thr), True))
             except Exception:
                 pass
         for nm, ex in self.derived_map.items():
-            exprs.append((f"derived:{nm}", ex))
-        for source, expr in exprs:
+            exprs.append((f"derived:{nm}", ex, False))
+        for source, expr, is_compiled in exprs:
             try:
-                compiled = _tip_compile_expr(expr)
+                compiled = expr if is_compiled else _tip_compile_expr(expr)
             except Exception:
                 continue
             self._walk(self.expand(compiled), source, out)
@@ -552,7 +552,7 @@ class _TipAnalytic:
             if not targets:
                 continue
             try:
-                cap_compiled = self.expand(_tip_compile_expr(cap_expr))
+                cap_compiled = self.expand(cap_expr)
             except Exception:
                 continue
             cap_pieces = self.pieces(cap_compiled)
