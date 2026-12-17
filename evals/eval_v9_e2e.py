@@ -783,11 +783,13 @@ def _task_answer_schema(task: Mapping[str, Any]) -> str:
     return json.dumps(shape)
 
 
-def _extract_excerpts(task: Mapping[str, Any], man: dict[str, Any], budget: int = 26000) -> str:
+def _extract_excerpts(task: Mapping[str, Any], man: dict[str, Any], budget: int = 64000) -> str:
+    """Fair non-TOC multi-occurrence cue retrieval for Arm A (zero fallback leak)."""
     from qleric import parse
     specs = list(task["docs"]) + list(task.get("diff_docs") or [])
     paths = _task_paths(task, man)
-    per_doc = max(4000, budget // max(1, len(specs)))
+    per_doc = max(12000, budget // max(1, len(specs)))
+    toc_re = re.compile(r"(?:\.{4,}|\s{3,}\d{1,3}\s+(?:section|article)\s)", re.I)
     parts: list[str] = []
     for spec, path in zip(specs, paths):
         header = f"=== {_doc_label(spec)} ({path.name if path else 'missing'}) ==="
@@ -800,12 +802,40 @@ def _extract_excerpts(task: Mapping[str, Any], man: dict[str, Any], budget: int 
         except Exception:
             parts.append(header + "\n" + task["fallback"])
             continue
-        windows = []
+        low = text.lower()
+        windows: list[tuple[int, str]] = []
+        used_ranges: list[tuple[int, int]] = []
         for cue in task["cues"]:
-            idx = text.lower().find(cue.lower())
-            if idx >= 0:
-                windows.append(text[max(0, idx - 500): idx + 1400])
-        body = "\n...\n".join(windows) if windows else text[:per_doc]
+            clow = cue.lower().strip()
+            if not clow:
+                continue
+            pos = 0
+            picked = 0
+            first_hit: int | None = None
+            while picked < 2:
+                idx = low.find(clow, pos)
+                if idx < 0:
+                    break
+                pos = idx + max(1, len(clow))
+                if first_hit is None:
+                    first_hit = idx
+                # Skip Table-of-Contents hits in the opening 8% of long agreements
+                near = text[max(0, idx - 80): idx + 160]
+                if len(text) > 30000 and idx < int(len(text) * 0.08) and toc_re.search(near):
+                    continue
+                lo_i, hi_i = max(0, idx - 600), min(len(text), idx + 2200)
+                if any(not (hi_i <= a or lo_i >= b) for a, b in used_ranges):
+                    continue
+                used_ranges.append((lo_i, hi_i))
+                windows.append((lo_i, text[lo_i:hi_i]))
+                picked += 1
+            if picked == 0 and first_hit is not None:
+                lo_i, hi_i = max(0, first_hit - 600), min(len(text), first_hit + 2200)
+                if not any(not (hi_i <= a or lo_i >= b) for a, b in used_ranges):
+                    used_ranges.append((lo_i, hi_i))
+                    windows.append((lo_i, text[lo_i:hi_i]))
+        windows.sort(key=lambda x: x[0])
+        body = "\n...\n".join(w for _i, w in windows) if windows else text[:per_doc]
         parts.append(header + "\n" + body[:per_doc])
     return "\n\n".join(parts)[:budget + 4000]
 
