@@ -378,6 +378,14 @@ class TestEdgarManifest(unittest.TestCase):
             for d in pkg["documents"]:
                 self.assertRegex(d["accession_number"], acc_re)
                 self.assertRegex(d["sha256"], sha_re)
+        for st in man.get("debt_stacks") or []:
+            for d in st["documents"]:
+                self.assertRegex(d["accession_number"], acc_re)
+                self.assertRegex(d["sha256"], sha_re)
+                self.assertIn(d["accession_number"].replace("-", ""), d["url"])
+                self.assertTrue(d["url"].startswith(
+                    "https://www.sec.gov/Archives/edgar/data/"))
+                self.assertIn(d["primary_document"], d["url"])
         self.assertIn("fetch", man.get("deterministic_fetch", {})["script"])
 
     def test_leg47_universe_counts_and_bundles(self):
@@ -428,6 +436,20 @@ class TestEdgarManifest(unittest.TestCase):
                 reg(ch["issuer"]["cik"], f)
         self.assertTrue(has_three_form_chain,
                         "no chain covers 10-K -> 10-K/A -> 10-Q for one issuer")
+        stacks = man.get("debt_stacks") or []
+        self.assertGreaterEqual(len(stacks), 4)
+        for st in stacks:
+            roles = {d["role"] for d in st["documents"]}
+            self.assertTrue({"credit_agreement", "periodic_report"} <= roles,
+                            f"stack {st.get('stack_id')} missing bank/periodic doc")
+            self.assertTrue(any("indenture" in r or r == "officers_certificate"
+                                for r in roles),
+                            f"stack {st.get('stack_id')} has no indenture-family doc")
+            self.assertTrue(3 <= len(st["documents"]) <= 5)
+            filed = [d["filed_date"] for d in st["documents"]]
+            self.assertEqual(filed, sorted(filed))
+            for d in st["documents"]:
+                reg(st["issuer"]["cik"], d)
         self.assertGreaterEqual(len(issuers), 30)
         self.assertGreaterEqual(len(urls), 80)
         counts = man.get("counts", {})
@@ -436,6 +458,7 @@ class TestEdgarManifest(unittest.TestCase):
         self.assertEqual(counts.get("sequential_chains"), len(chains))
         self.assertEqual(counts.get("matched_same_issuer_bundles"),
                          len(man["credit_packages"]))
+        self.assertEqual(counts.get("debt_stacks"), len(stacks))
 
 
 if __name__ == "__main__":

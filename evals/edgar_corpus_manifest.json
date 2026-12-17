@@ -1,12 +1,12 @@
 {
-  "manifest_version": "1.1",
-  "title": "qleric Leg 47.1 pinned public SEC EDGAR corpus (genuine filings, no proprietary files): 10-K/10-K/A restatement pairs + matched same-issuer credit packages + sequential 10-K/10-K/A/10-Q chains",
+  "manifest_version": "1.2",
+  "title": "qleric Leg 47.1 pinned public SEC EDGAR corpus (genuine filings, no proprietary files): 10-K/10-K/A restatement pairs + matched same-issuer credit packages + sequential 10-K/10-K/A/10-Q chains + v8 multi-instrument debt stacks (TALO/EQT/MKSI/LYB: Ex-10.1 credit agreement + Ex-4.x indenture/supplemental + 10-K/10-Q)",
   "generated_from": "SEC EDGAR Archives (www.sec.gov/Archives/edgar/data) via data.sec.gov submissions + efts.sec.gov full-text search",
   "deterministic_fetch": {
     "script": "evals/fetch_edgar_corpus.py",
     "user_agent": "qleric-eval research@example.com",
     "accept_encoding": "identity",
-    "notes": "Downloads each manifest URL in sorted order, verifies SHA-256 of the exact bytes; SEC fair-access rate limit respected (<=10 req/s). Sequential chains (sequential_chains[]) pin ordered multi-period filing sequences per issuer; the same URL reused across sections must carry the same SHA-256."
+    "notes": "Downloads each manifest URL in sorted order, verifies SHA-256 of the exact bytes; SEC fair-access rate limit respected (<=10 req/s). Sequential chains (sequential_chains[]) pin ordered multi-period filing sequences per issuer; the same URL reused across sections must carry the same SHA-256. SEC Archives HTML carries a rotating-hash bot-mitigation <script> tag injected before </body>; the fetcher strips that single tag before hashing and caching so pins are byte-deterministic (sha256/bytes describe the normalized bytes). debt_stacks[] reuse credit_packages URLs verbatim (same pin); new indenture URLs are pinned in debt_stacks only."
   },
   "restatement_pairs": [
     {
@@ -25,8 +25,8 @@
         "primary_document": "tsla-20241231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828025003063/tsla-20241231.htm",
         "filed_date": "2025-01-30",
-        "sha256": "9112fef9b8b52c60e171b93f858e924b132526de50f8e902e5bb1a0c942e21a0",
-        "bytes": 2596573
+        "sha256": "2a5dc10024afd96cf71f154c949759123c1da05715fb574866eaba6e1ec3bb18",
+        "bytes": 2596459
       },
       "amended": {
         "form": "10-K/A",
@@ -34,12 +34,12 @@
         "primary_document": "tm252787d2_10ka.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1318605/000110465925042659/tm252787d2_10ka.htm",
         "filed_date": "2025-04-30",
-        "sha256": "0cf9a4ef53a7cad71eaffed325510ee467b84031fcbc3033fcbc8f68ada677ed",
-        "bytes": 875024
+        "sha256": "c28e39f1152a8210d53b5f4265ee0562e8d0a7be586f1730318e34480fabaf6d",
+        "bytes": 874910
       },
       "accession_number": "0001104659-25-042659",
       "url": "https://www.sec.gov/Archives/edgar/data/1318605/000110465925042659/tm252787d2_10ka.htm",
-      "sha256": "0cf9a4ef53a7cad71eaffed325510ee467b84031fcbc3033fcbc8f68ada677ed"
+      "sha256": "c28e39f1152a8210d53b5f4265ee0562e8d0a7be586f1730318e34480fabaf6d"
     },
     {
       "pair_id": "edgar-pair-02",
@@ -57,8 +57,8 @@
         "primary_document": "tsla-20211231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1318605/000095017022000796/tsla-20211231.htm",
         "filed_date": "2022-02-07",
-        "sha256": "9242297ab5a1fbf4be3696001ce09d156f689072a426cbf0e612bb3cd5e1a4cc",
-        "bytes": 7899037
+        "sha256": "b4b87ccea4cf82a2548057e3b3fa633b0793b6312225846f08c20c9d051fd7c0",
+        "bytes": 7898923
       },
       "amended": {
         "form": "10-K/A",
@@ -66,12 +66,12 @@
         "primary_document": "tsla-10ka_20211231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1318605/000156459022016871/tsla-10ka_20211231.htm",
         "filed_date": "2022-05-02",
-        "sha256": "500203cabf8fbbeddea4689c24957dea4ea9c4e6b1ee94b9a54c50f17ad8a367",
-        "bytes": 2347393
+        "sha256": "94dacca382c34e072de4bce80a0c3b36893ae1da3a5e9959f3db315406a27eb6",
+        "bytes": 2347279
       },
       "accession_number": "0001564590-22-016871",
       "url": "https://www.sec.gov/Archives/edgar/data/1318605/000156459022016871/tsla-10ka_20211231.htm",
-      "sha256": "500203cabf8fbbeddea4689c24957dea4ea9c4e6b1ee94b9a54c50f17ad8a367"
+      "sha256": "94dacca382c34e072de4bce80a0c3b36893ae1da3a5e9959f3db315406a27eb6"
     },
     {
       "pair_id": "edgar-pair-03",
@@ -89,8 +89,8 @@
         "primary_document": "twlo-20211231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1447669/000144766922000049/twlo-20211231.htm",
         "filed_date": "2022-02-22",
-        "sha256": "e44d640567067fa1f6a59ab1f699e5772e81f8a4d484d3e180b01e2686c70ab5",
-        "bytes": 3120923
+        "sha256": "c4565eb0fa75e1962da965d3475bc770e590e8c667af8075e6ad7d1492cb7dad",
+        "bytes": 3120809
       },
       "amended": {
         "form": "10-K/A",
@@ -98,12 +98,12 @@
         "primary_document": "d338169d10ka.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1447669/000119312522115137/d338169d10ka.htm",
         "filed_date": "2022-04-22",
-        "sha256": "8189f2d31aba8f0cba57e5d1efdcbf80db537aea677bb47a88d0a390564bc675",
-        "bytes": 1060942
+        "sha256": "b2f06837e4404c5a321cf6643bc48c862b5b30557e4de4162eb130ec9788be94",
+        "bytes": 1060828
       },
       "accession_number": "0001193125-22-115137",
       "url": "https://www.sec.gov/Archives/edgar/data/1447669/000119312522115137/d338169d10ka.htm",
-      "sha256": "8189f2d31aba8f0cba57e5d1efdcbf80db537aea677bb47a88d0a390564bc675"
+      "sha256": "b2f06837e4404c5a321cf6643bc48c862b5b30557e4de4162eb130ec9788be94"
     },
     {
       "pair_id": "edgar-pair-04",
@@ -121,8 +121,8 @@
         "primary_document": "axon-20241231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1069183/000106918325000019/axon-20241231.htm",
         "filed_date": "2025-02-28",
-        "sha256": "7ea26e21b478de56c2f360fb5d6011d8d64d74855511538ad926d48570774418",
-        "bytes": 3325689
+        "sha256": "9dd2fb115809c040065ef7dd8d90873dacbf943a42b67995255cde8e21769bbb",
+        "bytes": 3325575
       },
       "amended": {
         "form": "10-K/A",
@@ -130,12 +130,12 @@
         "primary_document": "axon-20241231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1069183/000106918325000075/axon-20241231.htm",
         "filed_date": "2025-05-07",
-        "sha256": "78caa49b358dcdde494f94f1b302d99d4d813d414cde22b2c9fc2b17a3a58865",
-        "bytes": 3471573
+        "sha256": "38e04f9bbc7938798251af916db8f349031696d050188ad514b93fcd93172080",
+        "bytes": 3471459
       },
       "accession_number": "0001069183-25-000075",
       "url": "https://www.sec.gov/Archives/edgar/data/1069183/000106918325000075/axon-20241231.htm",
-      "sha256": "78caa49b358dcdde494f94f1b302d99d4d813d414cde22b2c9fc2b17a3a58865"
+      "sha256": "38e04f9bbc7938798251af916db8f349031696d050188ad514b93fcd93172080"
     },
     {
       "pair_id": "edgar-pair-05",
@@ -153,8 +153,8 @@
         "primary_document": "oxy-20221231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/797468/000079746823000011/oxy-20221231.htm",
         "filed_date": "2023-02-27",
-        "sha256": "c2301dd86099ab4fe5e7c5646681ca04b902092456b60fe67718b6545ef63af5",
-        "bytes": 5413719
+        "sha256": "b5ef3a44624dd340d2f5d0da0a85284a7a74ca237b5f039ec1e81014475e8815",
+        "bytes": 5413605
       },
       "amended": {
         "form": "10-K/A",
@@ -162,12 +162,12 @@
         "primary_document": "oxy-20221231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/797468/000079746823000031/oxy-20221231.htm",
         "filed_date": "2023-05-09",
-        "sha256": "989659f40dbcf5e02f3e9a7b823941ce4b6422f2d2a20a0e0feef7d6772631ad",
-        "bytes": 4179875
+        "sha256": "882eb6c1c9c4b11c52478363279ab8cac6113a61ed491ed223d0882ce087bbbf",
+        "bytes": 4179761
       },
       "accession_number": "0000797468-23-000031",
       "url": "https://www.sec.gov/Archives/edgar/data/797468/000079746823000031/oxy-20221231.htm",
-      "sha256": "989659f40dbcf5e02f3e9a7b823941ce4b6422f2d2a20a0e0feef7d6772631ad"
+      "sha256": "882eb6c1c9c4b11c52478363279ab8cac6113a61ed491ed223d0882ce087bbbf"
     },
     {
       "pair_id": "edgar-pair-06",
@@ -185,8 +185,8 @@
         "primary_document": "plug-20241231x10k.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1093691/000155837025002049/plug-20241231x10k.htm",
         "filed_date": "2025-03-03",
-        "sha256": "7bfa07987af63d7148ced64fae03eea5cf032b5094c825f7258b500f13d05bec",
-        "bytes": 4918759
+        "sha256": "fdb492ea40c8b76396b24262c806cc060dcd0be796f2e3b9e232d8e97bc40712",
+        "bytes": 4918645
       },
       "amended": {
         "form": "10-K/A",
@@ -194,12 +194,12 @@
         "primary_document": "plug-20241231x10ka.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1093691/000110465925042552/plug-20241231x10ka.htm",
         "filed_date": "2025-04-30",
-        "sha256": "5d528a6db64faf5e5dd49bf79d5ff7e7e1529e32d0c5e689f3af850121213858",
-        "bytes": 1269106
+        "sha256": "2434b5e0b58b80082c4c46cdffe29770b84abec9aa2fa34c749be18e26c3a1cb",
+        "bytes": 1268992
       },
       "accession_number": "0001104659-25-042552",
       "url": "https://www.sec.gov/Archives/edgar/data/1093691/000110465925042552/plug-20241231x10ka.htm",
-      "sha256": "5d528a6db64faf5e5dd49bf79d5ff7e7e1529e32d0c5e689f3af850121213858"
+      "sha256": "2434b5e0b58b80082c4c46cdffe29770b84abec9aa2fa34c749be18e26c3a1cb"
     },
     {
       "pair_id": "edgar-pair-07",
@@ -217,8 +217,8 @@
         "primary_document": "nvts-20241231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1821769/000182176925000021/nvts-20241231.htm",
         "filed_date": "2025-03-19",
-        "sha256": "f86d6db28d73e6ccfec9ff15295f5bf88cd1a7df1e2a03267f0e7c3f1fb93206",
-        "bytes": 1601089
+        "sha256": "b019a435c02562a2c9165d68894b73aa2f3e651670104b6f72a11ba3c0ebfb4a",
+        "bytes": 1600975
       },
       "amended": {
         "form": "10-K/A",
@@ -226,12 +226,12 @@
         "primary_document": "nvts-20241231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1821769/000182176925000059/nvts-20241231.htm",
         "filed_date": "2025-05-01",
-        "sha256": "0b987477271973ac0a3f5de559d1e500695c2f60701908770d57b09df0f32626",
-        "bytes": 468791
+        "sha256": "f52ab81cb1b21688708358cfe32f297f3403869b427f0aebeb446286ceef1b1f",
+        "bytes": 468677
       },
       "accession_number": "0001821769-25-000059",
       "url": "https://www.sec.gov/Archives/edgar/data/1821769/000182176925000059/nvts-20241231.htm",
-      "sha256": "0b987477271973ac0a3f5de559d1e500695c2f60701908770d57b09df0f32626"
+      "sha256": "f52ab81cb1b21688708358cfe32f297f3403869b427f0aebeb446286ceef1b1f"
     },
     {
       "pair_id": "edgar-pair-08",
@@ -249,8 +249,8 @@
         "primary_document": "shop-20241231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000012/shop-20241231.htm",
         "filed_date": "2025-02-11",
-        "sha256": "d03dfc9952218600833039ef8de2a8349ec5b23a6a77830e20a78e4a2b8b946a",
-        "bytes": 2567149
+        "sha256": "f64a0ac30b43e5c15ba738a30be31587f13e6a0e5aeaedd33046ac54199b9f20",
+        "bytes": 2567035
       },
       "amended": {
         "form": "10-K/A",
@@ -258,12 +258,12 @@
         "primary_document": "shop-20241231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000039/shop-20241231.htm",
         "filed_date": "2025-04-29",
-        "sha256": "a10a98b33f985015adb5a483d57dcfd35cc0c87a51d2f6fcd0476107710edf2f",
-        "bytes": 750279
+        "sha256": "db012fd0734c9aef73b558c872cfedd7676d42074afdc8fa419d943f2ee2fd1a",
+        "bytes": 750165
       },
       "accession_number": "0001594805-25-000039",
       "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000039/shop-20241231.htm",
-      "sha256": "a10a98b33f985015adb5a483d57dcfd35cc0c87a51d2f6fcd0476107710edf2f"
+      "sha256": "db012fd0734c9aef73b558c872cfedd7676d42074afdc8fa419d943f2ee2fd1a"
     },
     {
       "pair_id": "edgar-pair-09",
@@ -281,8 +281,8 @@
         "primary_document": "cloud-20251231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1477333/000147733326000016/cloud-20251231.htm",
         "filed_date": "2026-02-26",
-        "sha256": "f746e4215141f23a67874a0ed119eb7e4ba3132ce225695b03eb5483d8b6fdee",
-        "bytes": 2600804
+        "sha256": "b2e19963a1e3df97eb84d21d1c65b49a660a9e7ebab3f3a052e101a46fae18a0",
+        "bytes": 2600690
       },
       "amended": {
         "form": "10-K/A",
@@ -290,12 +290,12 @@
         "primary_document": "cloud-20251231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1477333/000147733326000026/cloud-20251231.htm",
         "filed_date": "2026-04-29",
-        "sha256": "a2100a4c0e88a9610d3d698133d1b2644b455680e5eb793889d607323621b13d",
-        "bytes": 777527
+        "sha256": "b709871d60b6d0ad775be8a36e55b345561f936129c14b86ac6c42c214a44cdc",
+        "bytes": 777413
       },
       "accession_number": "0001477333-26-000026",
       "url": "https://www.sec.gov/Archives/edgar/data/1477333/000147733326000026/cloud-20251231.htm",
-      "sha256": "a2100a4c0e88a9610d3d698133d1b2644b455680e5eb793889d607323621b13d"
+      "sha256": "b709871d60b6d0ad775be8a36e55b345561f936129c14b86ac6c42c214a44cdc"
     },
     {
       "pair_id": "edgar-pair-10",
@@ -313,8 +313,8 @@
         "primary_document": "hood-20251231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000023/hood-20251231.htm",
         "filed_date": "2026-02-18",
-        "sha256": "de662fc4b490e678d7d368ac94d5b75f98cb487596f0cba3b999aff0684cd17b",
-        "bytes": 3298382
+        "sha256": "308bcc5a5d24984c42a1f0bfbb4897d1c24fd623a3df3d823d0e62cc7a5924a7",
+        "bytes": 3298268
       },
       "amended": {
         "form": "10-K/A",
@@ -322,12 +322,12 @@
         "primary_document": "hood-20251231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000029/hood-20251231.htm",
         "filed_date": "2026-02-20",
-        "sha256": "7e25badff44a9832f7446d4b7e4fc3969129e8429721bcc8d14b45112fc70e25",
-        "bytes": 3294817
+        "sha256": "50837fbd69d252fc6f80171ae4d6687b0e81ddf41365cf107bc1b7f2e380f8ba",
+        "bytes": 3294703
       },
       "accession_number": "0001783879-26-000029",
       "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000029/hood-20251231.htm",
-      "sha256": "7e25badff44a9832f7446d4b7e4fc3969129e8429721bcc8d14b45112fc70e25"
+      "sha256": "50837fbd69d252fc6f80171ae4d6687b0e81ddf41365cf107bc1b7f2e380f8ba"
     },
     {
       "pair_id": "edgar-pair-11",
@@ -345,8 +345,8 @@
         "primary_document": "dash-20251231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000013/dash-20251231.htm",
         "filed_date": "2026-02-18",
-        "sha256": "8d2f5ed441d47b558f276110be003198ce03c5692ba81a9cf2e782a9c00774ff",
-        "bytes": 2626713
+        "sha256": "35a8e226943482bf94400ba000fa7370f05ff59fed9aec301ac4f622ad119b9f",
+        "bytes": 2626599
       },
       "amended": {
         "form": "10-K/A",
@@ -354,12 +354,12 @@
         "primary_document": "dash-20251231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000035/dash-20251231.htm",
         "filed_date": "2026-05-06",
-        "sha256": "5c691ceeba91cbf6816447f60839aaaa4b4e36264682293a0021811a3024f67f",
-        "bytes": 1696694
+        "sha256": "ec04ed63f0b6dda244bac525631be9fc11f71953ecb7ab88e3e00539f79e8ee9",
+        "bytes": 1696580
       },
       "accession_number": "0001792789-26-000035",
       "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000035/dash-20251231.htm",
-      "sha256": "5c691ceeba91cbf6816447f60839aaaa4b4e36264682293a0021811a3024f67f"
+      "sha256": "ec04ed63f0b6dda244bac525631be9fc11f71953ecb7ab88e3e00539f79e8ee9"
     },
     {
       "pair_id": "edgar-pair-12",
@@ -377,8 +377,8 @@
         "primary_document": "amgn-12312019x10kq42019.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/318154/000031815420000017/amgn-12312019x10kq42019.htm",
         "filed_date": "2020-02-12",
-        "sha256": "b35768dad6c0d5c4f2905ce306d8413a9e546e80b298424abbf7ba50b8534af9",
-        "bytes": 4740769
+        "sha256": "7615fce2330a27d076c6046cd51645c856d4c42f6541570a3c503bf297338f99",
+        "bytes": 4740655
       },
       "amended": {
         "form": "10-K/A",
@@ -386,12 +386,12 @@
         "primary_document": "amgn-12312019x10kq420191.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/318154/000031815420000019/amgn-12312019x10kq420191.htm",
         "filed_date": "2020-02-13",
-        "sha256": "4f9072887c39ae69a43dc4292ae1c3a037fff102141de5295410e8b0a268ef64",
-        "bytes": 59034
+        "sha256": "2417da132a8275a6656611f4cac043fbc1ea0ec8680b7aad75ea72796308ea82",
+        "bytes": 58920
       },
       "accession_number": "0000318154-20-000019",
       "url": "https://www.sec.gov/Archives/edgar/data/318154/000031815420000019/amgn-12312019x10kq420191.htm",
-      "sha256": "4f9072887c39ae69a43dc4292ae1c3a037fff102141de5295410e8b0a268ef64"
+      "sha256": "2417da132a8275a6656611f4cac043fbc1ea0ec8680b7aad75ea72796308ea82"
     },
     {
       "pair_id": "edgar-pair-13",
@@ -409,8 +409,8 @@
         "primary_document": "a2018form10-k.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/882095/000088209519000006/a2018form10-k.htm",
         "filed_date": "2019-02-26",
-        "sha256": "984c611f723d67095a41b7843f092fa02d2e2d28d43cc241c21c69e1a38422c6",
-        "bytes": 3259313
+        "sha256": "be594a91a5156cb93adccfac6e44072d64863c0235f38c45eb45db4f25d61413",
+        "bytes": 3259199
       },
       "amended": {
         "form": "10-K/A",
@@ -418,12 +418,12 @@
         "primary_document": "a2018form10-ka.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/882095/000088209519000008/a2018form10-ka.htm",
         "filed_date": "2019-04-18",
-        "sha256": "0c6ec87cb246cb1842266c8c5a75373a73be93a2392de5cb79d456b8371c06d5",
-        "bytes": 213767
+        "sha256": "a18d8a0126e1c0418518b3fe615a1d3310801bdcf90d35654737ab9b59b37a5b",
+        "bytes": 213653
       },
       "accession_number": "0000882095-19-000008",
       "url": "https://www.sec.gov/Archives/edgar/data/882095/000088209519000008/a2018form10-ka.htm",
-      "sha256": "0c6ec87cb246cb1842266c8c5a75373a73be93a2392de5cb79d456b8371c06d5"
+      "sha256": "a18d8a0126e1c0418518b3fe615a1d3310801bdcf90d35654737ab9b59b37a5b"
     },
     {
       "pair_id": "edgar-pair-14",
@@ -441,8 +441,8 @@
         "primary_document": "cdns-20210102.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/813672/000081367221000009/cdns-20210102.htm",
         "filed_date": "2021-02-22",
-        "sha256": "aaa774c4406d2adb468bcce70debca03c7913b3dd486324537436717a6227edb",
-        "bytes": 2694256
+        "sha256": "bc64d0d0097846d9015442f4e0baca567e7a306bc0a9047abb7c9efbbd6ef51c",
+        "bytes": 2694142
       },
       "amended": {
         "form": "10-K/A",
@@ -450,12 +450,12 @@
         "primary_document": "cdns-20210102.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/813672/000081367221000021/cdns-20210102.htm",
         "filed_date": "2021-05-14",
-        "sha256": "fbe45fa160d74e841daa277feaa92d3d88adb932e410fec8b85127f80a397318",
-        "bytes": 2008908
+        "sha256": "64b568909d2d72efb2724e29147f651d26aaba0ee31d24645de35f6ce06a0698",
+        "bytes": 2008794
       },
       "accession_number": "0000813672-21-000021",
       "url": "https://www.sec.gov/Archives/edgar/data/813672/000081367221000021/cdns-20210102.htm",
-      "sha256": "fbe45fa160d74e841daa277feaa92d3d88adb932e410fec8b85127f80a397318"
+      "sha256": "64b568909d2d72efb2724e29147f651d26aaba0ee31d24645de35f6ce06a0698"
     },
     {
       "pair_id": "edgar-pair-15",
@@ -473,8 +473,8 @@
         "primary_document": "shak-20221228.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1620533/000162053323000015/shak-20221228.htm",
         "filed_date": "2023-02-23",
-        "sha256": "1c5349abae642738b465b92126bdde8d612ca7f7606249297c826f7f8f0fd57a",
-        "bytes": 3377622
+        "sha256": "cfb0df29d626b9e6475fa1a06b1787f94758d74f9e40dd05f1e9110d0b00ce49",
+        "bytes": 3377508
       },
       "amended": {
         "form": "10-K/A",
@@ -482,12 +482,12 @@
         "primary_document": "shak-20221228.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1620533/000162053323000030/shak-20221228.htm",
         "filed_date": "2023-04-27",
-        "sha256": "6275907fe4fc68cf01c7e16ab789016e0713eddfa280d25ff817558d2c14302a",
-        "bytes": 658114
+        "sha256": "274f02ddb56709355923d063944a637b187c54a652befe751b0d50f34ed3862c",
+        "bytes": 658000
       },
       "accession_number": "0001620533-23-000030",
       "url": "https://www.sec.gov/Archives/edgar/data/1620533/000162053323000030/shak-20221228.htm",
-      "sha256": "6275907fe4fc68cf01c7e16ab789016e0713eddfa280d25ff817558d2c14302a"
+      "sha256": "274f02ddb56709355923d063944a637b187c54a652befe751b0d50f34ed3862c"
     },
     {
       "pair_id": "edgar-pair-16",
@@ -505,8 +505,8 @@
         "primary_document": "tdg-20210930.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1260221/000126022121000134/tdg-20210930.htm",
         "filed_date": "2021-11-16",
-        "sha256": "06cbd68f48fe7951582231b1160faf308736e2577e66b020ee4b9cc415026b8e",
-        "bytes": 4507466
+        "sha256": "b05be6dfe511664f4c4a43a257ccc2b861489d0c98ecbddb25007c7dffcf4183",
+        "bytes": 4507352
       },
       "amended": {
         "form": "10-K/A",
@@ -514,12 +514,12 @@
         "primary_document": "tdg-20210930.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1260221/000126022122000004/tdg-20210930.htm",
         "filed_date": "2022-01-28",
-        "sha256": "c788eea59ee31c3c2b6bb4e4835650ad6225facac3fa2a12c3c7baae212289bf",
-        "bytes": 1128328
+        "sha256": "80726de592fe79c189eb349698c3bd4ce0527833fccb2dd7310a5c8cfbc6de76",
+        "bytes": 1128214
       },
       "accession_number": "0001260221-22-000004",
       "url": "https://www.sec.gov/Archives/edgar/data/1260221/000126022122000004/tdg-20210930.htm",
-      "sha256": "c788eea59ee31c3c2b6bb4e4835650ad6225facac3fa2a12c3c7baae212289bf"
+      "sha256": "80726de592fe79c189eb349698c3bd4ce0527833fccb2dd7310a5c8cfbc6de76"
     },
     {
       "pair_id": "edgar-pair-17",
@@ -537,8 +537,8 @@
         "primary_document": "tm211742d1_10k.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1811210/000110465921036537/tm211742d1_10k.htm",
         "filed_date": "2021-03-16",
-        "sha256": "fc2f5e7691224f29d168b2c2363e3859e9147f99dd6593333079b287ced2eb0c",
-        "bytes": 817505
+        "sha256": "30e373d23d1476d8547ab7d34a1adb94a584a5a16cd2068cb67b9774a053dc22",
+        "bytes": 817391
       },
       "amended": {
         "form": "10-K/A",
@@ -546,12 +546,12 @@
         "primary_document": "tm2116246d1_10ka.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1811210/000110465921067004/tm2116246d1_10ka.htm",
         "filed_date": "2021-05-14",
-        "sha256": "6f7e40b69c4ab6b4741bca0390c669cc03861c400588304988eec3983175be24",
-        "bytes": 1023892
+        "sha256": "e4b714ee4b63eade63eee5b58ff5e509484568a683aa29e2d3fa61d15c225e47",
+        "bytes": 1023778
       },
       "accession_number": "0001104659-21-067004",
       "url": "https://www.sec.gov/Archives/edgar/data/1811210/000110465921067004/tm2116246d1_10ka.htm",
-      "sha256": "6f7e40b69c4ab6b4741bca0390c669cc03861c400588304988eec3983175be24"
+      "sha256": "e4b714ee4b63eade63eee5b58ff5e509484568a683aa29e2d3fa61d15c225e47"
     },
     {
       "pair_id": "edgar-pair-18",
@@ -569,8 +569,8 @@
         "primary_document": "bill-20220630.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1786352/000178635222000017/bill-20220630.htm",
         "filed_date": "2022-08-22",
-        "sha256": "429c8f5eb5478ba2c786675dfa657db854be55868c7edbe91cff84af7b418ab0",
-        "bytes": 3308433
+        "sha256": "b41fd8ed22db0e68c3053b1d97053a773994800c73296355371f9c534c64b694",
+        "bytes": 3308319
       },
       "amended": {
         "form": "10-K/A",
@@ -578,12 +578,12 @@
         "primary_document": "bill-20220630.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1786352/000178635223000037/bill-20220630.htm",
         "filed_date": "2023-05-26",
-        "sha256": "b7a0db8cfaa80942ecff598336b9a82a3d69b41a67d9b1e9057c39ebaccfffcb",
-        "bytes": 2477059
+        "sha256": "9d740dcf870175ff72bcea6d72a13c22531e044a67429d33068468cd13c606d8",
+        "bytes": 2476945
       },
       "accession_number": "0001786352-23-000037",
       "url": "https://www.sec.gov/Archives/edgar/data/1786352/000178635223000037/bill-20220630.htm",
-      "sha256": "b7a0db8cfaa80942ecff598336b9a82a3d69b41a67d9b1e9057c39ebaccfffcb"
+      "sha256": "9d740dcf870175ff72bcea6d72a13c22531e044a67429d33068468cd13c606d8"
     }
   ],
   "pairs": [
@@ -603,8 +603,8 @@
         "primary_document": "tsla-20241231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828025003063/tsla-20241231.htm",
         "filed_date": "2025-01-30",
-        "sha256": "9112fef9b8b52c60e171b93f858e924b132526de50f8e902e5bb1a0c942e21a0",
-        "bytes": 2596573
+        "sha256": "2a5dc10024afd96cf71f154c949759123c1da05715fb574866eaba6e1ec3bb18",
+        "bytes": 2596459
       },
       "amended": {
         "form": "10-K/A",
@@ -612,12 +612,12 @@
         "primary_document": "tm252787d2_10ka.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1318605/000110465925042659/tm252787d2_10ka.htm",
         "filed_date": "2025-04-30",
-        "sha256": "0cf9a4ef53a7cad71eaffed325510ee467b84031fcbc3033fcbc8f68ada677ed",
-        "bytes": 875024
+        "sha256": "c28e39f1152a8210d53b5f4265ee0562e8d0a7be586f1730318e34480fabaf6d",
+        "bytes": 874910
       },
       "accession_number": "0001104659-25-042659",
       "url": "https://www.sec.gov/Archives/edgar/data/1318605/000110465925042659/tm252787d2_10ka.htm",
-      "sha256": "0cf9a4ef53a7cad71eaffed325510ee467b84031fcbc3033fcbc8f68ada677ed"
+      "sha256": "c28e39f1152a8210d53b5f4265ee0562e8d0a7be586f1730318e34480fabaf6d"
     },
     {
       "pair_id": "edgar-pair-02",
@@ -635,8 +635,8 @@
         "primary_document": "tsla-20211231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1318605/000095017022000796/tsla-20211231.htm",
         "filed_date": "2022-02-07",
-        "sha256": "9242297ab5a1fbf4be3696001ce09d156f689072a426cbf0e612bb3cd5e1a4cc",
-        "bytes": 7899037
+        "sha256": "b4b87ccea4cf82a2548057e3b3fa633b0793b6312225846f08c20c9d051fd7c0",
+        "bytes": 7898923
       },
       "amended": {
         "form": "10-K/A",
@@ -644,12 +644,12 @@
         "primary_document": "tsla-10ka_20211231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1318605/000156459022016871/tsla-10ka_20211231.htm",
         "filed_date": "2022-05-02",
-        "sha256": "500203cabf8fbbeddea4689c24957dea4ea9c4e6b1ee94b9a54c50f17ad8a367",
-        "bytes": 2347393
+        "sha256": "94dacca382c34e072de4bce80a0c3b36893ae1da3a5e9959f3db315406a27eb6",
+        "bytes": 2347279
       },
       "accession_number": "0001564590-22-016871",
       "url": "https://www.sec.gov/Archives/edgar/data/1318605/000156459022016871/tsla-10ka_20211231.htm",
-      "sha256": "500203cabf8fbbeddea4689c24957dea4ea9c4e6b1ee94b9a54c50f17ad8a367"
+      "sha256": "94dacca382c34e072de4bce80a0c3b36893ae1da3a5e9959f3db315406a27eb6"
     },
     {
       "pair_id": "edgar-pair-03",
@@ -667,8 +667,8 @@
         "primary_document": "twlo-20211231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1447669/000144766922000049/twlo-20211231.htm",
         "filed_date": "2022-02-22",
-        "sha256": "e44d640567067fa1f6a59ab1f699e5772e81f8a4d484d3e180b01e2686c70ab5",
-        "bytes": 3120923
+        "sha256": "c4565eb0fa75e1962da965d3475bc770e590e8c667af8075e6ad7d1492cb7dad",
+        "bytes": 3120809
       },
       "amended": {
         "form": "10-K/A",
@@ -676,12 +676,12 @@
         "primary_document": "d338169d10ka.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1447669/000119312522115137/d338169d10ka.htm",
         "filed_date": "2022-04-22",
-        "sha256": "8189f2d31aba8f0cba57e5d1efdcbf80db537aea677bb47a88d0a390564bc675",
-        "bytes": 1060942
+        "sha256": "b2f06837e4404c5a321cf6643bc48c862b5b30557e4de4162eb130ec9788be94",
+        "bytes": 1060828
       },
       "accession_number": "0001193125-22-115137",
       "url": "https://www.sec.gov/Archives/edgar/data/1447669/000119312522115137/d338169d10ka.htm",
-      "sha256": "8189f2d31aba8f0cba57e5d1efdcbf80db537aea677bb47a88d0a390564bc675"
+      "sha256": "b2f06837e4404c5a321cf6643bc48c862b5b30557e4de4162eb130ec9788be94"
     },
     {
       "pair_id": "edgar-pair-04",
@@ -699,8 +699,8 @@
         "primary_document": "axon-20241231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1069183/000106918325000019/axon-20241231.htm",
         "filed_date": "2025-02-28",
-        "sha256": "7ea26e21b478de56c2f360fb5d6011d8d64d74855511538ad926d48570774418",
-        "bytes": 3325689
+        "sha256": "9dd2fb115809c040065ef7dd8d90873dacbf943a42b67995255cde8e21769bbb",
+        "bytes": 3325575
       },
       "amended": {
         "form": "10-K/A",
@@ -708,12 +708,12 @@
         "primary_document": "axon-20241231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1069183/000106918325000075/axon-20241231.htm",
         "filed_date": "2025-05-07",
-        "sha256": "78caa49b358dcdde494f94f1b302d99d4d813d414cde22b2c9fc2b17a3a58865",
-        "bytes": 3471573
+        "sha256": "38e04f9bbc7938798251af916db8f349031696d050188ad514b93fcd93172080",
+        "bytes": 3471459
       },
       "accession_number": "0001069183-25-000075",
       "url": "https://www.sec.gov/Archives/edgar/data/1069183/000106918325000075/axon-20241231.htm",
-      "sha256": "78caa49b358dcdde494f94f1b302d99d4d813d414cde22b2c9fc2b17a3a58865"
+      "sha256": "38e04f9bbc7938798251af916db8f349031696d050188ad514b93fcd93172080"
     },
     {
       "pair_id": "edgar-pair-05",
@@ -731,8 +731,8 @@
         "primary_document": "oxy-20221231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/797468/000079746823000011/oxy-20221231.htm",
         "filed_date": "2023-02-27",
-        "sha256": "c2301dd86099ab4fe5e7c5646681ca04b902092456b60fe67718b6545ef63af5",
-        "bytes": 5413719
+        "sha256": "b5ef3a44624dd340d2f5d0da0a85284a7a74ca237b5f039ec1e81014475e8815",
+        "bytes": 5413605
       },
       "amended": {
         "form": "10-K/A",
@@ -740,12 +740,12 @@
         "primary_document": "oxy-20221231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/797468/000079746823000031/oxy-20221231.htm",
         "filed_date": "2023-05-09",
-        "sha256": "989659f40dbcf5e02f3e9a7b823941ce4b6422f2d2a20a0e0feef7d6772631ad",
-        "bytes": 4179875
+        "sha256": "882eb6c1c9c4b11c52478363279ab8cac6113a61ed491ed223d0882ce087bbbf",
+        "bytes": 4179761
       },
       "accession_number": "0000797468-23-000031",
       "url": "https://www.sec.gov/Archives/edgar/data/797468/000079746823000031/oxy-20221231.htm",
-      "sha256": "989659f40dbcf5e02f3e9a7b823941ce4b6422f2d2a20a0e0feef7d6772631ad"
+      "sha256": "882eb6c1c9c4b11c52478363279ab8cac6113a61ed491ed223d0882ce087bbbf"
     },
     {
       "pair_id": "edgar-pair-06",
@@ -763,8 +763,8 @@
         "primary_document": "plug-20241231x10k.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1093691/000155837025002049/plug-20241231x10k.htm",
         "filed_date": "2025-03-03",
-        "sha256": "7bfa07987af63d7148ced64fae03eea5cf032b5094c825f7258b500f13d05bec",
-        "bytes": 4918759
+        "sha256": "fdb492ea40c8b76396b24262c806cc060dcd0be796f2e3b9e232d8e97bc40712",
+        "bytes": 4918645
       },
       "amended": {
         "form": "10-K/A",
@@ -772,12 +772,12 @@
         "primary_document": "plug-20241231x10ka.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1093691/000110465925042552/plug-20241231x10ka.htm",
         "filed_date": "2025-04-30",
-        "sha256": "5d528a6db64faf5e5dd49bf79d5ff7e7e1529e32d0c5e689f3af850121213858",
-        "bytes": 1269106
+        "sha256": "2434b5e0b58b80082c4c46cdffe29770b84abec9aa2fa34c749be18e26c3a1cb",
+        "bytes": 1268992
       },
       "accession_number": "0001104659-25-042552",
       "url": "https://www.sec.gov/Archives/edgar/data/1093691/000110465925042552/plug-20241231x10ka.htm",
-      "sha256": "5d528a6db64faf5e5dd49bf79d5ff7e7e1529e32d0c5e689f3af850121213858"
+      "sha256": "2434b5e0b58b80082c4c46cdffe29770b84abec9aa2fa34c749be18e26c3a1cb"
     },
     {
       "pair_id": "edgar-pair-07",
@@ -795,8 +795,8 @@
         "primary_document": "nvts-20241231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1821769/000182176925000021/nvts-20241231.htm",
         "filed_date": "2025-03-19",
-        "sha256": "f86d6db28d73e6ccfec9ff15295f5bf88cd1a7df1e2a03267f0e7c3f1fb93206",
-        "bytes": 1601089
+        "sha256": "b019a435c02562a2c9165d68894b73aa2f3e651670104b6f72a11ba3c0ebfb4a",
+        "bytes": 1600975
       },
       "amended": {
         "form": "10-K/A",
@@ -804,12 +804,12 @@
         "primary_document": "nvts-20241231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1821769/000182176925000059/nvts-20241231.htm",
         "filed_date": "2025-05-01",
-        "sha256": "0b987477271973ac0a3f5de559d1e500695c2f60701908770d57b09df0f32626",
-        "bytes": 468791
+        "sha256": "f52ab81cb1b21688708358cfe32f297f3403869b427f0aebeb446286ceef1b1f",
+        "bytes": 468677
       },
       "accession_number": "0001821769-25-000059",
       "url": "https://www.sec.gov/Archives/edgar/data/1821769/000182176925000059/nvts-20241231.htm",
-      "sha256": "0b987477271973ac0a3f5de559d1e500695c2f60701908770d57b09df0f32626"
+      "sha256": "f52ab81cb1b21688708358cfe32f297f3403869b427f0aebeb446286ceef1b1f"
     },
     {
       "pair_id": "edgar-pair-08",
@@ -827,8 +827,8 @@
         "primary_document": "shop-20241231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000012/shop-20241231.htm",
         "filed_date": "2025-02-11",
-        "sha256": "d03dfc9952218600833039ef8de2a8349ec5b23a6a77830e20a78e4a2b8b946a",
-        "bytes": 2567149
+        "sha256": "f64a0ac30b43e5c15ba738a30be31587f13e6a0e5aeaedd33046ac54199b9f20",
+        "bytes": 2567035
       },
       "amended": {
         "form": "10-K/A",
@@ -836,12 +836,12 @@
         "primary_document": "shop-20241231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000039/shop-20241231.htm",
         "filed_date": "2025-04-29",
-        "sha256": "a10a98b33f985015adb5a483d57dcfd35cc0c87a51d2f6fcd0476107710edf2f",
-        "bytes": 750279
+        "sha256": "db012fd0734c9aef73b558c872cfedd7676d42074afdc8fa419d943f2ee2fd1a",
+        "bytes": 750165
       },
       "accession_number": "0001594805-25-000039",
       "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000039/shop-20241231.htm",
-      "sha256": "a10a98b33f985015adb5a483d57dcfd35cc0c87a51d2f6fcd0476107710edf2f"
+      "sha256": "db012fd0734c9aef73b558c872cfedd7676d42074afdc8fa419d943f2ee2fd1a"
     },
     {
       "pair_id": "edgar-pair-09",
@@ -859,8 +859,8 @@
         "primary_document": "cloud-20251231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1477333/000147733326000016/cloud-20251231.htm",
         "filed_date": "2026-02-26",
-        "sha256": "f746e4215141f23a67874a0ed119eb7e4ba3132ce225695b03eb5483d8b6fdee",
-        "bytes": 2600804
+        "sha256": "b2e19963a1e3df97eb84d21d1c65b49a660a9e7ebab3f3a052e101a46fae18a0",
+        "bytes": 2600690
       },
       "amended": {
         "form": "10-K/A",
@@ -868,12 +868,12 @@
         "primary_document": "cloud-20251231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1477333/000147733326000026/cloud-20251231.htm",
         "filed_date": "2026-04-29",
-        "sha256": "a2100a4c0e88a9610d3d698133d1b2644b455680e5eb793889d607323621b13d",
-        "bytes": 777527
+        "sha256": "b709871d60b6d0ad775be8a36e55b345561f936129c14b86ac6c42c214a44cdc",
+        "bytes": 777413
       },
       "accession_number": "0001477333-26-000026",
       "url": "https://www.sec.gov/Archives/edgar/data/1477333/000147733326000026/cloud-20251231.htm",
-      "sha256": "a2100a4c0e88a9610d3d698133d1b2644b455680e5eb793889d607323621b13d"
+      "sha256": "b709871d60b6d0ad775be8a36e55b345561f936129c14b86ac6c42c214a44cdc"
     },
     {
       "pair_id": "edgar-pair-10",
@@ -891,8 +891,8 @@
         "primary_document": "hood-20251231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000023/hood-20251231.htm",
         "filed_date": "2026-02-18",
-        "sha256": "de662fc4b490e678d7d368ac94d5b75f98cb487596f0cba3b999aff0684cd17b",
-        "bytes": 3298382
+        "sha256": "308bcc5a5d24984c42a1f0bfbb4897d1c24fd623a3df3d823d0e62cc7a5924a7",
+        "bytes": 3298268
       },
       "amended": {
         "form": "10-K/A",
@@ -900,12 +900,12 @@
         "primary_document": "hood-20251231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000029/hood-20251231.htm",
         "filed_date": "2026-02-20",
-        "sha256": "7e25badff44a9832f7446d4b7e4fc3969129e8429721bcc8d14b45112fc70e25",
-        "bytes": 3294817
+        "sha256": "50837fbd69d252fc6f80171ae4d6687b0e81ddf41365cf107bc1b7f2e380f8ba",
+        "bytes": 3294703
       },
       "accession_number": "0001783879-26-000029",
       "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000029/hood-20251231.htm",
-      "sha256": "7e25badff44a9832f7446d4b7e4fc3969129e8429721bcc8d14b45112fc70e25"
+      "sha256": "50837fbd69d252fc6f80171ae4d6687b0e81ddf41365cf107bc1b7f2e380f8ba"
     },
     {
       "pair_id": "edgar-pair-11",
@@ -923,8 +923,8 @@
         "primary_document": "dash-20251231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000013/dash-20251231.htm",
         "filed_date": "2026-02-18",
-        "sha256": "8d2f5ed441d47b558f276110be003198ce03c5692ba81a9cf2e782a9c00774ff",
-        "bytes": 2626713
+        "sha256": "35a8e226943482bf94400ba000fa7370f05ff59fed9aec301ac4f622ad119b9f",
+        "bytes": 2626599
       },
       "amended": {
         "form": "10-K/A",
@@ -932,12 +932,12 @@
         "primary_document": "dash-20251231.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000035/dash-20251231.htm",
         "filed_date": "2026-05-06",
-        "sha256": "5c691ceeba91cbf6816447f60839aaaa4b4e36264682293a0021811a3024f67f",
-        "bytes": 1696694
+        "sha256": "ec04ed63f0b6dda244bac525631be9fc11f71953ecb7ab88e3e00539f79e8ee9",
+        "bytes": 1696580
       },
       "accession_number": "0001792789-26-000035",
       "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000035/dash-20251231.htm",
-      "sha256": "5c691ceeba91cbf6816447f60839aaaa4b4e36264682293a0021811a3024f67f"
+      "sha256": "ec04ed63f0b6dda244bac525631be9fc11f71953ecb7ab88e3e00539f79e8ee9"
     },
     {
       "pair_id": "edgar-pair-12",
@@ -955,8 +955,8 @@
         "primary_document": "amgn-12312019x10kq42019.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/318154/000031815420000017/amgn-12312019x10kq42019.htm",
         "filed_date": "2020-02-12",
-        "sha256": "b35768dad6c0d5c4f2905ce306d8413a9e546e80b298424abbf7ba50b8534af9",
-        "bytes": 4740769
+        "sha256": "7615fce2330a27d076c6046cd51645c856d4c42f6541570a3c503bf297338f99",
+        "bytes": 4740655
       },
       "amended": {
         "form": "10-K/A",
@@ -964,12 +964,12 @@
         "primary_document": "amgn-12312019x10kq420191.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/318154/000031815420000019/amgn-12312019x10kq420191.htm",
         "filed_date": "2020-02-13",
-        "sha256": "4f9072887c39ae69a43dc4292ae1c3a037fff102141de5295410e8b0a268ef64",
-        "bytes": 59034
+        "sha256": "2417da132a8275a6656611f4cac043fbc1ea0ec8680b7aad75ea72796308ea82",
+        "bytes": 58920
       },
       "accession_number": "0000318154-20-000019",
       "url": "https://www.sec.gov/Archives/edgar/data/318154/000031815420000019/amgn-12312019x10kq420191.htm",
-      "sha256": "4f9072887c39ae69a43dc4292ae1c3a037fff102141de5295410e8b0a268ef64"
+      "sha256": "2417da132a8275a6656611f4cac043fbc1ea0ec8680b7aad75ea72796308ea82"
     },
     {
       "pair_id": "edgar-pair-13",
@@ -987,8 +987,8 @@
         "primary_document": "a2018form10-k.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/882095/000088209519000006/a2018form10-k.htm",
         "filed_date": "2019-02-26",
-        "sha256": "984c611f723d67095a41b7843f092fa02d2e2d28d43cc241c21c69e1a38422c6",
-        "bytes": 3259313
+        "sha256": "be594a91a5156cb93adccfac6e44072d64863c0235f38c45eb45db4f25d61413",
+        "bytes": 3259199
       },
       "amended": {
         "form": "10-K/A",
@@ -996,12 +996,12 @@
         "primary_document": "a2018form10-ka.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/882095/000088209519000008/a2018form10-ka.htm",
         "filed_date": "2019-04-18",
-        "sha256": "0c6ec87cb246cb1842266c8c5a75373a73be93a2392de5cb79d456b8371c06d5",
-        "bytes": 213767
+        "sha256": "a18d8a0126e1c0418518b3fe615a1d3310801bdcf90d35654737ab9b59b37a5b",
+        "bytes": 213653
       },
       "accession_number": "0000882095-19-000008",
       "url": "https://www.sec.gov/Archives/edgar/data/882095/000088209519000008/a2018form10-ka.htm",
-      "sha256": "0c6ec87cb246cb1842266c8c5a75373a73be93a2392de5cb79d456b8371c06d5"
+      "sha256": "a18d8a0126e1c0418518b3fe615a1d3310801bdcf90d35654737ab9b59b37a5b"
     },
     {
       "pair_id": "edgar-pair-14",
@@ -1019,8 +1019,8 @@
         "primary_document": "cdns-20210102.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/813672/000081367221000009/cdns-20210102.htm",
         "filed_date": "2021-02-22",
-        "sha256": "aaa774c4406d2adb468bcce70debca03c7913b3dd486324537436717a6227edb",
-        "bytes": 2694256
+        "sha256": "bc64d0d0097846d9015442f4e0baca567e7a306bc0a9047abb7c9efbbd6ef51c",
+        "bytes": 2694142
       },
       "amended": {
         "form": "10-K/A",
@@ -1028,12 +1028,12 @@
         "primary_document": "cdns-20210102.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/813672/000081367221000021/cdns-20210102.htm",
         "filed_date": "2021-05-14",
-        "sha256": "fbe45fa160d74e841daa277feaa92d3d88adb932e410fec8b85127f80a397318",
-        "bytes": 2008908
+        "sha256": "64b568909d2d72efb2724e29147f651d26aaba0ee31d24645de35f6ce06a0698",
+        "bytes": 2008794
       },
       "accession_number": "0000813672-21-000021",
       "url": "https://www.sec.gov/Archives/edgar/data/813672/000081367221000021/cdns-20210102.htm",
-      "sha256": "fbe45fa160d74e841daa277feaa92d3d88adb932e410fec8b85127f80a397318"
+      "sha256": "64b568909d2d72efb2724e29147f651d26aaba0ee31d24645de35f6ce06a0698"
     },
     {
       "pair_id": "edgar-pair-15",
@@ -1051,8 +1051,8 @@
         "primary_document": "shak-20221228.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1620533/000162053323000015/shak-20221228.htm",
         "filed_date": "2023-02-23",
-        "sha256": "1c5349abae642738b465b92126bdde8d612ca7f7606249297c826f7f8f0fd57a",
-        "bytes": 3377622
+        "sha256": "cfb0df29d626b9e6475fa1a06b1787f94758d74f9e40dd05f1e9110d0b00ce49",
+        "bytes": 3377508
       },
       "amended": {
         "form": "10-K/A",
@@ -1060,12 +1060,12 @@
         "primary_document": "shak-20221228.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1620533/000162053323000030/shak-20221228.htm",
         "filed_date": "2023-04-27",
-        "sha256": "6275907fe4fc68cf01c7e16ab789016e0713eddfa280d25ff817558d2c14302a",
-        "bytes": 658114
+        "sha256": "274f02ddb56709355923d063944a637b187c54a652befe751b0d50f34ed3862c",
+        "bytes": 658000
       },
       "accession_number": "0001620533-23-000030",
       "url": "https://www.sec.gov/Archives/edgar/data/1620533/000162053323000030/shak-20221228.htm",
-      "sha256": "6275907fe4fc68cf01c7e16ab789016e0713eddfa280d25ff817558d2c14302a"
+      "sha256": "274f02ddb56709355923d063944a637b187c54a652befe751b0d50f34ed3862c"
     },
     {
       "pair_id": "edgar-pair-16",
@@ -1083,8 +1083,8 @@
         "primary_document": "tdg-20210930.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1260221/000126022121000134/tdg-20210930.htm",
         "filed_date": "2021-11-16",
-        "sha256": "06cbd68f48fe7951582231b1160faf308736e2577e66b020ee4b9cc415026b8e",
-        "bytes": 4507466
+        "sha256": "b05be6dfe511664f4c4a43a257ccc2b861489d0c98ecbddb25007c7dffcf4183",
+        "bytes": 4507352
       },
       "amended": {
         "form": "10-K/A",
@@ -1092,12 +1092,12 @@
         "primary_document": "tdg-20210930.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1260221/000126022122000004/tdg-20210930.htm",
         "filed_date": "2022-01-28",
-        "sha256": "c788eea59ee31c3c2b6bb4e4835650ad6225facac3fa2a12c3c7baae212289bf",
-        "bytes": 1128328
+        "sha256": "80726de592fe79c189eb349698c3bd4ce0527833fccb2dd7310a5c8cfbc6de76",
+        "bytes": 1128214
       },
       "accession_number": "0001260221-22-000004",
       "url": "https://www.sec.gov/Archives/edgar/data/1260221/000126022122000004/tdg-20210930.htm",
-      "sha256": "c788eea59ee31c3c2b6bb4e4835650ad6225facac3fa2a12c3c7baae212289bf"
+      "sha256": "80726de592fe79c189eb349698c3bd4ce0527833fccb2dd7310a5c8cfbc6de76"
     },
     {
       "pair_id": "edgar-pair-17",
@@ -1115,8 +1115,8 @@
         "primary_document": "tm211742d1_10k.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1811210/000110465921036537/tm211742d1_10k.htm",
         "filed_date": "2021-03-16",
-        "sha256": "fc2f5e7691224f29d168b2c2363e3859e9147f99dd6593333079b287ced2eb0c",
-        "bytes": 817505
+        "sha256": "30e373d23d1476d8547ab7d34a1adb94a584a5a16cd2068cb67b9774a053dc22",
+        "bytes": 817391
       },
       "amended": {
         "form": "10-K/A",
@@ -1124,12 +1124,12 @@
         "primary_document": "tm2116246d1_10ka.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1811210/000110465921067004/tm2116246d1_10ka.htm",
         "filed_date": "2021-05-14",
-        "sha256": "6f7e40b69c4ab6b4741bca0390c669cc03861c400588304988eec3983175be24",
-        "bytes": 1023892
+        "sha256": "e4b714ee4b63eade63eee5b58ff5e509484568a683aa29e2d3fa61d15c225e47",
+        "bytes": 1023778
       },
       "accession_number": "0001104659-21-067004",
       "url": "https://www.sec.gov/Archives/edgar/data/1811210/000110465921067004/tm2116246d1_10ka.htm",
-      "sha256": "6f7e40b69c4ab6b4741bca0390c669cc03861c400588304988eec3983175be24"
+      "sha256": "e4b714ee4b63eade63eee5b58ff5e509484568a683aa29e2d3fa61d15c225e47"
     },
     {
       "pair_id": "edgar-pair-18",
@@ -1147,8 +1147,8 @@
         "primary_document": "bill-20220630.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1786352/000178635222000017/bill-20220630.htm",
         "filed_date": "2022-08-22",
-        "sha256": "429c8f5eb5478ba2c786675dfa657db854be55868c7edbe91cff84af7b418ab0",
-        "bytes": 3308433
+        "sha256": "b41fd8ed22db0e68c3053b1d97053a773994800c73296355371f9c534c64b694",
+        "bytes": 3308319
       },
       "amended": {
         "form": "10-K/A",
@@ -1156,12 +1156,12 @@
         "primary_document": "bill-20220630.htm",
         "url": "https://www.sec.gov/Archives/edgar/data/1786352/000178635223000037/bill-20220630.htm",
         "filed_date": "2023-05-26",
-        "sha256": "b7a0db8cfaa80942ecff598336b9a82a3d69b41a67d9b1e9057c39ebaccfffcb",
-        "bytes": 2477059
+        "sha256": "9d740dcf870175ff72bcea6d72a13c22531e044a67429d33068468cd13c606d8",
+        "bytes": 2476945
       },
       "accession_number": "0001786352-23-000037",
       "url": "https://www.sec.gov/Archives/edgar/data/1786352/000178635223000037/bill-20220630.htm",
-      "sha256": "b7a0db8cfaa80942ecff598336b9a82a3d69b41a67d9b1e9057c39ebaccfffcb"
+      "sha256": "9d740dcf870175ff72bcea6d72a13c22531e044a67429d33068468cd13c606d8"
     }
   ],
   "credit_packages": [
@@ -1179,8 +1179,8 @@
           "primary_document": "d901751dex101.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1724965/000119312524271535/d901751dex101.htm",
           "filed_date": "2024-12-05",
-          "sha256": "441128ddf8194a593a97ecfdf4cf120e2749fc00cdb1edbf1570342452be3ed7",
-          "bytes": 62203
+          "sha256": "3c84d00af9ffbb8813f7e3268a65de8a3da069a4d6b697e979bfb9acd9b5e0fc",
+          "bytes": 62089
         },
         {
           "role": "amendment",
@@ -1189,8 +1189,8 @@
           "primary_document": "d946004dex101.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1724965/000119312525174507/d946004dex101.htm",
           "filed_date": "2025-08-06",
-          "sha256": "6bffc0430e98672904de325a2cc2c92123141cfb71876277a65883f57c2a4bd3",
-          "bytes": 65702
+          "sha256": "52996f2ace4ab3190f1f91a3cd1d126da1133c5299f5a791e8b869e316e0c704",
+          "bytes": 65588
         },
         {
           "role": "periodic_report",
@@ -1199,14 +1199,14 @@
           "primary_document": "talo-20260930.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1724965/000119312526445740/talo-20260930.htm",
           "filed_date": "2026-11-04",
-          "sha256": "703606e7e151875241c962f9a9b6c70d92679513d96053c7ca39d92fa342dfd4",
-          "bytes": 2907866,
+          "sha256": "10654fe74bd6d0d712057bbdf8cec6f1349f59d896c1b5a321876de4399575fc",
+          "bytes": 2907752,
           "report_date": "2026-09-30"
         }
       ],
       "accession_number": "0001193125-24-271535",
       "url": "https://www.sec.gov/Archives/edgar/data/1724965/000119312524271535/d901751dex101.htm",
-      "sha256": "441128ddf8194a593a97ecfdf4cf120e2749fc00cdb1edbf1570342452be3ed7"
+      "sha256": "3c84d00af9ffbb8813f7e3268a65de8a3da069a4d6b697e979bfb9acd9b5e0fc"
     },
     {
       "package_id": "edgar-credit-package-02",
@@ -1222,8 +1222,8 @@
           "primary_document": "tm243319d1_ex10-1.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/33213/000110465924004320/tm243319d1_ex10-1.htm",
           "filed_date": "2024-01-17",
-          "sha256": "da0b205342ee1af6937e8bc9f5b9a7b60e091ba2469a8aa59b691570765cd057",
-          "bytes": 92465
+          "sha256": "1f58522cd952880ea1748d4e2b9c2763bd0fe4b7a99022b09bdc99410cba97f8",
+          "bytes": 92351
         },
         {
           "role": "amendment",
@@ -1232,8 +1232,8 @@
           "primary_document": "tm2419871d1_ex10-2.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/33213/000110465924081501/tm2419871d1_ex10-2.htm",
           "filed_date": "2024-07-22",
-          "sha256": "c73e23b7956f29793463e9eaac20577783c0cfbf103478008185d5f946c8938e",
-          "bytes": 135893
+          "sha256": "1f94322245f6b7dfaadbc8acaf483c66b9e846f8013ccb937b6679307da4f184",
+          "bytes": 135779
         },
         {
           "role": "periodic_report",
@@ -1242,14 +1242,14 @@
           "primary_document": "eqt-20260930.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/33213/000003321326000058/eqt-20260930.htm",
           "filed_date": "2026-10-28",
-          "sha256": "2a3804d75e17ec3bbddfc506f5c10f5704dd4d6710303a179701275d8c502fd3",
-          "bytes": 2292984,
+          "sha256": "74c4eb46ce18aec265cf5e2b974d99b5487782ca7c8cc9d56f6ae61d3b60ce32",
+          "bytes": 2292870,
           "report_date": "2026-09-30"
         }
       ],
       "accession_number": "0001104659-24-004320",
       "url": "https://www.sec.gov/Archives/edgar/data/33213/000110465924004320/tm243319d1_ex10-1.htm",
-      "sha256": "da0b205342ee1af6937e8bc9f5b9a7b60e091ba2469a8aa59b691570765cd057"
+      "sha256": "1f58522cd952880ea1748d4e2b9c2763bd0fe4b7a99022b09bdc99410cba97f8"
     },
     {
       "package_id": "edgar-credit-package-03",
@@ -1265,8 +1265,8 @@
           "primary_document": "d861697dex101.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1049502/000119312524182623/d861697dex101.htm",
           "filed_date": "2024-07-23",
-          "sha256": "beca0267db0cfb4c2b7d9f811e1a8d50fc5b77eff3f573051df6db5f92697850",
-          "bytes": 115882
+          "sha256": "71c62cd2ae6cc2952ec279d302b7dad8bbd473d7d49bf90035fd3ab65f050112",
+          "bytes": 115768
         },
         {
           "role": "amendment",
@@ -1275,8 +1275,8 @@
           "primary_document": "d908043d8k.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1049502/000119312525011839/d908043d8k.htm",
           "filed_date": "2025-01-24",
-          "sha256": "ab6f9ee51ab1628beaad1a58688fe5933d9fd1f9f60ccba5e4b607e8f8b01480",
-          "bytes": 31798
+          "sha256": "4a4b528e9dde417907702f57f5e4d5a6f5d96f9f976e0d46bc089a738244d4f8",
+          "bytes": 31684
         },
         {
           "role": "periodic_report",
@@ -1285,14 +1285,14 @@
           "primary_document": "mksi-20260930.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1049502/000119312526449631/mksi-20260930.htm",
           "filed_date": "2026-11-05",
-          "sha256": "fc12b93b394661f884204c6d322bfeb443745f97fd04d80402de340b4cf31522",
-          "bytes": 4564731,
+          "sha256": "4b5b21d45b96836f34c6b91e3584b32cf95248d2453711585db4ef23caaa46a2",
+          "bytes": 4564617,
           "report_date": "2026-09-30"
         }
       ],
       "accession_number": "0001193125-24-182623",
       "url": "https://www.sec.gov/Archives/edgar/data/1049502/000119312524182623/d861697dex101.htm",
-      "sha256": "beca0267db0cfb4c2b7d9f811e1a8d50fc5b77eff3f573051df6db5f92697850"
+      "sha256": "71c62cd2ae6cc2952ec279d302b7dad8bbd473d7d49bf90035fd3ab65f050112"
     },
     {
       "package_id": "edgar-credit-package-04",
@@ -1308,8 +1308,8 @@
           "primary_document": "ssti-ex10_1.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1351636/000095017024013951/ssti-ex10_1.htm",
           "filed_date": "2024-02-12",
-          "sha256": "103a33defb69448c06ef9485775046cc75b0a776f7325da9b39ef831e1813626",
-          "bytes": 68881
+          "sha256": "bc21d9b8674888e7e01b6ee81057519742c3c98755c4cdac8780aaabd9cae7c8",
+          "bytes": 68767
         },
         {
           "role": "amendment",
@@ -1318,8 +1318,8 @@
           "primary_document": "ssti-ex10_1.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1351636/000095017025112829/ssti-ex10_1.htm",
           "filed_date": "2025-09-03",
-          "sha256": "4d123e66687472fa9c092f6c3b357ed9f9ddc2d85547d44b8aa7d310398ec6d8",
-          "bytes": 124041
+          "sha256": "45f5b404e526eb6ee3ed784251a10e9c63cc5ff1953d2b17cf97391a01757cde",
+          "bytes": 123927
         },
         {
           "role": "periodic_report",
@@ -1328,14 +1328,14 @@
           "primary_document": "ssti-20260930.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1351636/000119312526458488/ssti-20260930.htm",
           "filed_date": "2026-11-12",
-          "sha256": "14c57d168d1c6fb15dee30b1d498b9c56b92d9b85cc65e6e8d811d6a0e5dfab5",
-          "bytes": 2466590,
+          "sha256": "28e59f2d80337a6364f395ef671b389bd759f5e4754eb8ac435baccb393ec1f9",
+          "bytes": 2466476,
           "report_date": "2026-09-30"
         }
       ],
       "accession_number": "0000950170-24-013951",
       "url": "https://www.sec.gov/Archives/edgar/data/1351636/000095017024013951/ssti-ex10_1.htm",
-      "sha256": "103a33defb69448c06ef9485775046cc75b0a776f7325da9b39ef831e1813626"
+      "sha256": "bc21d9b8674888e7e01b6ee81057519742c3c98755c4cdac8780aaabd9cae7c8"
     },
     {
       "package_id": "edgar-credit-package-05",
@@ -1351,8 +1351,8 @@
           "primary_document": "d515030dex101.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/766829/000119312523201783/d515030dex101.htm",
           "filed_date": "2023-08-02",
-          "sha256": "5217ebb90cb8aa0214f7a8f5ff0f7dd78026586f7bf8f026dc8b81d93a70f246",
-          "bytes": 49855
+          "sha256": "2698cff04e2469de47551f6868c6fb8b196cdb60f5dc8328b5d2e21a9b86820c",
+          "bytes": 49741
         },
         {
           "role": "amendment",
@@ -1361,8 +1361,8 @@
           "primary_document": "exhibit101secondamendmentt.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/766829/000076682924000084/exhibit101secondamendmentt.htm",
           "filed_date": "2024-08-02",
-          "sha256": "765fecfb4bacb6905d93b651294b5c024abfa468a8a816adcafe8090ef94a45a",
-          "bytes": 85910
+          "sha256": "281f330be801beac59059786eaf564a32fdf3ef04cfe7476afcb9b354b42782b",
+          "bytes": 85796
         },
         {
           "role": "periodic_report",
@@ -1371,14 +1371,14 @@
           "primary_document": "hto-20260930.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/766829/000162828026067302/hto-20260930.htm",
           "filed_date": "2026-10-26",
-          "sha256": "64f50d9af154a6e86535ec7ad95b2a497a07f2077411a87cd6333c1f65d836a8",
-          "bytes": 1272661,
+          "sha256": "a3f79e19a500d780d207afd02a45174316632dff09a748b57092242b5a83100b",
+          "bytes": 1272547,
           "report_date": "2026-09-30"
         }
       ],
       "accession_number": "0001193125-23-201783",
       "url": "https://www.sec.gov/Archives/edgar/data/766829/000119312523201783/d515030dex101.htm",
-      "sha256": "5217ebb90cb8aa0214f7a8f5ff0f7dd78026586f7bf8f026dc8b81d93a70f246"
+      "sha256": "2698cff04e2469de47551f6868c6fb8b196cdb60f5dc8328b5d2e21a9b86820c"
     },
     {
       "package_id": "edgar-credit-package-06",
@@ -1395,8 +1395,8 @@
           "primary_document": "saia-ex10_1.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017023001834/saia-ex10_1.htm",
           "filed_date": "2023-02-06",
-          "sha256": "9bdb234d54a2878b06b2479a51e6b989c626a8243765a86c229a8761675d5f86",
-          "bytes": 1386292
+          "sha256": "50519567aa0049b4b1c61b8889380894409c533d51f29b7dc35970c2ed384f8a",
+          "bytes": 1386182
         },
         {
           "role": "amendment",
@@ -1405,8 +1405,8 @@
           "primary_document": "saia-ex10_1.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017023059404/saia-ex10_1.htm",
           "filed_date": "2023-11-06",
-          "sha256": "042cb99b721bebc58595e57b2563c671d7eef0ed9ccb49a89da44e4774a21331",
-          "bytes": 61390
+          "sha256": "2fe46431153d4825dd93afbcac7f7ebc2b72c8ded3ae9d023e0369d7e5be0335",
+          "bytes": 61280
         },
         {
           "role": "periodic_report",
@@ -1416,13 +1416,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017024019368/saia-20231231.htm",
           "filed_date": "2024-02-23",
           "report_date": "2023-12-31",
-          "sha256": "66adf7533d15822629dbfe0bd49ff47dd2d2035d44154fb9e94b540bde328979",
-          "bytes": 2153280
+          "sha256": "9139623cc0f1acb173e62d00546db162e0a5750b08d811acb6a69a7df4eb8692",
+          "bytes": 2153170
         }
       ],
       "accession_number": "0000950170-23-001834",
       "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017023001834/saia-ex10_1.htm",
-      "sha256": "9bdb234d54a2878b06b2479a51e6b989c626a8243765a86c229a8761675d5f86"
+      "sha256": "50519567aa0049b4b1c61b8889380894409c533d51f29b7dc35970c2ed384f8a"
     },
     {
       "package_id": "edgar-credit-package-07",
@@ -1439,8 +1439,8 @@
           "primary_document": "tm2423778d2_ex10-2.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/56873/000110465924099745/tm2423778d2_ex10-2.htm",
           "filed_date": "2024-09-13",
-          "sha256": "30ed9adbc4c408b63063b06f607ca55ed05883bf4ab020d0c600b630b75acaf4",
-          "bytes": 565340
+          "sha256": "6a11d460077a03c83425edcb8664e9357fb9bab7fe37a52c32ac0459a237ba6f",
+          "bytes": 565230
         },
         {
           "role": "amendment",
@@ -1449,8 +1449,8 @@
           "primary_document": "tm2425919d1_ex10-2.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/56873/000110465924107383/tm2425919d1_ex10-2.htm",
           "filed_date": "2024-10-09",
-          "sha256": "b93b42eee3b7c94eb91718d78caedaa72be340ef732c724f81727cc5915d51ce",
-          "bytes": 22416
+          "sha256": "509c6daa8da746adb72bdabd3924346b9b9df8dd4bfc48807e7f8eedd58db44d",
+          "bytes": 22306
         },
         {
           "role": "periodic_report",
@@ -1460,13 +1460,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/56873/000155837024016233/kr-20241109x10q.htm",
           "filed_date": "2024-12-13",
           "report_date": "2024-11-09",
-          "sha256": "9bc055122df2291743ca2612f5d6e2b70a061fb1b5525efb235762028897fe75",
-          "bytes": 2431829
+          "sha256": "59e39c3c1469ae95b752dc3917bf41830cc6101fc22dbd4339c8c5c98c15c78e",
+          "bytes": 2431719
         }
       ],
       "accession_number": "0001104659-24-099745",
       "url": "https://www.sec.gov/Archives/edgar/data/56873/000110465924099745/tm2423778d2_ex10-2.htm",
-      "sha256": "30ed9adbc4c408b63063b06f607ca55ed05883bf4ab020d0c600b630b75acaf4"
+      "sha256": "6a11d460077a03c83425edcb8664e9357fb9bab7fe37a52c32ac0459a237ba6f"
     },
     {
       "package_id": "edgar-credit-package-08",
@@ -1483,8 +1483,8 @@
           "primary_document": "d419538dex101.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1111711/000119312522309195/d419538dex101.htm",
           "filed_date": "2022-12-20",
-          "sha256": "5f2d6fe749f826e6ad8af1a2d1d98bdddfe6d1741cbeb8dd542f58ffd7e8d2a0",
-          "bytes": 535344
+          "sha256": "1dceb5d4a77ab36d3d87539e35cb6d1f7e900fc33ed0d52064d4c269228b1372",
+          "bytes": 535234
         },
         {
           "role": "amendment",
@@ -1493,8 +1493,8 @@
           "primary_document": "d551547dex101.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1111711/000119312523251531/d551547dex101.htm",
           "filed_date": "2023-10-05",
-          "sha256": "da8ea8b8b08d5e0c5fa23800c7a847f5bbb77e49d234d6ad04e2750ece311367",
-          "bytes": 29276
+          "sha256": "b385373b48535c5b1a6ae14bd240b5280cc3ed0a33b56f9bf12515edbb37f510",
+          "bytes": 29166
         },
         {
           "role": "periodic_report",
@@ -1504,13 +1504,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1111711/000111171123000041/nix-20230930.htm",
           "filed_date": "2023-11-01",
           "report_date": "2023-09-30",
-          "sha256": "cf84f6bfe8ff388073e0da8b52d2dff247280f902ed4ec6f4f28160911a031ce",
-          "bytes": 2350337
+          "sha256": "ecaa25f42910074ca9f1e2cacc9a8af8cf1723e28fb5fa2109ba15689e6b42a2",
+          "bytes": 2350227
         }
       ],
       "accession_number": "0001193125-22-309195",
       "url": "https://www.sec.gov/Archives/edgar/data/1111711/000119312522309195/d419538dex101.htm",
-      "sha256": "5f2d6fe749f826e6ad8af1a2d1d98bdddfe6d1741cbeb8dd542f58ffd7e8d2a0"
+      "sha256": "1dceb5d4a77ab36d3d87539e35cb6d1f7e900fc33ed0d52064d4c269228b1372"
     },
     {
       "package_id": "edgar-credit-package-09",
@@ -1527,8 +1527,8 @@
           "primary_document": "exhibit101_2024jul8-k.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939324000031/exhibit101_2024jul8-k.htm",
           "filed_date": "2024-07-18",
-          "sha256": "4c16051bde3e5987a071e2af8dacd7111ec4c5be383b6382510e5c030d50dde0",
-          "bytes": 1598477
+          "sha256": "0f0acfbc6659229aef0f67c6b3cebd8490ca8b7a52f916a3d3e19d67f9ec47b1",
+          "bytes": 1598367
         },
         {
           "role": "amendment",
@@ -1537,8 +1537,8 @@
           "primary_document": "exhibit101_amendno1tothird.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939325000048/exhibit101_amendno1tothird.htm",
           "filed_date": "2025-09-11",
-          "sha256": "220a9bc8ec63feb562661ec95e0263c613d63da6f5adb1fc7c81725fdd7b4bf2",
-          "bytes": 161182
+          "sha256": "5b15ab6b423217b782f6487d1718c586e6ceec62cbedfa7413f682b76b067af9",
+          "bytes": 161072
         },
         {
           "role": "periodic_report",
@@ -1548,13 +1548,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939325000056/lyb-20250930.htm",
           "filed_date": "2025-10-31",
           "report_date": "2025-09-30",
-          "sha256": "df4781cc361c580be7349d41f5f161e2919d23ddd9fee0983185a8180cd3439b",
-          "bytes": 2159446
+          "sha256": "8c1b932648b66a6954ef3facc7738b94dac443dea0d795c3184a65e0c5422f3e",
+          "bytes": 2159336
         }
       ],
       "accession_number": "0001489393-24-000031",
       "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939324000031/exhibit101_2024jul8-k.htm",
-      "sha256": "4c16051bde3e5987a071e2af8dacd7111ec4c5be383b6382510e5c030d50dde0"
+      "sha256": "0f0acfbc6659229aef0f67c6b3cebd8490ca8b7a52f916a3d3e19d67f9ec47b1"
     }
   ],
   "packages": [
@@ -1572,8 +1572,8 @@
           "primary_document": "d901751dex101.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1724965/000119312524271535/d901751dex101.htm",
           "filed_date": "2024-12-05",
-          "sha256": "441128ddf8194a593a97ecfdf4cf120e2749fc00cdb1edbf1570342452be3ed7",
-          "bytes": 62203
+          "sha256": "3c84d00af9ffbb8813f7e3268a65de8a3da069a4d6b697e979bfb9acd9b5e0fc",
+          "bytes": 62089
         },
         {
           "role": "amendment",
@@ -1582,8 +1582,8 @@
           "primary_document": "d946004dex101.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1724965/000119312525174507/d946004dex101.htm",
           "filed_date": "2025-08-06",
-          "sha256": "6bffc0430e98672904de325a2cc2c92123141cfb71876277a65883f57c2a4bd3",
-          "bytes": 65702
+          "sha256": "52996f2ace4ab3190f1f91a3cd1d126da1133c5299f5a791e8b869e316e0c704",
+          "bytes": 65588
         },
         {
           "role": "periodic_report",
@@ -1592,14 +1592,14 @@
           "primary_document": "talo-20260930.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1724965/000119312526445740/talo-20260930.htm",
           "filed_date": "2026-11-04",
-          "sha256": "703606e7e151875241c962f9a9b6c70d92679513d96053c7ca39d92fa342dfd4",
-          "bytes": 2907866,
+          "sha256": "10654fe74bd6d0d712057bbdf8cec6f1349f59d896c1b5a321876de4399575fc",
+          "bytes": 2907752,
           "report_date": "2026-09-30"
         }
       ],
       "accession_number": "0001193125-24-271535",
       "url": "https://www.sec.gov/Archives/edgar/data/1724965/000119312524271535/d901751dex101.htm",
-      "sha256": "441128ddf8194a593a97ecfdf4cf120e2749fc00cdb1edbf1570342452be3ed7"
+      "sha256": "3c84d00af9ffbb8813f7e3268a65de8a3da069a4d6b697e979bfb9acd9b5e0fc"
     },
     {
       "package_id": "edgar-credit-package-02",
@@ -1615,8 +1615,8 @@
           "primary_document": "tm243319d1_ex10-1.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/33213/000110465924004320/tm243319d1_ex10-1.htm",
           "filed_date": "2024-01-17",
-          "sha256": "da0b205342ee1af6937e8bc9f5b9a7b60e091ba2469a8aa59b691570765cd057",
-          "bytes": 92465
+          "sha256": "1f58522cd952880ea1748d4e2b9c2763bd0fe4b7a99022b09bdc99410cba97f8",
+          "bytes": 92351
         },
         {
           "role": "amendment",
@@ -1625,8 +1625,8 @@
           "primary_document": "tm2419871d1_ex10-2.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/33213/000110465924081501/tm2419871d1_ex10-2.htm",
           "filed_date": "2024-07-22",
-          "sha256": "c73e23b7956f29793463e9eaac20577783c0cfbf103478008185d5f946c8938e",
-          "bytes": 135893
+          "sha256": "1f94322245f6b7dfaadbc8acaf483c66b9e846f8013ccb937b6679307da4f184",
+          "bytes": 135779
         },
         {
           "role": "periodic_report",
@@ -1635,14 +1635,14 @@
           "primary_document": "eqt-20260930.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/33213/000003321326000058/eqt-20260930.htm",
           "filed_date": "2026-10-28",
-          "sha256": "2a3804d75e17ec3bbddfc506f5c10f5704dd4d6710303a179701275d8c502fd3",
-          "bytes": 2292984,
+          "sha256": "74c4eb46ce18aec265cf5e2b974d99b5487782ca7c8cc9d56f6ae61d3b60ce32",
+          "bytes": 2292870,
           "report_date": "2026-09-30"
         }
       ],
       "accession_number": "0001104659-24-004320",
       "url": "https://www.sec.gov/Archives/edgar/data/33213/000110465924004320/tm243319d1_ex10-1.htm",
-      "sha256": "da0b205342ee1af6937e8bc9f5b9a7b60e091ba2469a8aa59b691570765cd057"
+      "sha256": "1f58522cd952880ea1748d4e2b9c2763bd0fe4b7a99022b09bdc99410cba97f8"
     },
     {
       "package_id": "edgar-credit-package-03",
@@ -1658,8 +1658,8 @@
           "primary_document": "d861697dex101.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1049502/000119312524182623/d861697dex101.htm",
           "filed_date": "2024-07-23",
-          "sha256": "beca0267db0cfb4c2b7d9f811e1a8d50fc5b77eff3f573051df6db5f92697850",
-          "bytes": 115882
+          "sha256": "71c62cd2ae6cc2952ec279d302b7dad8bbd473d7d49bf90035fd3ab65f050112",
+          "bytes": 115768
         },
         {
           "role": "amendment",
@@ -1668,8 +1668,8 @@
           "primary_document": "d908043d8k.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1049502/000119312525011839/d908043d8k.htm",
           "filed_date": "2025-01-24",
-          "sha256": "ab6f9ee51ab1628beaad1a58688fe5933d9fd1f9f60ccba5e4b607e8f8b01480",
-          "bytes": 31798
+          "sha256": "4a4b528e9dde417907702f57f5e4d5a6f5d96f9f976e0d46bc089a738244d4f8",
+          "bytes": 31684
         },
         {
           "role": "periodic_report",
@@ -1678,14 +1678,14 @@
           "primary_document": "mksi-20260930.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1049502/000119312526449631/mksi-20260930.htm",
           "filed_date": "2026-11-05",
-          "sha256": "fc12b93b394661f884204c6d322bfeb443745f97fd04d80402de340b4cf31522",
-          "bytes": 4564731,
+          "sha256": "4b5b21d45b96836f34c6b91e3584b32cf95248d2453711585db4ef23caaa46a2",
+          "bytes": 4564617,
           "report_date": "2026-09-30"
         }
       ],
       "accession_number": "0001193125-24-182623",
       "url": "https://www.sec.gov/Archives/edgar/data/1049502/000119312524182623/d861697dex101.htm",
-      "sha256": "beca0267db0cfb4c2b7d9f811e1a8d50fc5b77eff3f573051df6db5f92697850"
+      "sha256": "71c62cd2ae6cc2952ec279d302b7dad8bbd473d7d49bf90035fd3ab65f050112"
     },
     {
       "package_id": "edgar-credit-package-04",
@@ -1701,8 +1701,8 @@
           "primary_document": "ssti-ex10_1.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1351636/000095017024013951/ssti-ex10_1.htm",
           "filed_date": "2024-02-12",
-          "sha256": "103a33defb69448c06ef9485775046cc75b0a776f7325da9b39ef831e1813626",
-          "bytes": 68881
+          "sha256": "bc21d9b8674888e7e01b6ee81057519742c3c98755c4cdac8780aaabd9cae7c8",
+          "bytes": 68767
         },
         {
           "role": "amendment",
@@ -1711,8 +1711,8 @@
           "primary_document": "ssti-ex10_1.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1351636/000095017025112829/ssti-ex10_1.htm",
           "filed_date": "2025-09-03",
-          "sha256": "4d123e66687472fa9c092f6c3b357ed9f9ddc2d85547d44b8aa7d310398ec6d8",
-          "bytes": 124041
+          "sha256": "45f5b404e526eb6ee3ed784251a10e9c63cc5ff1953d2b17cf97391a01757cde",
+          "bytes": 123927
         },
         {
           "role": "periodic_report",
@@ -1721,14 +1721,14 @@
           "primary_document": "ssti-20260930.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1351636/000119312526458488/ssti-20260930.htm",
           "filed_date": "2026-11-12",
-          "sha256": "14c57d168d1c6fb15dee30b1d498b9c56b92d9b85cc65e6e8d811d6a0e5dfab5",
-          "bytes": 2466590,
+          "sha256": "28e59f2d80337a6364f395ef671b389bd759f5e4754eb8ac435baccb393ec1f9",
+          "bytes": 2466476,
           "report_date": "2026-09-30"
         }
       ],
       "accession_number": "0000950170-24-013951",
       "url": "https://www.sec.gov/Archives/edgar/data/1351636/000095017024013951/ssti-ex10_1.htm",
-      "sha256": "103a33defb69448c06ef9485775046cc75b0a776f7325da9b39ef831e1813626"
+      "sha256": "bc21d9b8674888e7e01b6ee81057519742c3c98755c4cdac8780aaabd9cae7c8"
     },
     {
       "package_id": "edgar-credit-package-05",
@@ -1744,8 +1744,8 @@
           "primary_document": "d515030dex101.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/766829/000119312523201783/d515030dex101.htm",
           "filed_date": "2023-08-02",
-          "sha256": "5217ebb90cb8aa0214f7a8f5ff0f7dd78026586f7bf8f026dc8b81d93a70f246",
-          "bytes": 49855
+          "sha256": "2698cff04e2469de47551f6868c6fb8b196cdb60f5dc8328b5d2e21a9b86820c",
+          "bytes": 49741
         },
         {
           "role": "amendment",
@@ -1754,8 +1754,8 @@
           "primary_document": "exhibit101secondamendmentt.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/766829/000076682924000084/exhibit101secondamendmentt.htm",
           "filed_date": "2024-08-02",
-          "sha256": "765fecfb4bacb6905d93b651294b5c024abfa468a8a816adcafe8090ef94a45a",
-          "bytes": 85910
+          "sha256": "281f330be801beac59059786eaf564a32fdf3ef04cfe7476afcb9b354b42782b",
+          "bytes": 85796
         },
         {
           "role": "periodic_report",
@@ -1764,14 +1764,14 @@
           "primary_document": "hto-20260930.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/766829/000162828026067302/hto-20260930.htm",
           "filed_date": "2026-10-26",
-          "sha256": "64f50d9af154a6e86535ec7ad95b2a497a07f2077411a87cd6333c1f65d836a8",
-          "bytes": 1272661,
+          "sha256": "a3f79e19a500d780d207afd02a45174316632dff09a748b57092242b5a83100b",
+          "bytes": 1272547,
           "report_date": "2026-09-30"
         }
       ],
       "accession_number": "0001193125-23-201783",
       "url": "https://www.sec.gov/Archives/edgar/data/766829/000119312523201783/d515030dex101.htm",
-      "sha256": "5217ebb90cb8aa0214f7a8f5ff0f7dd78026586f7bf8f026dc8b81d93a70f246"
+      "sha256": "2698cff04e2469de47551f6868c6fb8b196cdb60f5dc8328b5d2e21a9b86820c"
     },
     {
       "package_id": "edgar-credit-package-06",
@@ -1788,8 +1788,8 @@
           "primary_document": "saia-ex10_1.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017023001834/saia-ex10_1.htm",
           "filed_date": "2023-02-06",
-          "sha256": "9bdb234d54a2878b06b2479a51e6b989c626a8243765a86c229a8761675d5f86",
-          "bytes": 1386292
+          "sha256": "50519567aa0049b4b1c61b8889380894409c533d51f29b7dc35970c2ed384f8a",
+          "bytes": 1386182
         },
         {
           "role": "amendment",
@@ -1798,8 +1798,8 @@
           "primary_document": "saia-ex10_1.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017023059404/saia-ex10_1.htm",
           "filed_date": "2023-11-06",
-          "sha256": "042cb99b721bebc58595e57b2563c671d7eef0ed9ccb49a89da44e4774a21331",
-          "bytes": 61390
+          "sha256": "2fe46431153d4825dd93afbcac7f7ebc2b72c8ded3ae9d023e0369d7e5be0335",
+          "bytes": 61280
         },
         {
           "role": "periodic_report",
@@ -1809,13 +1809,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017024019368/saia-20231231.htm",
           "filed_date": "2024-02-23",
           "report_date": "2023-12-31",
-          "sha256": "66adf7533d15822629dbfe0bd49ff47dd2d2035d44154fb9e94b540bde328979",
-          "bytes": 2153280
+          "sha256": "9139623cc0f1acb173e62d00546db162e0a5750b08d811acb6a69a7df4eb8692",
+          "bytes": 2153170
         }
       ],
       "accession_number": "0000950170-23-001834",
       "url": "https://www.sec.gov/Archives/edgar/data/1177702/000095017023001834/saia-ex10_1.htm",
-      "sha256": "9bdb234d54a2878b06b2479a51e6b989c626a8243765a86c229a8761675d5f86"
+      "sha256": "50519567aa0049b4b1c61b8889380894409c533d51f29b7dc35970c2ed384f8a"
     },
     {
       "package_id": "edgar-credit-package-07",
@@ -1832,8 +1832,8 @@
           "primary_document": "tm2423778d2_ex10-2.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/56873/000110465924099745/tm2423778d2_ex10-2.htm",
           "filed_date": "2024-09-13",
-          "sha256": "30ed9adbc4c408b63063b06f607ca55ed05883bf4ab020d0c600b630b75acaf4",
-          "bytes": 565340
+          "sha256": "6a11d460077a03c83425edcb8664e9357fb9bab7fe37a52c32ac0459a237ba6f",
+          "bytes": 565230
         },
         {
           "role": "amendment",
@@ -1842,8 +1842,8 @@
           "primary_document": "tm2425919d1_ex10-2.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/56873/000110465924107383/tm2425919d1_ex10-2.htm",
           "filed_date": "2024-10-09",
-          "sha256": "b93b42eee3b7c94eb91718d78caedaa72be340ef732c724f81727cc5915d51ce",
-          "bytes": 22416
+          "sha256": "509c6daa8da746adb72bdabd3924346b9b9df8dd4bfc48807e7f8eedd58db44d",
+          "bytes": 22306
         },
         {
           "role": "periodic_report",
@@ -1853,13 +1853,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/56873/000155837024016233/kr-20241109x10q.htm",
           "filed_date": "2024-12-13",
           "report_date": "2024-11-09",
-          "sha256": "9bc055122df2291743ca2612f5d6e2b70a061fb1b5525efb235762028897fe75",
-          "bytes": 2431829
+          "sha256": "59e39c3c1469ae95b752dc3917bf41830cc6101fc22dbd4339c8c5c98c15c78e",
+          "bytes": 2431719
         }
       ],
       "accession_number": "0001104659-24-099745",
       "url": "https://www.sec.gov/Archives/edgar/data/56873/000110465924099745/tm2423778d2_ex10-2.htm",
-      "sha256": "30ed9adbc4c408b63063b06f607ca55ed05883bf4ab020d0c600b630b75acaf4"
+      "sha256": "6a11d460077a03c83425edcb8664e9357fb9bab7fe37a52c32ac0459a237ba6f"
     },
     {
       "package_id": "edgar-credit-package-08",
@@ -1876,8 +1876,8 @@
           "primary_document": "d419538dex101.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1111711/000119312522309195/d419538dex101.htm",
           "filed_date": "2022-12-20",
-          "sha256": "5f2d6fe749f826e6ad8af1a2d1d98bdddfe6d1741cbeb8dd542f58ffd7e8d2a0",
-          "bytes": 535344
+          "sha256": "1dceb5d4a77ab36d3d87539e35cb6d1f7e900fc33ed0d52064d4c269228b1372",
+          "bytes": 535234
         },
         {
           "role": "amendment",
@@ -1886,8 +1886,8 @@
           "primary_document": "d551547dex101.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1111711/000119312523251531/d551547dex101.htm",
           "filed_date": "2023-10-05",
-          "sha256": "da8ea8b8b08d5e0c5fa23800c7a847f5bbb77e49d234d6ad04e2750ece311367",
-          "bytes": 29276
+          "sha256": "b385373b48535c5b1a6ae14bd240b5280cc3ed0a33b56f9bf12515edbb37f510",
+          "bytes": 29166
         },
         {
           "role": "periodic_report",
@@ -1897,13 +1897,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1111711/000111171123000041/nix-20230930.htm",
           "filed_date": "2023-11-01",
           "report_date": "2023-09-30",
-          "sha256": "cf84f6bfe8ff388073e0da8b52d2dff247280f902ed4ec6f4f28160911a031ce",
-          "bytes": 2350337
+          "sha256": "ecaa25f42910074ca9f1e2cacc9a8af8cf1723e28fb5fa2109ba15689e6b42a2",
+          "bytes": 2350227
         }
       ],
       "accession_number": "0001193125-22-309195",
       "url": "https://www.sec.gov/Archives/edgar/data/1111711/000119312522309195/d419538dex101.htm",
-      "sha256": "5f2d6fe749f826e6ad8af1a2d1d98bdddfe6d1741cbeb8dd542f58ffd7e8d2a0"
+      "sha256": "1dceb5d4a77ab36d3d87539e35cb6d1f7e900fc33ed0d52064d4c269228b1372"
     },
     {
       "package_id": "edgar-credit-package-09",
@@ -1920,8 +1920,8 @@
           "primary_document": "exhibit101_2024jul8-k.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939324000031/exhibit101_2024jul8-k.htm",
           "filed_date": "2024-07-18",
-          "sha256": "4c16051bde3e5987a071e2af8dacd7111ec4c5be383b6382510e5c030d50dde0",
-          "bytes": 1598477
+          "sha256": "0f0acfbc6659229aef0f67c6b3cebd8490ca8b7a52f916a3d3e19d67f9ec47b1",
+          "bytes": 1598367
         },
         {
           "role": "amendment",
@@ -1930,8 +1930,8 @@
           "primary_document": "exhibit101_amendno1tothird.htm",
           "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939325000048/exhibit101_amendno1tothird.htm",
           "filed_date": "2025-09-11",
-          "sha256": "220a9bc8ec63feb562661ec95e0263c613d63da6f5adb1fc7c81725fdd7b4bf2",
-          "bytes": 161182
+          "sha256": "5b15ab6b423217b782f6487d1718c586e6ceec62cbedfa7413f682b76b067af9",
+          "bytes": 161072
         },
         {
           "role": "periodic_report",
@@ -1941,13 +1941,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939325000056/lyb-20250930.htm",
           "filed_date": "2025-10-31",
           "report_date": "2025-09-30",
-          "sha256": "df4781cc361c580be7349d41f5f161e2919d23ddd9fee0983185a8180cd3439b",
-          "bytes": 2159446
+          "sha256": "8c1b932648b66a6954ef3facc7738b94dac443dea0d795c3184a65e0c5422f3e",
+          "bytes": 2159336
         }
       ],
       "accession_number": "0001489393-24-000031",
       "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939324000031/exhibit101_2024jul8-k.htm",
-      "sha256": "4c16051bde3e5987a071e2af8dacd7111ec4c5be383b6382510e5c030d50dde0"
+      "sha256": "0f0acfbc6659229aef0f67c6b3cebd8490ca8b7a52f916a3d3e19d67f9ec47b1"
     }
   ],
   "sequential_chains": [
@@ -1967,8 +1967,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1069183/000106918325000019/axon-20241231.htm",
           "filed_date": "2025-02-28",
           "report_date": "2024-12-31",
-          "sha256": "7ea26e21b478de56c2f360fb5d6011d8d64d74855511538ad926d48570774418",
-          "bytes": 3325689
+          "sha256": "9dd2fb115809c040065ef7dd8d90873dacbf943a42b67995255cde8e21769bbb",
+          "bytes": 3325575
         },
         {
           "role": "amended_annual_report",
@@ -1978,8 +1978,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1069183/000106918325000075/axon-20241231.htm",
           "filed_date": "2025-05-07",
           "report_date": "2024-12-31",
-          "sha256": "78caa49b358dcdde494f94f1b302d99d4d813d414cde22b2c9fc2b17a3a58865",
-          "bytes": 3471573
+          "sha256": "38e04f9bbc7938798251af916db8f349031696d050188ad514b93fcd93172080",
+          "bytes": 3471459
         },
         {
           "role": "quarterly_report",
@@ -1989,8 +1989,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1069183/000106918325000181/axon-20250630.htm",
           "filed_date": "2025-08-05",
           "report_date": "2025-06-30",
-          "sha256": "5a8427b5fa0c4f790a6544cde5465c53cabb1c989f92d1af6cf7c2635d6e718c",
-          "bytes": 2466730
+          "sha256": "6c9642e8969148364851c0f4b3db6ab130ef12f0c0fbd24ca3dc0e6022a2d5e1",
+          "bytes": 2466620
         },
         {
           "role": "quarterly_report",
@@ -2000,13 +2000,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1069183/000162828025049143/axon-20250930.htm",
           "filed_date": "2025-11-05",
           "report_date": "2025-09-30",
-          "sha256": "035fa1db4f02293caaa2a6be8bebdc96b7189997000e23e67e9259c23f440b8e",
-          "bytes": 2385013
+          "sha256": "4177c317a659e177a622647c7859b593a7f3bf7cb722090d6378e8946877de12",
+          "bytes": 2384903
         }
       ],
       "accession_number": "0001069183-25-000019",
       "url": "https://www.sec.gov/Archives/edgar/data/1069183/000106918325000019/axon-20241231.htm",
-      "sha256": "7ea26e21b478de56c2f360fb5d6011d8d64d74855511538ad926d48570774418"
+      "sha256": "9dd2fb115809c040065ef7dd8d90873dacbf943a42b67995255cde8e21769bbb"
     },
     {
       "chain_id": "edgar-chain-47-02",
@@ -2024,8 +2024,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828025003063/tsla-20241231.htm",
           "filed_date": "2025-01-30",
           "report_date": "2024-12-31",
-          "sha256": "9112fef9b8b52c60e171b93f858e924b132526de50f8e902e5bb1a0c942e21a0",
-          "bytes": 2596573
+          "sha256": "2a5dc10024afd96cf71f154c949759123c1da05715fb574866eaba6e1ec3bb18",
+          "bytes": 2596459
         },
         {
           "role": "amended_annual_report",
@@ -2035,8 +2035,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1318605/000110465925042659/tm252787d2_10ka.htm",
           "filed_date": "2025-04-30",
           "report_date": "2024-12-31",
-          "sha256": "0cf9a4ef53a7cad71eaffed325510ee467b84031fcbc3033fcbc8f68ada677ed",
-          "bytes": 875024
+          "sha256": "c28e39f1152a8210d53b5f4265ee0562e8d0a7be586f1730318e34480fabaf6d",
+          "bytes": 874910
         },
         {
           "role": "quarterly_report",
@@ -2046,8 +2046,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828025035806/tsla-20250630.htm",
           "filed_date": "2025-07-24",
           "report_date": "2025-06-30",
-          "sha256": "b1840fb688eac930d9bb64bdc2e20f4792441162cfb19db5792ed687cbd227c0",
-          "bytes": 1518562
+          "sha256": "69345333fcae80af2bc0f4866730c942aab746e6d38f4157832220c74ca65dee",
+          "bytes": 1518452
         },
         {
           "role": "quarterly_report",
@@ -2057,13 +2057,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828025045968/tsla-20250930.htm",
           "filed_date": "2025-10-23",
           "report_date": "2025-09-30",
-          "sha256": "3f1518624358e536ed61bd8f2cc5f4560f471dd34f96f226b9cf89f312127058",
-          "bytes": 1573741
+          "sha256": "2e09ef916548c0e2b1fde8f5109a9affd1f652535382ba686aa3920eef38332b",
+          "bytes": 1573631
         }
       ],
       "accession_number": "0001628280-25-003063",
       "url": "https://www.sec.gov/Archives/edgar/data/1318605/000162828025003063/tsla-20241231.htm",
-      "sha256": "9112fef9b8b52c60e171b93f858e924b132526de50f8e902e5bb1a0c942e21a0"
+      "sha256": "2a5dc10024afd96cf71f154c949759123c1da05715fb574866eaba6e1ec3bb18"
     },
     {
       "chain_id": "edgar-chain-47-03",
@@ -2081,8 +2081,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000012/shop-20241231.htm",
           "filed_date": "2025-02-11",
           "report_date": "2024-12-31",
-          "sha256": "d03dfc9952218600833039ef8de2a8349ec5b23a6a77830e20a78e4a2b8b946a",
-          "bytes": 2567149
+          "sha256": "f64a0ac30b43e5c15ba738a30be31587f13e6a0e5aeaedd33046ac54199b9f20",
+          "bytes": 2567035
         },
         {
           "role": "amended_annual_report",
@@ -2092,8 +2092,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000039/shop-20241231.htm",
           "filed_date": "2025-04-29",
           "report_date": "2024-12-31",
-          "sha256": "a10a98b33f985015adb5a483d57dcfd35cc0c87a51d2f6fcd0476107710edf2f",
-          "bytes": 750279
+          "sha256": "db012fd0734c9aef73b558c872cfedd7676d42074afdc8fa419d943f2ee2fd1a",
+          "bytes": 750165
         },
         {
           "role": "quarterly_report",
@@ -2103,8 +2103,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000046/shop-20250331.htm",
           "filed_date": "2025-05-08",
           "report_date": "2025-03-31",
-          "sha256": "94f1fcc44b9542735215a6674c08ef91c22bb0393fabbd6dfefa06b93b3b5003",
-          "bytes": 1389916
+          "sha256": "c228900383bbb62be17556703949cf6ba551a6dabb0b37db47e7c878bb69b8e0",
+          "bytes": 1389806
         },
         {
           "role": "quarterly_report",
@@ -2114,13 +2114,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000073/shop-20250630.htm",
           "filed_date": "2025-08-06",
           "report_date": "2025-06-30",
-          "sha256": "42706789e50a90e0b9b5b7e91e38376a8bc63d6ee341b0af4c070ebeef602b18",
-          "bytes": 1716861
+          "sha256": "cf5634ba49528c1b5a72ca14171379e31c443ddf17d4c6d85b4123cd12a6ec07",
+          "bytes": 1716751
         }
       ],
       "accession_number": "0001594805-25-000012",
       "url": "https://www.sec.gov/Archives/edgar/data/1594805/000159480525000012/shop-20241231.htm",
-      "sha256": "d03dfc9952218600833039ef8de2a8349ec5b23a6a77830e20a78e4a2b8b946a"
+      "sha256": "f64a0ac30b43e5c15ba738a30be31587f13e6a0e5aeaedd33046ac54199b9f20"
     },
     {
       "chain_id": "edgar-chain-47-04",
@@ -2138,8 +2138,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1093691/000155837025002049/plug-20241231x10k.htm",
           "filed_date": "2025-03-03",
           "report_date": "2024-12-31",
-          "sha256": "7bfa07987af63d7148ced64fae03eea5cf032b5094c825f7258b500f13d05bec",
-          "bytes": 4918759
+          "sha256": "fdb492ea40c8b76396b24262c806cc060dcd0be796f2e3b9e232d8e97bc40712",
+          "bytes": 4918645
         },
         {
           "role": "amended_annual_report",
@@ -2149,8 +2149,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1093691/000110465925042552/plug-20241231x10ka.htm",
           "filed_date": "2025-04-30",
           "report_date": "2024-12-31",
-          "sha256": "5d528a6db64faf5e5dd49bf79d5ff7e7e1529e32d0c5e689f3af850121213858",
-          "bytes": 1269106
+          "sha256": "2434b5e0b58b80082c4c46cdffe29770b84abec9aa2fa34c749be18e26c3a1cb",
+          "bytes": 1268992
         },
         {
           "role": "quarterly_report",
@@ -2160,8 +2160,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1093691/000155837025007412/plug-20250331x10q.htm",
           "filed_date": "2025-05-12",
           "report_date": "2025-03-31",
-          "sha256": "a3bd42bcbcd85a3a82f0846cd353b615b87d5bcbe35c6e97c67a3132e3456585",
-          "bytes": 2307261
+          "sha256": "3cdad3588d526d173cc8a7cf3c1eeb8dd4167608d4ba3f199373b2a4b4dc95a1",
+          "bytes": 2307151
         },
         {
           "role": "quarterly_report",
@@ -2171,13 +2171,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1093691/000155837025011072/plug-20250630x10q.htm",
           "filed_date": "2025-08-11",
           "report_date": "2025-06-30",
-          "sha256": "181aef188e1067627809de05ac9f93eddb8aeeb131581cf9930d7285d4d65509",
-          "bytes": 2907838
+          "sha256": "5b9e2501791cf9d711cf785f4b84cf965dc5c242141989a590d612254a4c7341",
+          "bytes": 2907728
         }
       ],
       "accession_number": "0001558370-25-002049",
       "url": "https://www.sec.gov/Archives/edgar/data/1093691/000155837025002049/plug-20241231x10k.htm",
-      "sha256": "7bfa07987af63d7148ced64fae03eea5cf032b5094c825f7258b500f13d05bec"
+      "sha256": "fdb492ea40c8b76396b24262c806cc060dcd0be796f2e3b9e232d8e97bc40712"
     },
     {
       "chain_id": "edgar-chain-47-05",
@@ -2195,8 +2195,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000023/hood-20251231.htm",
           "filed_date": "2026-02-18",
           "report_date": "2025-12-31",
-          "sha256": "de662fc4b490e678d7d368ac94d5b75f98cb487596f0cba3b999aff0684cd17b",
-          "bytes": 3298382
+          "sha256": "308bcc5a5d24984c42a1f0bfbb4897d1c24fd623a3df3d823d0e62cc7a5924a7",
+          "bytes": 3298268
         },
         {
           "role": "amended_annual_report",
@@ -2206,8 +2206,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000029/hood-20251231.htm",
           "filed_date": "2026-02-20",
           "report_date": "2025-12-31",
-          "sha256": "7e25badff44a9832f7446d4b7e4fc3969129e8429721bcc8d14b45112fc70e25",
-          "bytes": 3294817
+          "sha256": "50837fbd69d252fc6f80171ae4d6687b0e81ddf41365cf107bc1b7f2e380f8ba",
+          "bytes": 3294703
         },
         {
           "role": "quarterly_report",
@@ -2217,8 +2217,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000062/hood-20260331.htm",
           "filed_date": "2026-04-29",
           "report_date": "2026-03-31",
-          "sha256": "272ce64e0942d57a6df2113a4bc8c7c58f0530e5db4d3f418caaea58f74c174b",
-          "bytes": 2343968
+          "sha256": "5c409234219245ed86a74bfb5a5fb4197c0f933c8a9f32e70c3bdd9b184a4edb",
+          "bytes": 2343858
         },
         {
           "role": "quarterly_report",
@@ -2228,13 +2228,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000114/hood-20260630.htm",
           "filed_date": "2026-07-30",
           "report_date": "2026-06-30",
-          "sha256": "5a40fc476f4ee7b595af032faf7fab7fe47ed2f58eeeaf56053e40eccca63a01",
-          "bytes": 2968535
+          "sha256": "454b499aaf20768afba029cc336539b37c3aa3b79aef20ab5cbced68769616fc",
+          "bytes": 2968425
         }
       ],
       "accession_number": "0001783879-26-000023",
       "url": "https://www.sec.gov/Archives/edgar/data/1783879/000178387926000023/hood-20251231.htm",
-      "sha256": "de662fc4b490e678d7d368ac94d5b75f98cb487596f0cba3b999aff0684cd17b"
+      "sha256": "308bcc5a5d24984c42a1f0bfbb4897d1c24fd623a3df3d823d0e62cc7a5924a7"
     },
     {
       "chain_id": "edgar-chain-47-06",
@@ -2252,8 +2252,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000013/dash-20251231.htm",
           "filed_date": "2026-02-18",
           "report_date": "2025-12-31",
-          "sha256": "8d2f5ed441d47b558f276110be003198ce03c5692ba81a9cf2e782a9c00774ff",
-          "bytes": 2626713
+          "sha256": "35a8e226943482bf94400ba000fa7370f05ff59fed9aec301ac4f622ad119b9f",
+          "bytes": 2626599
         },
         {
           "role": "amended_annual_report",
@@ -2263,8 +2263,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000035/dash-20251231.htm",
           "filed_date": "2026-05-06",
           "report_date": "2025-12-31",
-          "sha256": "5c691ceeba91cbf6816447f60839aaaa4b4e36264682293a0021811a3024f67f",
-          "bytes": 1696694
+          "sha256": "ec04ed63f0b6dda244bac525631be9fc11f71953ecb7ab88e3e00539f79e8ee9",
+          "bytes": 1696580
         },
         {
           "role": "quarterly_report",
@@ -2274,8 +2274,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000050/dash-20260630.htm",
           "filed_date": "2026-08-05",
           "report_date": "2026-06-30",
-          "sha256": "8487c3713b692097979f7b83444fbed522b65d00160370902cc458288d36920f",
-          "bytes": 2206977
+          "sha256": "cc20eacc71f000cb0ba2f114557b2b61d095e0a7813460482ad5ba1a183f91ba",
+          "bytes": 2206867
         },
         {
           "role": "quarterly_report",
@@ -2285,13 +2285,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000070/dash-20260930.htm",
           "filed_date": "2026-10-30",
           "report_date": "2026-09-30",
-          "sha256": "ae4aee81ed9616a633d899163da626ada9a7871dbaab9154ac4c4256d4cc25bc",
-          "bytes": 2266201
+          "sha256": "f99d9be1dd9eb3ba2c75b68410dcb7a4d0716bcd5bcd69fa58cb26b4e2d55e8c",
+          "bytes": 2266091
         }
       ],
       "accession_number": "0001792789-26-000013",
       "url": "https://www.sec.gov/Archives/edgar/data/1792789/000179278926000013/dash-20251231.htm",
-      "sha256": "8d2f5ed441d47b558f276110be003198ce03c5692ba81a9cf2e782a9c00774ff"
+      "sha256": "35a8e226943482bf94400ba000fa7370f05ff59fed9aec301ac4f622ad119b9f"
     },
     {
       "chain_id": "edgar-chain-47-07",
@@ -2309,8 +2309,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1551152/000155115225000020/abbv-20241231.htm",
           "filed_date": "2025-02-14",
           "report_date": "2024-12-31",
-          "sha256": "94f74397ed6eea4c1ce1c36f7f535d111189dec7103fdbc43e12ffd66ed6dca8",
-          "bytes": 3783549
+          "sha256": "40a01fcd174bd825461f2f9eab8b4f5bcf3875bb1c572721925fadddc9db72cc",
+          "bytes": 3783439
         },
         {
           "role": "quarterly_report",
@@ -2320,8 +2320,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1551152/000155115225000029/abbv-20250331.htm",
           "filed_date": "2025-05-09",
           "report_date": "2025-03-31",
-          "sha256": "818e9253ce4da48d405c4e88ce34d15a752444eb4d23327e63a2b489b65a9d90",
-          "bytes": 1662081
+          "sha256": "f54da4da6e45b7f7c6798ca45722e06ca1d3d4cd05db52c9aa8fe99640bfa352",
+          "bytes": 1661971
         },
         {
           "role": "quarterly_report",
@@ -2331,8 +2331,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1551152/000155115225000040/abbv-20250630.htm",
           "filed_date": "2025-08-04",
           "report_date": "2025-06-30",
-          "sha256": "28dfaca03a2bdc1ae37d9559c64da1558f02ace27856e0440e912c4eb08d73de",
-          "bytes": 2314406
+          "sha256": "167cf7408a8bef01471488f1fc9f4062fe78ca21637862e51c75a142a633c9bf",
+          "bytes": 2314296
         },
         {
           "role": "annual_report",
@@ -2342,13 +2342,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1551152/000155115226000008/abbv-20251231.htm",
           "filed_date": "2026-02-20",
           "report_date": "2025-12-31",
-          "sha256": "1da264746819eded70d10b5f1f6294283b88323a735fb9d134f23a9ed658bf87",
-          "bytes": 3794711
+          "sha256": "48e4487c959cd24152341bd490a9462b83e9e0c6f2642f8b96a8b5aaf433f0b8",
+          "bytes": 3794601
         }
       ],
       "accession_number": "0001551152-25-000020",
       "url": "https://www.sec.gov/Archives/edgar/data/1551152/000155115225000020/abbv-20241231.htm",
-      "sha256": "94f74397ed6eea4c1ce1c36f7f535d111189dec7103fdbc43e12ffd66ed6dca8"
+      "sha256": "40a01fcd174bd825461f2f9eab8b4f5bcf3875bb1c572721925fadddc9db72cc"
     },
     {
       "chain_id": "edgar-chain-47-08",
@@ -2366,8 +2366,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1075531/000107553125000010/bkng-20241231.htm",
           "filed_date": "2025-02-20",
           "report_date": "2024-12-31",
-          "sha256": "ebcc900b70347d35854e35d64e715a5b9d59abfcf72006908c22f97ea5f94aae",
-          "bytes": 2458425
+          "sha256": "0e94eedfcdfdc0d79f16911dff8fe87c99b180da4e8e46915432b8a60fa619ba",
+          "bytes": 2458315
         },
         {
           "role": "quarterly_report",
@@ -2377,8 +2377,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1075531/000107553125000024/bkng-20250331.htm",
           "filed_date": "2025-04-29",
           "report_date": "2025-03-31",
-          "sha256": "66a255693316f9204c854fb155cbd937c5188b14b5d85292ee5d0c6f23fd9085",
-          "bytes": 1190234
+          "sha256": "5f12975f2fd3eb54d11f58ac17bbb4d84994f5368124634771f7f6e3d4ecdb2b",
+          "bytes": 1190124
         },
         {
           "role": "quarterly_report",
@@ -2388,8 +2388,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1075531/000107553125000036/bkng-20250630.htm",
           "filed_date": "2025-07-29",
           "report_date": "2025-06-30",
-          "sha256": "4a37dbbabb14da7843f83059d6e9a2600167e73e4bf2d8adb9fd9fee13db8b71",
-          "bytes": 1508289
+          "sha256": "a05a67bcee66c314da22399e538d93ae9f4085645db9b37fe2a3f973ee07f334",
+          "bytes": 1508179
         },
         {
           "role": "annual_report",
@@ -2399,13 +2399,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1075531/000107553126000009/bkng-20251231.htm",
           "filed_date": "2026-02-18",
           "report_date": "2025-12-31",
-          "sha256": "3a65ba3a3d1df12439bb34f10a84ff3e6d887602196bfaeca989715bd1eb3585",
-          "bytes": 2436373
+          "sha256": "62c6323e8ff6a73953cca6a1e18217e37c9c4fd883efc1a629398cac56f14fc5",
+          "bytes": 2436263
         }
       ],
       "accession_number": "0001075531-25-000010",
       "url": "https://www.sec.gov/Archives/edgar/data/1075531/000107553125000010/bkng-20241231.htm",
-      "sha256": "ebcc900b70347d35854e35d64e715a5b9d59abfcf72006908c22f97ea5f94aae"
+      "sha256": "0e94eedfcdfdc0d79f16911dff8fe87c99b180da4e8e46915432b8a60fa619ba"
     },
     {
       "chain_id": "edgar-chain-47-09",
@@ -2423,8 +2423,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/909832/000090983224000049/cost-20240901.htm",
           "filed_date": "2024-10-09",
           "report_date": "2024-09-01",
-          "sha256": "cf958321822b27b63fba3f91f4291035b86eeac8b1fb4060b59ac4c629cedf9e",
-          "bytes": 1498000
+          "sha256": "02f59d813caef1917d773104629133fd7a7414759a5ea8a9c6918e070c970638",
+          "bytes": 1497890
         },
         {
           "role": "quarterly_report",
@@ -2434,8 +2434,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/909832/000090983224000079/cost-20241124.htm",
           "filed_date": "2024-12-19",
           "report_date": "2024-11-24",
-          "sha256": "74177e0b40ca368df590f2dedb7361c7e896aa74e193102cfd66128fe1eaf8b3",
-          "bytes": 644316
+          "sha256": "8a1e0a8386abe4644ec26dd7cf9040e6b30dc24ac95efa61e0e5ecf521600b3a",
+          "bytes": 644206
         },
         {
           "role": "quarterly_report",
@@ -2445,8 +2445,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/909832/000090983225000015/cost-20250216.htm",
           "filed_date": "2025-03-13",
           "report_date": "2025-02-16",
-          "sha256": "9fdfd0cbcee2e284428e115afed13e2ff529390bb4f6e5d36047667e64cf7dcf",
-          "bytes": 832229
+          "sha256": "94f2cbd9dd5b86d3e05bc13243fb3439043b33dcd0d128bd41f20e1a703a054b",
+          "bytes": 832119
         },
         {
           "role": "annual_report",
@@ -2456,13 +2456,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/909832/000090983225000101/cost-20250831.htm",
           "filed_date": "2025-10-08",
           "report_date": "2025-08-31",
-          "sha256": "191e13032f2ccba97b7abc54433742d8b285882a56f0dc7e6b4afe92c92bd309",
-          "bytes": 1439072
+          "sha256": "2cf71f4336c8f36b008a584403551d95ab3b7e4addc9179a99b62029810f7c9a",
+          "bytes": 1438962
         }
       ],
       "accession_number": "0000909832-24-000049",
       "url": "https://www.sec.gov/Archives/edgar/data/909832/000090983224000049/cost-20240901.htm",
-      "sha256": "cf958321822b27b63fba3f91f4291035b86eeac8b1fb4060b59ac4c629cedf9e"
+      "sha256": "02f59d813caef1917d773104629133fd7a7414759a5ea8a9c6918e070c970638"
     },
     {
       "chain_id": "edgar-chain-47-10",
@@ -2480,8 +2480,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/354950/000035495024000062/hd-20240128.htm",
           "filed_date": "2024-03-13",
           "report_date": "2024-01-28",
-          "sha256": "cd254bdcec1d4087dbe038a9c428f7eb2cdec800fb77b5714d32d39b62be3ac3",
-          "bytes": 2018857
+          "sha256": "019dc812e89c7d23f364c1ec964ef8760d1b200dc30a289d0ff094251ad7f95a",
+          "bytes": 2018747
         },
         {
           "role": "quarterly_report",
@@ -2491,8 +2491,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/354950/000035495024000152/hd-20240428.htm",
           "filed_date": "2024-05-21",
           "report_date": "2024-04-28",
-          "sha256": "5cdc534bc2b938832ebd6e7570936e3946b5a4377b102c8bbf7312c03577d821",
-          "bytes": 692247
+          "sha256": "cb814a85dcccca3249d498df1f35510d3c97a29fbe2e71e3086ab59b7c45bfe2",
+          "bytes": 692137
         },
         {
           "role": "quarterly_report",
@@ -2502,8 +2502,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/354950/000035495024000201/hd-20240728.htm",
           "filed_date": "2024-08-20",
           "report_date": "2024-07-28",
-          "sha256": "ff4f3ec340838498887dcb0d58b657e0c3aaf99a4bbbf5247adf7da22dd00977",
-          "bytes": 1002220
+          "sha256": "a50ac19e0e2cb40c1ffb8fb86b5a9f4ecc7a79e9334aea3c2bd6f4a6c01d3bcf",
+          "bytes": 1002110
         },
         {
           "role": "annual_report",
@@ -2513,13 +2513,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/354950/000035495025000085/hd-20250202.htm",
           "filed_date": "2025-03-21",
           "report_date": "2025-02-02",
-          "sha256": "b783b3c7e7513c55c5faac33c74bd67103d0887a1e2b35b33815420a02555591",
-          "bytes": 2199390
+          "sha256": "b787e5ef05e77d39b9dd9c039cf16a9883a7a6220cd4ec878049618edcb14f85",
+          "bytes": 2199280
         }
       ],
       "accession_number": "0000354950-24-000062",
       "url": "https://www.sec.gov/Archives/edgar/data/354950/000035495024000062/hd-20240128.htm",
-      "sha256": "cd254bdcec1d4087dbe038a9c428f7eb2cdec800fb77b5714d32d39b62be3ac3"
+      "sha256": "019dc812e89c7d23f364c1ec964ef8760d1b200dc30a289d0ff094251ad7f95a"
     },
     {
       "chain_id": "edgar-chain-47-11",
@@ -2537,8 +2537,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/920760/000162828025002404/len-20241130.htm",
           "filed_date": "2025-01-23",
           "report_date": "2024-11-30",
-          "sha256": "13f2fc0277eeeb194e2b0555d2fce858c86451305dd852e1f0bbf2eb222c6ca5",
-          "bytes": 3061909
+          "sha256": "d4dfe20d86f1e3f74e287df04e4cd62fed988c297ec17495926653082affb877",
+          "bytes": 3061799
         },
         {
           "role": "quarterly_report",
@@ -2548,8 +2548,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/920760/000162828025016792/len-20250228.htm",
           "filed_date": "2025-04-04",
           "report_date": "2025-02-28",
-          "sha256": "980e8de29b92ba00c4ceaec089cdb15908ce5868b8ef40e859a0d459ab1997ad",
-          "bytes": 1850855
+          "sha256": "16992865c76535b31f92357f9f7bd05f6ef7f754de20e5a76e0cd6e1379ee680",
+          "bytes": 1850745
         },
         {
           "role": "quarterly_report",
@@ -2559,8 +2559,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/920760/000162828025033777/len-20250531.htm",
           "filed_date": "2025-07-01",
           "report_date": "2025-05-31",
-          "sha256": "c941bf8a0de9574b7d3d7e050b89ccddb068057e412af219ac4518a1411efe33",
-          "bytes": 2491589
+          "sha256": "f304bf3cd0f92f2162969150cc527905b8cd4887a15502ef36ef92e3a2f2511a",
+          "bytes": 2491479
         },
         {
           "role": "annual_report",
@@ -2570,13 +2570,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/920760/000162828026003870/len-20251130.htm",
           "filed_date": "2026-01-28",
           "report_date": "2025-11-30",
-          "sha256": "deb90990979f6da314034cb4eb93fc69e72d44ce4e60b048c1854d55c5c8689e",
-          "bytes": 3252754
+          "sha256": "5ea2cf1fc3a3543b43653a73cd5891b160a57f7a3a68458aea0a91ef85f9d004",
+          "bytes": 3252644
         }
       ],
       "accession_number": "0001628280-25-002404",
       "url": "https://www.sec.gov/Archives/edgar/data/920760/000162828025002404/len-20241130.htm",
-      "sha256": "13f2fc0277eeeb194e2b0555d2fce858c86451305dd852e1f0bbf2eb222c6ca5"
+      "sha256": "d4dfe20d86f1e3f74e287df04e4cd62fed988c297ec17495926653082affb877"
     },
     {
       "chain_id": "edgar-chain-47-12",
@@ -2594,8 +2594,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/320187/000032018724000044/nke-20240531.htm",
           "filed_date": "2024-07-25",
           "report_date": "2024-05-31",
-          "sha256": "fc7ae22ee731a2e37c93008ffb9b7d735da40582039f0480fd44cff84b85b380",
-          "bytes": 2651208
+          "sha256": "c008476940726ac30030bf6107dac89d783bcc627858751e780e8db96bb81700",
+          "bytes": 2651098
         },
         {
           "role": "quarterly_report",
@@ -2605,8 +2605,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/320187/000032018724000065/nke-20240831.htm",
           "filed_date": "2024-10-07",
           "report_date": "2024-08-31",
-          "sha256": "e88f9dbaf7385564cac75ba508406cebdb802891f6fc6f79d39b671287144563",
-          "bytes": 1362336
+          "sha256": "cd73b92bc6ee84851bb66d8898d251401552c61e9ee2ecdc30d77bdeb44768b0",
+          "bytes": 1362226
         },
         {
           "role": "quarterly_report",
@@ -2616,8 +2616,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/320187/000032018725000004/nke-20241130.htm",
           "filed_date": "2025-01-03",
           "report_date": "2024-11-30",
-          "sha256": "52419195a0dc30cd204af82620d7e0221d5ddeed036702cbce8a5147fd8f9f78",
-          "bytes": 2062153
+          "sha256": "95df0f5fc41d1d712dd3729fc0c2b12835ab0e4450493dccfa2b1d4f93897175",
+          "bytes": 2062043
         },
         {
           "role": "annual_report",
@@ -2627,13 +2627,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/320187/000032018725000047/nke-20250531.htm",
           "filed_date": "2025-07-17",
           "report_date": "2025-05-31",
-          "sha256": "fedafc931794fd530e92fc7d57a9d8052d706a49f10e642ddf074ef272e2bcc1",
-          "bytes": 2790653
+          "sha256": "ccd82759b90821813fd2efa622c97900d46eafceeaa2586ff82ddd4abdcc6cd1",
+          "bytes": 2790543
         }
       ],
       "accession_number": "0000320187-24-000044",
       "url": "https://www.sec.gov/Archives/edgar/data/320187/000032018724000044/nke-20240531.htm",
-      "sha256": "fc7ae22ee731a2e37c93008ffb9b7d735da40582039f0480fd44cff84b85b380"
+      "sha256": "c008476940726ac30030bf6107dac89d783bcc627858751e780e8db96bb81700"
     },
     {
       "chain_id": "edgar-chain-47-13",
@@ -2651,8 +2651,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/78003/000007800325000054/pfe-20241231.htm",
           "filed_date": "2025-02-27",
           "report_date": "2024-12-31",
-          "sha256": "cf9beab2b3458b8001648fd9d2161e7047a71847f81531c46acf68c5e37a36c5",
-          "bytes": 5339071
+          "sha256": "ecf7be6bf680c4ca56f0ae43bc361cb63d6b54d76d33785eb02b3f90df0a52f3",
+          "bytes": 5338961
         },
         {
           "role": "quarterly_report",
@@ -2662,8 +2662,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/78003/000007800325000114/pfe-20250330.htm",
           "filed_date": "2025-05-05",
           "report_date": "2025-03-30",
-          "sha256": "c4bb9f118f295fb0eacef33ff692f7bae840f7d240e45ce120f2c0571411df17",
-          "bytes": 2176257
+          "sha256": "00c6c32c6f14f110f0ad06d465dd492839a8acf038ed0fcf476b02e315867905",
+          "bytes": 2176147
         },
         {
           "role": "quarterly_report",
@@ -2673,8 +2673,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/78003/000007800325000138/pfe-20250629.htm",
           "filed_date": "2025-08-05",
           "report_date": "2025-06-29",
-          "sha256": "2686a63ea419672322c26a7c344b7273447bc13bfc85914eb3b1c86c6bf4f53f",
-          "bytes": 2834147
+          "sha256": "95d61d080f50cd85471eef8acd49d2c7528c9e4b9671e7c48373c6f48599f601",
+          "bytes": 2834037
         },
         {
           "role": "annual_report",
@@ -2684,13 +2684,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/78003/000007800326000026/pfe-20251231.htm",
           "filed_date": "2026-02-26",
           "report_date": "2025-12-31",
-          "sha256": "accf46a19f863fe761e59e1db362074aac3e65bbe74fb1e4a19468be1b2715c8",
-          "bytes": 5222434
+          "sha256": "175e07c21ee258eddd9952e443d34df2a297d0c38e2d1312dff0a64a31c401ab",
+          "bytes": 5222324
         }
       ],
       "accession_number": "0000078003-25-000054",
       "url": "https://www.sec.gov/Archives/edgar/data/78003/000007800325000054/pfe-20241231.htm",
-      "sha256": "cf9beab2b3458b8001648fd9d2161e7047a71847f81531c46acf68c5e37a36c5"
+      "sha256": "ecf7be6bf680c4ca56f0ae43bc361cb63d6b54d76d33785eb02b3f90df0a52f3"
     },
     {
       "chain_id": "edgar-chain-47-14",
@@ -2708,8 +2708,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634325000004/adbe-20241129.htm",
           "filed_date": "2025-01-13",
           "report_date": "2024-11-29",
-          "sha256": "eaffa10017cbd5b2f25de3b1fead78de3d4924909292f79ac676b6d65c7f6ffa",
-          "bytes": 2405137
+          "sha256": "e8cd4419df5d185538c06eff0d034518487cc1c9a439a7dcde92d284c98c8216",
+          "bytes": 2405027
         },
         {
           "role": "quarterly_report",
@@ -2719,8 +2719,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634325000059/adbe-20250228.htm",
           "filed_date": "2025-03-26",
           "report_date": "2025-02-28",
-          "sha256": "b4d7418991026e4a4ec9c4dc088a55d49aeef07db829f7d5267fc8e7c17407e0",
-          "bytes": 1490695
+          "sha256": "d2c3245528699e5a13507cb7b30cfdebca15633a235bc0b55ee7216ef5b44f5f",
+          "bytes": 1490585
         },
         {
           "role": "quarterly_report",
@@ -2730,8 +2730,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634325000073/adbe-20250530.htm",
           "filed_date": "2025-06-25",
           "report_date": "2025-05-30",
-          "sha256": "b12098024fb09f0e790176ee16aa17273944b18437026d25a5d5a4bb845b5ebd",
-          "bytes": 1759486
+          "sha256": "f542fec70b1a2546225b1900e8668b32d0b7c6239a1d010c37ea5c2d4ef70823",
+          "bytes": 1759376
         },
         {
           "role": "annual_report",
@@ -2741,13 +2741,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634326000003/adbe-20251128.htm",
           "filed_date": "2026-01-15",
           "report_date": "2025-11-28",
-          "sha256": "9f566e480d4d46163cf70c75d85972b907f559e236b7e6349ffb002637f1680d",
-          "bytes": 2321286
+          "sha256": "05096f93de2ef568d1c47955dd58800d7d24a3c771514c6d49402c43bcbf6158",
+          "bytes": 2321176
         }
       ],
       "accession_number": "0000796343-25-000004",
       "url": "https://www.sec.gov/Archives/edgar/data/796343/000079634325000004/adbe-20241129.htm",
-      "sha256": "eaffa10017cbd5b2f25de3b1fead78de3d4924909292f79ac676b6d65c7f6ffa"
+      "sha256": "e8cd4419df5d185538c06eff0d034518487cc1c9a439a7dcde92d284c98c8216"
     },
     {
       "chain_id": "edgar-chain-47-15",
@@ -2765,8 +2765,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/27419/000002741924000032/tgt-20240203.htm",
           "filed_date": "2024-03-13",
           "report_date": "2024-02-03",
-          "sha256": "554a336cedcd6a9425f4b0fbaa1f18aec75d04108f5e59c4ef15551569ebd886",
-          "bytes": 1930384
+          "sha256": "f37f83722cabed8d08acc1703b0e96bdc38280c4c59e045224abb2f3411200bc",
+          "bytes": 1930274
         },
         {
           "role": "quarterly_report",
@@ -2776,8 +2776,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/27419/000002741924000129/tgt-20240504.htm",
           "filed_date": "2024-05-31",
           "report_date": "2024-05-04",
-          "sha256": "3d4c466d1e5a0287355b4e67d81640500ac5be9ad00bc8a9f5d91b881c28d85b",
-          "bytes": 830133
+          "sha256": "d22e93cec2412f9b16a732adfdbb8c1e53ee58644863681e5f1b9fb76063fc5b",
+          "bytes": 830023
         },
         {
           "role": "quarterly_report",
@@ -2787,8 +2787,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/27419/000002741924000152/tgt-20240803.htm",
           "filed_date": "2024-08-30",
           "report_date": "2024-08-03",
-          "sha256": "94a85dad092331a7c87cca992a2d622b7145f3f01894109a46cdba39480b9649",
-          "bytes": 1018910
+          "sha256": "dd71f1a377b84230ae37fd8574677b50bc4c8430f0226cd3241bcc21f307cf9c",
+          "bytes": 1018800
         },
         {
           "role": "annual_report",
@@ -2798,13 +2798,13 @@
           "url": "https://www.sec.gov/Archives/edgar/data/27419/000002741925000018/tgt-20250201.htm",
           "filed_date": "2025-03-12",
           "report_date": "2025-02-01",
-          "sha256": "682c129959022890dab2c4b39dc8744fba311e81d97a710da496ee64d93015fb",
-          "bytes": 2023812
+          "sha256": "d079d7c1872d9c96a3752acab6a3b41758b3238f8c4a36a1406473729d632c89",
+          "bytes": 2023702
         }
       ],
       "accession_number": "0000027419-24-000032",
       "url": "https://www.sec.gov/Archives/edgar/data/27419/000002741924000032/tgt-20240203.htm",
-      "sha256": "554a336cedcd6a9425f4b0fbaa1f18aec75d04108f5e59c4ef15551569ebd886"
+      "sha256": "f37f83722cabed8d08acc1703b0e96bdc38280c4c59e045224abb2f3411200bc"
     },
     {
       "chain_id": "edgar-chain-47-16",
@@ -2822,8 +2822,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1058090/000105809025000014/cmg-20241231.htm",
           "filed_date": "2025-02-05",
           "report_date": "2024-12-31",
-          "sha256": "0ad7be7cdda1a9c96d7a5732d71e00ac15801e47f45725a51f92917d231c3efc",
-          "bytes": 1618293
+          "sha256": "99912e8bc80844c27751ed08d80b91b0a64b3583fc5a4166567a9382f57570b9",
+          "bytes": 1618183
         },
         {
           "role": "quarterly_report",
@@ -2833,8 +2833,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1058090/000105809025000031/cmg-20250331.htm",
           "filed_date": "2025-04-24",
           "report_date": "2025-03-31",
-          "sha256": "d863180bf674f0a498c90dd9161ae99eab40a125f69fe6ff6e98f2afd26ea68b",
-          "bytes": 845847
+          "sha256": "63b9dcc41bd0aa0a0f3cd54bb2c2af661d99854f21a8684ff0e3c8978a0d8df3",
+          "bytes": 845737
         },
         {
           "role": "quarterly_report",
@@ -2844,8 +2844,8 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1058090/000105809025000056/cmg-20250630.htm",
           "filed_date": "2025-07-24",
           "report_date": "2025-06-30",
-          "sha256": "3de7270d0dcd5a6570df33c95e2b5bf94fb00812ba75d4e1f0035174708b2144",
-          "bytes": 1031590
+          "sha256": "54dde6153adcae99398c70ee19c2fb1d46dd2dea19c36decbb7ec2ff7369ea53",
+          "bytes": 1031480
         },
         {
           "role": "annual_report",
@@ -2855,13 +2855,275 @@
           "url": "https://www.sec.gov/Archives/edgar/data/1058090/000105809026000009/cmg-20251231.htm",
           "filed_date": "2026-02-04",
           "report_date": "2025-12-31",
-          "sha256": "826739599cea8edaf0d847c38a1b458d72102e4a36d1581218517086912a74d6",
-          "bytes": 1601696
+          "sha256": "a2c54ead9743be5c0de30762aafa0ff0e347f5f6b51a5885ad814d52ac4c297b",
+          "bytes": 1601586
         }
       ],
       "accession_number": "0001058090-25-000014",
       "url": "https://www.sec.gov/Archives/edgar/data/1058090/000105809025000014/cmg-20241231.htm",
-      "sha256": "0ad7be7cdda1a9c96d7a5732d71e00ac15801e47f45725a51f92917d231c3efc"
+      "sha256": "99912e8bc80844c27751ed08d80b91b0a64b3583fc5a4166567a9382f57570b9"
+    }
+  ],
+  "debt_stacks": [
+    {
+      "stack_id": "edgar-debt-stack-01",
+      "issuer": {
+        "ticker": "TALO",
+        "name": "Talos Energy Inc.",
+        "cik": "0001724965"
+      },
+      "documents": [
+        {
+          "role": "senior_notes_indenture",
+          "form": "8-K",
+          "accession_number": "0001193125-24-026669",
+          "primary_document": "d759598dex41.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1724965/000119312524026669/d759598dex41.htm",
+          "filed_date": "2024-02-07",
+          "sha256": "eabddd460e732da83c19146868fda228b7194d9118b24dc5e6f10b9e40ffc250",
+          "bytes": 910787
+        },
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001193125-24-271535",
+          "primary_document": "d901751dex101.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1724965/000119312524271535/d901751dex101.htm",
+          "filed_date": "2024-12-05",
+          "sha256": "3c84d00af9ffbb8813f7e3268a65de8a3da069a4d6b697e979bfb9acd9b5e0fc",
+          "bytes": 62089
+        },
+        {
+          "role": "amendment",
+          "form": "8-K",
+          "accession_number": "0001193125-25-174507",
+          "primary_document": "d946004dex101.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1724965/000119312525174507/d946004dex101.htm",
+          "filed_date": "2025-08-06",
+          "sha256": "52996f2ace4ab3190f1f91a3cd1d126da1133c5299f5a791e8b869e316e0c704",
+          "bytes": 65588
+        },
+        {
+          "role": "supplemental_indenture",
+          "form": "8-K",
+          "accession_number": "0001193125-26-398060",
+          "primary_document": "talo-ex4_2.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1724965/000119312526398060/talo-ex4_2.htm",
+          "filed_date": "2026-09-22",
+          "sha256": "e20cfe8ac7ee30b926c6dc932a000efe6d6fba263e1e24a61182df8e14ce7efb",
+          "bytes": 26071
+        },
+        {
+          "role": "periodic_report",
+          "form": "10-Q",
+          "accession_number": "0001193125-26-445740",
+          "primary_document": "talo-20260930.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1724965/000119312526445740/talo-20260930.htm",
+          "filed_date": "2026-11-04",
+          "sha256": "10654fe74bd6d0d712057bbdf8cec6f1349f59d896c1b5a321876de4399575fc",
+          "bytes": 2907752,
+          "report_date": "2026-09-30"
+        }
+      ],
+      "notes": "Talos Production Inc. 9.000% Second-Priority Senior Secured Notes due 2029 (Feb 7 2024 indenture, Wilmington Trust) concurrent with Dec 2024 RBL credit agreement; Sep 22 2026 Second Supplemental Indenture (Ex-4.2, accession 0001193125-26-398060) adds Talos Ocho Energy LLC as subsidiary guarantor. Same Sep-2026 accession's Ex-4.1 is a First Supplemental to a DIFFERENT (Jul 13 2026) indenture and is intentionally not pinned here.",
+      "accession_number": "0001193125-24-271535",
+      "url": "https://www.sec.gov/Archives/edgar/data/1724965/000119312524271535/d901751dex101.htm",
+      "sha256": "3c84d00af9ffbb8813f7e3268a65de8a3da069a4d6b697e979bfb9acd9b5e0fc"
+    },
+    {
+      "stack_id": "edgar-debt-stack-02",
+      "issuer": {
+        "ticker": "EQT",
+        "name": "EQT Corp",
+        "cik": "0000033213"
+      },
+      "documents": [
+        {
+          "role": "base_indenture",
+          "form": "8-K",
+          "accession_number": "0001104659-08-018348",
+          "primary_document": "a08-8412_1ex4d1.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/33213/000110465908018348/a08-8412_1ex4d1.htm",
+          "filed_date": "2008-03-18",
+          "sha256": "1805dfc9c3c56d582642066f6d3ba506709ac17a550468cb56eb4a3cca8edde9",
+          "bytes": 612408
+        },
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001104659-24-004320",
+          "primary_document": "tm243319d1_ex10-1.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/33213/000110465924004320/tm243319d1_ex10-1.htm",
+          "filed_date": "2024-01-17",
+          "sha256": "1f58522cd952880ea1748d4e2b9c2763bd0fe4b7a99022b09bdc99410cba97f8",
+          "bytes": 92351
+        },
+        {
+          "role": "supplemental_indenture",
+          "form": "8-K",
+          "accession_number": "0001104659-24-005210",
+          "primary_document": "tm243319d2_ex4-3.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/33213/000110465924005210/tm243319d2_ex4-3.htm",
+          "filed_date": "2024-01-19",
+          "sha256": "5528cfdf81dadacb071772803c2ed09e3184ba1fa9f0a950cd98ed57398982ee",
+          "bytes": 126480
+        },
+        {
+          "role": "amendment",
+          "form": "8-K",
+          "accession_number": "0001104659-24-081501",
+          "primary_document": "tm2419871d1_ex10-2.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/33213/000110465924081501/tm2419871d1_ex10-2.htm",
+          "filed_date": "2024-07-22",
+          "sha256": "1f94322245f6b7dfaadbc8acaf483c66b9e846f8013ccb937b6679307da4f184",
+          "bytes": 135779
+        },
+        {
+          "role": "periodic_report",
+          "form": "10-Q",
+          "accession_number": "0000033213-26-000058",
+          "primary_document": "eqt-20260930.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/33213/000003321326000058/eqt-20260930.htm",
+          "filed_date": "2026-10-28",
+          "sha256": "74c4eb46ce18aec265cf5e2b974d99b5487782ca7c8cc9d56f6ae61d3b60ce32",
+          "bytes": 2292870,
+          "report_date": "2026-09-30"
+        }
+      ],
+      "notes": "EQT Corp 5.750% Senior Notes due 2034 under Seventeenth Supplemental Indenture dated Jan 19 2024 to the Mar 18 2008 base indenture (issuer of record: Equitable Resources, Inc., EQT's former name; BNY Mellon trustee), filed two days after the Jan 17 2024 credit agreement accession 0001104659-24-004320. EQM Midstream Partners, LP supplementals (Dec 2024/Mar 2025) are a separate subsidiary obligor and are intentionally excluded.",
+      "accession_number": "0001104659-24-004320",
+      "url": "https://www.sec.gov/Archives/edgar/data/33213/000110465924004320/tm243319d1_ex10-1.htm",
+      "sha256": "1f58522cd952880ea1748d4e2b9c2763bd0fe4b7a99022b09bdc99410cba97f8"
+    },
+    {
+      "stack_id": "edgar-debt-stack-03",
+      "issuer": {
+        "ticker": "MKSI",
+        "name": "MKS Instruments Inc.",
+        "cik": "0001049502"
+      },
+      "documents": [
+        {
+          "role": "convertible_indenture",
+          "form": "8-K",
+          "accession_number": "0001193125-24-140592",
+          "primary_document": "d806097dex41.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1049502/000119312524140592/d806097dex41.htm",
+          "filed_date": "2024-05-16",
+          "sha256": "2a451abbbe831c82af24b46a0d5274793371d98bba9169710aa52164a526133d",
+          "bytes": 610286
+        },
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001193125-24-182623",
+          "primary_document": "d861697dex101.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1049502/000119312524182623/d861697dex101.htm",
+          "filed_date": "2024-07-23",
+          "sha256": "71c62cd2ae6cc2952ec279d302b7dad8bbd473d7d49bf90035fd3ab65f050112",
+          "bytes": 115768
+        },
+        {
+          "role": "amendment",
+          "form": "8-K",
+          "accession_number": "0001193125-25-011839",
+          "primary_document": "d908043d8k.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1049502/000119312525011839/d908043d8k.htm",
+          "filed_date": "2025-01-24",
+          "sha256": "4a4b528e9dde417907702f57f5e4d5a6f5d96f9f976e0d46bc089a738244d4f8",
+          "bytes": 31684
+        },
+        {
+          "role": "senior_notes_indenture",
+          "form": "8-K",
+          "accession_number": "0001193125-26-038565",
+          "primary_document": "d39268dex41.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1049502/000119312526038565/d39268dex41.htm",
+          "filed_date": "2026-02-05",
+          "sha256": "96f6dc2359feb5785b591f25c6fc6006d8a57b408496e7b110f2c322e6539acf",
+          "bytes": 819781
+        },
+        {
+          "role": "periodic_report",
+          "form": "10-Q",
+          "accession_number": "0001193125-26-449631",
+          "primary_document": "mksi-20260930.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1049502/000119312526449631/mksi-20260930.htm",
+          "filed_date": "2026-11-05",
+          "sha256": "4b5b21d45b96836f34c6b91e3584b32cf95248d2453711585db4ef23caaa46a2",
+          "bytes": 4564617,
+          "report_date": "2026-09-30"
+        }
+      ],
+      "notes": "Two concurrent indentures: 1.25% Convertible Senior Notes due 2030 (May 16 2024, U.S. Bank trustee; Article 9 = holders' meetings) and EUR 1.0bn 4.250% Senior Notes due 2034 (Feb 4 2026 indenture, MKS Inc. as issuer, Article 9 = amendment/supplement/waiver), alongside the Jul 2024 credit agreement (2022 base facility as amended; Feb 2026 Sixth Amendment refinanced the TLB tranches and is not pinned). Both note series are outstanding at the Sep 30 2026 10-Q.",
+      "accession_number": "0001193125-24-182623",
+      "url": "https://www.sec.gov/Archives/edgar/data/1049502/000119312524182623/d861697dex101.htm",
+      "sha256": "71c62cd2ae6cc2952ec279d302b7dad8bbd473d7d49bf90035fd3ab65f050112"
+    },
+    {
+      "stack_id": "edgar-debt-stack-04",
+      "issuer": {
+        "ticker": "LYB",
+        "name": "LyondellBasell Industries N.V.",
+        "cik": "0001489393"
+      },
+      "documents": [
+        {
+          "role": "base_indenture",
+          "form": "8-K",
+          "accession_number": "0001489393-19-000058",
+          "primary_document": "exhibit41bringdown.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939319000058/exhibit41bringdown.htm",
+          "filed_date": "2019-10-10",
+          "sha256": "26c3da9717b7442ca8ed1881f60010876e36f10d8da38855f138bb2d47db43ea",
+          "bytes": 609408
+        },
+        {
+          "role": "officers_certificate",
+          "form": "8-K",
+          "accession_number": "0001104659-24-028717",
+          "primary_document": "tm247352d1_ex4-3.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1489393/000110465924028717/tm247352d1_ex4-3.htm",
+          "filed_date": "2024-02-28",
+          "sha256": "2daf30a9b91a1f44aceb5ed916ab63daa5557ee604e7756375e90fea08a10522",
+          "bytes": 93647
+        },
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001489393-24-000031",
+          "primary_document": "exhibit101_2024jul8-k.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939324000031/exhibit101_2024jul8-k.htm",
+          "filed_date": "2024-07-18",
+          "sha256": "0f0acfbc6659229aef0f67c6b3cebd8490ca8b7a52f916a3d3e19d67f9ec47b1",
+          "bytes": 1598367
+        },
+        {
+          "role": "amendment",
+          "form": "8-K",
+          "accession_number": "0001489393-25-000048",
+          "primary_document": "exhibit101_amendno1tothird.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939325000048/exhibit101_amendno1tothird.htm",
+          "filed_date": "2025-09-11",
+          "sha256": "5b15ab6b423217b782f6487d1718c586e6ceec62cbedfa7413f682b76b067af9",
+          "bytes": 161072
+        },
+        {
+          "role": "periodic_report",
+          "form": "10-Q",
+          "accession_number": "0001489393-25-000056",
+          "primary_document": "lyb-20250930.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939325000056/lyb-20250930.htm",
+          "filed_date": "2025-10-31",
+          "report_date": "2025-09-30",
+          "sha256": "8c1b932648b66a6954ef3facc7738b94dac443dea0d795c3184a65e0c5422f3e",
+          "bytes": 2159336
+        }
+      ],
+      "notes": "LYB International Finance III, LLC (issuer) / LyondellBasell Industries N.V. (guarantor) Oct 10 2019 base indenture (Wells Fargo, later Computershare as successor base trustee via First Supplemental Indenture May 17 2023); $750m 5.500% Guaranteed Notes due 2034 series terms set by Officer's Certificate dated Feb 28 2024 (Ex-4.3, not a supplemental indenture), concurrent with the Jul 2024 credit agreement.",
+      "accession_number": "0001489393-24-000031",
+      "url": "https://www.sec.gov/Archives/edgar/data/1489393/000148939324000031/exhibit101_2024jul8-k.htm",
+      "sha256": "0f0acfbc6659229aef0f67c6b3cebd8490ca8b7a52f916a3d3e19d67f9ec47b1"
     }
   ],
   "counts": {
@@ -2871,7 +3133,8 @@
     "comparative_restatements": 2,
     "sequential_chains": 16,
     "distinct_issuers": 36,
-    "distinct_filings": 115,
-    "matched_same_issuer_bundles": 9
+    "distinct_filings": 123,
+    "matched_same_issuer_bundles": 9,
+    "debt_stacks": 4
   }
 }

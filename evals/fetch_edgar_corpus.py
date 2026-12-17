@@ -2,10 +2,18 @@
 
 Reads ``evals/edgar_corpus_manifest.json`` and downloads every genuine public
 SEC filing (10-K / 10-K/A pairs + Credit Agreement packages + sequential
-10-K/10-K/A/10-Q chains, Leg 47.1) in sorted-URL order with a fixed
-User-Agent and ``Accept-Encoding: identity`` (no gzip, so bytes are
-reproducible), verifying the SHA-256 of the exact bytes against the
+10-K/10-K/A/10-Q chains + v8 multi-instrument debt stacks, Leg 47.1) in
+sorted-URL order with a fixed User-Agent and ``Accept-Encoding: identity``
+(no gzip, so bytes are reproducible), verifying the SHA-256 against the
 manifest. Zero proprietary files; SEC fair-access limits respected.
+
+SEC Archives HTML carries a rotating-hash bot-mitigation ``<script>`` tag
+injected immediately before ``</body>`` (the token path changes between
+fetch windows, so raw-byte hashes are not reproducible across fetches).
+``normalize_edgar_bytes`` strips that single injected tag before hashing
+and before caching; manifest ``sha256``/``bytes`` describe the normalized
+bytes, so fetch and ``--verify-only`` agree regardless of which fetch
+window produced the cached file.
 
 Usage:
   python3 evals/fetch_edgar_corpus.py [--manifest PATH] [--cache-dir DIR]
@@ -18,6 +26,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 import time
 import urllib.request
@@ -25,6 +34,23 @@ from pathlib import Path
 
 USER_AGENT = "qleric-eval research@example.com"
 RETRIES = 3
+
+# The one tag SEC injects into Archives HTML (all 161 cached corpus files
+# carry exactly one, immediately before </body>): its src token rotates
+# per fetch window, so it is stripped before hashing/caching.
+_INJECTED_SCRIPT = re.compile(
+    rb'<script type="text/javascript"\s+src="/[^"]*"></script>(?=</body>)',
+    re.IGNORECASE)
+
+
+def normalize_edgar_bytes(raw: bytes) -> bytes:
+    """Strip SEC's injected bot-mitigation script tag (see module docstring).
+
+    Idempotent: already-normalized bytes and non-HTML filings pass through
+    unchanged. Genuine filing content is never matched — the pattern
+    requires the tag to sit immediately before ``</body>``.
+    """
+    return _INJECTED_SCRIPT.sub(b"", raw)
 
 
 def _manifest_docs(manifest: dict) -> dict[str, str]:
@@ -51,6 +77,9 @@ def _manifest_docs(manifest: dict) -> dict[str, str]:
             _add(d)
     for chain in manifest.get("sequential_chains") or []:
         for d in chain["filings"]:
+            _add(d)
+    for stack in manifest.get("debt_stacks") or []:
+        for d in stack["documents"]:
             _add(d)
     return docs
 
@@ -96,12 +125,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"MISSING {url}")
                 failures += 1
                 continue
-            raw = path.read_bytes()
-        elif path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == want:
+            raw = normalize_edgar_bytes(path.read_bytes())
+        elif path.exists() and hashlib.sha256(
+                normalize_edgar_bytes(path.read_bytes())).hexdigest() == want:
             print(f"CACHED-OK {path.name}")
             continue
         else:
-            raw = _fetch(url)
+            raw = normalize_edgar_bytes(_fetch(url))
             path.write_bytes(raw)
             time.sleep(0.11)  # SEC fair access: well under 10 req/s
         got = hashlib.sha256(raw).hexdigest()
