@@ -295,6 +295,92 @@ def _binding_value(rec: Mapping[str, Any]) -> Any:
     return val
 
 
+def _merge_shard_derived(pdict: Mapping[str, Any], leaf_map: Mapping[str, str],
+                         prefix: str, derived_fields: list[dict[str, Any]],
+                         derived_final: dict[str, str]) -> dict[str, str]:
+    """Union one shard's derived_fields into the merged list (in place).
+
+    Bound leaves are rewritten first; identical formulas dedupe to the
+    kept name, same-name conflicts rename with the shard prefix so the
+    shard's baskets keep resolving. Returns old-name -> final-name map.
+    """
+    derived_map: dict[str, str] = {}
+    shard_rows: list[dict[str, Any]] = []
+    for drow in pdict.get("derived_fields") or ():
+        if not isinstance(drow, Mapping) or not drow.get("name"):
+            continue
+        old_name = str(drow["name"])
+        new_d = _rewrite_fields(copy.deepcopy(dict(drow)), leaf_map)
+        canon = json.dumps(new_d.get("expr"), sort_keys=True, default=str)
+        existing_final = next(
+            (fn for fn, fc in derived_final.items() if fc == canon), None)
+        if existing_final is not None:
+            derived_map[old_name] = existing_final
+            continue
+        final_name = old_name
+        if final_name in derived_final:
+            final_name = _ren_id(prefix, old_name)
+            suffix_n = 2
+            while final_name in derived_final:
+                final_name = f"{_ren_id(prefix, old_name)}_{suffix_n}"
+                suffix_n += 1
+        new_d["name"] = final_name
+        derived_map[old_name] = final_name
+        derived_final[final_name] = canon
+        shard_rows.append(new_d)
+        derived_fields.append(new_d)
+    for new_d in shard_rows:
+        new_d["expr"] = _rewrite_fields(new_d.get("expr"), derived_map)
+    return derived_map
+
+
+def _merge_shard_governance(pdict: Mapping[str, Any], shard_id: str, prefix: str,
+                            basket_map: Mapping[str, str],
+                            cond_map: Mapping[str, str],
+                            win_map: Mapping[str, str],
+                            assump_map: Mapping[str, str],
+                            governance: list[dict[str, Any]],
+                            gov_ids: set[str],
+                            diags: list[dict[str, Any]]) -> None:
+    """Union one shard's governance_rules into the merged list (in place).
+
+    Bypass assumption and target ids are remapped through the shard id
+    maps; rule-id collisions rename with the shard prefix, and a second
+    default rule is dropped with a diagnostic (merged programs allow
+    at most one default).
+    """
+    for grow in pdict.get("governance_rules") or ():
+        if not isinstance(grow, Mapping) or not grow.get("rule_id"):
+            continue
+        new_g = copy.deepcopy(dict(grow))
+        if new_g.get("is_default") and any(g.get("is_default") for g in governance):
+            diags.append(_diag(
+                "GOVERNANCE_DEFAULT_DEDUPED",
+                f"governance_rules.{new_g.get('rule_id')}", "merge",
+                f"shard {shard_id!r} default governance rule dropped; "
+                f"merged program already has a default rule",
+                hint={"shard_id": shard_id,
+                      "rule_id": str(new_g.get("rule_id") or "")}))
+            continue
+        if new_g.get("bypass_assumption"):
+            new_g["bypass_assumption"] = _ren_assump_ref(
+                assump_map, new_g["bypass_assumption"])
+        if new_g.get("target_ids"):
+            _idmap = {**basket_map, **cond_map, **win_map}
+            new_g["target_ids"] = [_idmap.get(str(t), str(t))
+                                   for t in new_g["target_ids"]]
+        old_rid = str(new_g["rule_id"])
+        if old_rid in gov_ids:
+            new_rid = _ren_id(prefix, old_rid)
+            suffix_n = 2
+            while new_rid in gov_ids:
+                new_rid = f"{_ren_id(prefix, old_rid)}_{suffix_n}"
+                suffix_n += 1
+            new_g["rule_id"] = new_rid
+        gov_ids.add(str(new_g["rule_id"]))
+        governance.append(new_g)
+
+
 def merge_shard_results(shard_results: Sequence[Any], *,
                         program_id: str = "merged_shards") -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
     """Deterministically merge compiled shard results into one candidate.
@@ -317,6 +403,10 @@ def merge_shard_results(shard_results: Sequence[Any], *,
     assumptions: list[dict[str, Any]] = []
     items: list[Any] = []
     derived: list[Any] = []
+    derived_fields: list[dict[str, Any]] = []
+    derived_final: dict[str, str] = {}
+    governance: list[dict[str, Any]] = []
+    gov_ids: set[str] = set()
     rename_map: dict[str, Any] = {}
     merged_predicate: dict[str, Any] = {}
     kept_assump_by_key: dict[tuple[str, str], str] = {}
@@ -403,13 +493,16 @@ def merge_shard_results(shard_results: Sequence[Any], *,
             dedupe_key=lambda r: (" ".join(str(r.get("verbatim") or "").split()).lower(),
                                   str(r.get("default"))),
             kept_store=kept_assump_by_key)
+        derived_map = _merge_shard_derived(pdict, leaf_map, prefix,
+                                           derived_fields, derived_final)
+        field_map = {**leaf_map, **derived_map}
         # Windows/assumptions deduped across shards by content: rows whose
         # renamed id already exists merged are not appended twice.
         existing_win = {str(w.get("window_id")) for w in windows}
         for w in pdict.get("temporal_windows") or ():
             new_w = copy.deepcopy(dict(w))
             new_w["window_id"] = win_map.get(str(w.get("window_id") or ""), str(w.get("window_id") or ""))
-            new_w = _rewrite_fields(new_w, leaf_map)
+            new_w = _rewrite_fields(new_w, field_map)
             if new_w["window_id"] not in existing_win:
                 windows.append(new_w)
                 existing_win.add(new_w["window_id"])
@@ -427,7 +520,7 @@ def merge_shard_results(shard_results: Sequence[Any], *,
                                                  str(c.get("condition_id") or ""))
             if new_c.get("when_assumption"):
                 new_c["when_assumption"] = _ren_assump_ref(assump_map, new_c["when_assumption"])
-            conditions.append(_rewrite_fields(new_c, leaf_map))
+            conditions.append(_rewrite_fields(new_c, field_map))
         for b in pdict.get("baskets") or ():
             new_b = copy.deepcopy(dict(b))
             old_bid = str(b.get("basket_id") or "")
@@ -450,7 +543,7 @@ def merge_shard_results(shard_results: Sequence[Any], *,
                                                           str(b["temporal_window_id"]))
             if b.get("when_assumption"):
                 new_b["when_assumption"] = _ren_assump_ref(assump_map, b["when_assumption"])
-            baskets.append(_rewrite_fields(new_b, leaf_map))
+            baskets.append(_rewrite_fields(new_b, field_map))
 
         def _ren_exc(e: Mapping[str, Any]) -> dict[str, Any]:
             out = copy.deepcopy(dict(e))
@@ -470,8 +563,10 @@ def merge_shard_results(shard_results: Sequence[Any], *,
 
         exceptions.extend(_ren_exc(e) for e in (pdict.get("exceptions") or ())
                           if isinstance(e, Mapping))
+        _merge_shard_governance(pdict, shard_id, prefix, basket_map, cond_map,
+                                win_map, assump_map, governance, gov_ids, diags)
         if not merged_predicate and isinstance(pdict.get("predicate"), Mapping):
-            merged_predicate = _rewrite_fields(copy.deepcopy(dict(pdict["predicate"])), leaf_map)
+            merged_predicate = _rewrite_fields(copy.deepcopy(dict(pdict["predicate"])), field_map)
         for it in getattr(result, "items", []) or ():
             row = copy.deepcopy(dict(it)) if isinstance(it, Mapping) else {"value": it}
             iid = str(row.get("item_id") or row.get("id") or "")
@@ -498,6 +593,10 @@ def merge_shard_results(shard_results: Sequence[Any], *,
     }
     if assumptions:
         program["assumptions"] = assumptions
+    if derived_fields:
+        program["derived_fields"] = derived_fields
+    if governance:
+        program["governance_rules"] = governance
     candidate = {"rule_program": program, "bindings": merged_bindings,
                  "items": items, "derived_specs": derived or None}
     return candidate, diags, rename_map

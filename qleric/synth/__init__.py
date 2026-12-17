@@ -4,6 +4,7 @@ from __future__ import annotations
 from .compile import (DEFAULT_MAX_COST_USD, DEFAULT_MAX_ROUNDS, MAX_DIAG_PROMPT_CHARS,
                       SHARDED_MAX_COST_USD, SHARDED_MAX_ROUNDS_PER_SHARD, SYNTH_VERSION,
                       SynthesizedProgram, compile_from_docs)
+from .redline import render_amendment_redline, render_redline, synthesize_redline
 from .sharded import compile_sharded_from_docs
 from .dossier import (DEFAULT_MAX_CHARS, DOSSIER_MAX_CHARS, MAX_DOSSIER_CHARS, Dossier,
                       PreCompilationDossier, SynthesisDossier, build_dossier,
@@ -26,4 +27,5 @@ __all__ = [
     "SHARDED_MAX_ROUNDS_PER_SHARD", "SHARDED_MAX_COST_USD",
     "MAX_DIAG_PROMPT_CHARS", "SynthesizedProgram", "compile_from_docs",
     "compile_sharded_from_docs", "discover_covenant_shards", "build_shard_dossier",
-    "shard_cross_edges", "_coerce_and_compile"]
+    "shard_cross_edges", "_coerce_and_compile", "render_redline",
+    "render_amendment_redline", "synthesize_redline"]

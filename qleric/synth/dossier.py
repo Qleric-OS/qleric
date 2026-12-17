@@ -1175,10 +1175,10 @@ SHARD_MAX_CHARS = 16000
 
 _DOSS_SECT_HEAD_RE = re.compile(
     r"(?i)\b(?:SECTION|Section)\s+(\d+\.\d{1,3})\s*\.\s+"
-    r"([A-Z][A-Za-z0-9 ,;&'/()\-]{2,90}?)\.\s+(?=[A-Z(\[])")
+    r"([A-Z][A-Za-z0-9 ,;&'/()\-]{2,110}?)\.\s+(?=[A-Z(\[])")
 _DOSS_SECT_HEAD2_RE = re.compile(
     r"(?i)\bSection\s+(\d+\.\d{1,3})\s+"
-    r"([A-Z][A-Za-z0-9 ,;&'/()\-]{2,90}?)(?:\.\s+(?=[A-Z(\[])|\s{2,}(?=[A-Z]))")
+    r"([A-Z][A-Za-z0-9 ,;&'/()\-]{2,110}?)(?:\.\s+(?=[A-Z(\[])|\s{2,}(?=[A-Z]))")
 _DOSS_SECT_TITLE_RE = re.compile(
     r"(?i)^\s*(?:SECTION|Section|SEC\.?)\s+(\d+\.\d{1,3})\.?\s*(.*)$")
 _DOSS_ARTICLE_HEAD2_RE = re.compile(
@@ -1198,6 +1198,12 @@ _DOSS_COV_CATEGORIES = (
         r"(?i)restricted\s+payments?|dividends?|restricted\s+dividends?|\bdistributions?\b")),
     ("investments", re.compile(r"(?i)\binvestments?\b")),
     ("liens", re.compile(r"(?i)\bliens?\b|secured\s+debt|encumbrances?")),
+    ("asset_sales", re.compile(r"(?i)asset\s+sales?|asset\s+dispositions?")),
+    ("sale_leaseback", re.compile(r"(?i)sale[\s.\-/]*and[\s.\-/]*leaseback|sale[\s.\-/]*leaseback")),
+    ("designations", re.compile(
+        r"(?i)designation\s+of\s+(?:restricted|unrestricted)|unrestricted\s+subsidiaries")),
+    ("affiliate_transactions", re.compile(r"(?i)transactions?\s+with\s+affiliates?")),
+    ("change_of_control", re.compile(r"(?i)change\s+of\s+control")),
     ("indebtedness", re.compile(
         r"(?i)indebtedness|incurrence\s+of\s+debt|subsidiary\s+debt|\bdebt\b")),
     ("negative_covenants", re.compile(r"(?i)negative\s+covenants?")),
@@ -1206,7 +1212,20 @@ _DOSS_CLAUSE_MARK_RE = re.compile(r"(?:^|[\n;])\s*\(([a-z])\)\s+(?=[A-Za-z])")
 _DOSS_SENT_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+(?=[A-Z0-9(\[\"“])")
 
 
+_DOSS_COV_EXCLUDE_RE = re.compile(
+    r"(?i)trustee\s+not\s+fiduciary|investment\s+grade|dissolution|liquidation|subrogation")
+_DOSS_AMEND_SKIP_RE = re.compile(
+    r"(?i)notation\s+on|trustee\s+(?:to\s+sign|protected)|trust\s+indenture\s+act|\btia\b"
+    r"|effect\s+of\s+(?:execution|supplemental)|evidence\s+of\s+(?:action|compliance)"
+    r"|revocation\s+and\s+effect|execution\s+of\s+(?:this\s+amendment|supplemental\s+indenture)"
+    r"|amendments?\s+to\s+be\s+in\s+supplemental|additional\s+voting\s+terms"
+    r"|date\s+certificate|upon\s+the\s+occurrence"
+    r"|of\s+the\s+(?:amended|first\s+supplemental)")
+
+
 def _doss_cov_category(title: str) -> str | None:
+    if _DOSS_COV_EXCLUDE_RE.search(title or ""):
+        return None
     for name, rx in _DOSS_COV_CATEGORIES:
         if rx.search(title or ""):
             return name
@@ -1215,6 +1234,10 @@ def _doss_cov_category(title: str) -> str | None:
 
 def _doss_inline_sections(text: str) -> list[dict[str, Any]]:
     """Split text on inline ``Section X.YY. Title.`` headings (H3 sharding)."""
+    # Length-preserving whitespace normalization: real filings wrap
+    # headings across lines and use narrow/no-break spaces, which would
+    # otherwise break title capture; offsets stay valid for page mapping.
+    text = re.sub(r"\s", " ", text or "")
     hits: list[tuple[int, str, str]] = []
     seen_starts: set[int] = set()
     for rx in (_DOSS_SECT_HEAD_RE, _DOSS_SECT_HEAD2_RE):
@@ -1222,7 +1245,7 @@ def _doss_inline_sections(text: str) -> list[dict[str, Any]]:
             if m.start() in seen_starts:
                 continue
             title = _norm_ws(m.group(2))
-            if not (2 <= len(title) <= 90) or len(title.split()) > 10:
+            if not (2 <= len(title) <= 110) or len(title.split()) > 14:
                 continue
             seen_starts.add(m.start())
             hits.append((m.start(), m.group(1).rstrip("."), title))
@@ -1292,12 +1315,73 @@ def _doss_is_covenant_article(node: Any) -> bool:
         return True
     head = _norm_ws(str(getattr(node, "body", "") or "")[:800]
                     or str(node.full_body() or "")[:800])
+    if re.search(r"(?i)general\s+terms", title):
+        try:
+            full_head = _norm_ws(str(node.full_body() or "")[:8000])
+        except Exception:
+            full_head = head
+        if re.search(r"(?i)limitation\s+on|restricted\s+payments?"
+                     r"|sale[\s.\-/]*leaseback|asset\s+sales?", full_head):
+            return True
     return bool(re.search(r"(?i)negative\s+covenants?", head[:300])
                 or _DOSS_COV_INTRO_RE.search(head[:300]))
 
 
+_DOSS_AMEND_ARTICLE_RE = re.compile(r"(?i)amendments?|supplemental\s+indentures?")
+_DOSS_AMEND_SECT_RE = re.compile(
+    r"(?i)amendments?\b|supplemental\s+indentures?\b"
+    r"|with\s+consent\s+of\s+holders?\b|without\s+consent\s+of\s+holders?\b")
+
+
+def _doss_is_amendment_article(node: Any) -> bool:
+    if node is None or getattr(node, "level", 0) == 0:
+        return False
+    nid = str(getattr(node, "id", "") or "")
+    if not (re.search(r"(?i)\barticle\b", nid) or getattr(node, "level", 0) == 1):
+        return False
+    return bool(_DOSS_AMEND_ARTICLE_RE.search(str(getattr(node, "title", "") or "")))
+
+
+def _doss_raw_amendment_spans(doc: Any) -> list[dict[str, Any]]:
+    """Fallback amendment scan: sections titled as amendments/consents."""
+    pages = [(int(getattr(p, "number", i + 1) or (i + 1)), str(getattr(p, "text", "") or ""))
+             for i, p in enumerate(getattr(doc, "pages", ()) or ())]
+    if not pages:
+        return []
+    offsets: list[tuple[int, int]] = []
+    pos = 0
+    for num, txt in pages:
+        offsets.append((pos, num))
+        pos += len(txt) + 1
+    full = "\n".join(t for _n, t in pages)
+
+    def _page_at(off: int) -> int:
+        page = pages[0][0]
+        for start, num in offsets:
+            if start > off:
+                break
+            page = num
+        return page
+
+    spans = _doss_inline_sections(full)
+    seen_starts = {s["start"] for s in spans}
+    spans.extend(s for s in _doss_bare_sections(full) if s["start"] not in seen_starts)
+    out: list[dict[str, Any]] = []
+    for span in spans:
+        if len(span["text"]) < 300:
+            continue
+        if not _DOSS_AMEND_SECT_RE.search(span["title"]):
+            continue
+        span = dict(span)
+        span["page_start"] = _page_at(span["start"])
+        span["article_id"] = ""
+        out.append(span)
+    return out
+
+
 def _doss_bare_sections(text: str) -> list[dict[str, Any]]:
     """Split on bare ``9.05 Title.`` headings (no SECTION prefix, fallback only)."""
+    text = re.sub(r"\s", " ", text or "")
     hits: list[tuple[int, str, str]] = []
     for m in _DOSS_BARE_SECT_RE.finditer(text or ""):
         title = _norm_ws(m.group(2))
@@ -1343,7 +1427,10 @@ def _doss_raw_covenant_spans(doc: Any) -> list[dict[str, Any]]:
             if re.search(r"(?i)\baffirmative\s+covenants?\b", head_txt[:140]):
                 continue
             covenant = bool(re.search(r"(?i)covenants?", head_txt[:220])
-                            or _DOSS_COV_INTRO_RE.search(full[m.end():m.end() + 600]))
+                            or _DOSS_COV_INTRO_RE.search(full[m.end():m.end() + 600])
+                            or re.search(r"(?i)limitation\s+on|restricted\s+payments?"
+                                         r"|sale[\s.\-/]*leaseback|asset\s+sales?",
+                                         full[m.end():m.end() + 4000]))
             if not covenant or end - m.end() < 400:
                 continue
             seg = full[m.end():end]
@@ -1391,13 +1478,15 @@ def discover_covenant_shards(docs: Any, *, max_shards: int | None = None) -> lis
 
     def _add(doc_id: str, sid: str, title: str, text: str, *, article_id: str,
              page_start: int | None, page_end: int | None,
-             seeds: list[str]) -> None:
-        category = _doss_cov_category(title)
+             seeds: list[str], category_override: str | None = None) -> None:
+        category = category_override or _doss_cov_category(title)
         _tlow = (title or "").lower()
         if category is None or "[reserved]" in _tlow or "intentionally omitted" in _tlow or _tlow.strip() == "reserved":
             return
         text = (text or "").strip()
         if len(text) < 40:
+            return
+        if category == "amendments" and (len(text) < 300 or _DOSS_AMEND_SKIP_RE.search(title or "")):
             return
         chunks = _doss_clause_chunks(text) if len(text) > 18000 else [("", text)]
         if len(chunks) > 1:
@@ -1422,6 +1511,21 @@ def discover_covenant_shards(docs: Any, *, max_shards: int | None = None) -> lis
                           "with verbatim containing that figure. Add no conditions, no "
                           "temporal_windows, no pro_forma and no other leaves. The exception must "
                           "reference the basket.")
+            elif category == "amendments":
+                _guide = (" Emit governance_rules for this amendment section (no baskets "
+                          "unless it states a numeric basket cap, at most 2). Emit exactly one "
+                          "is_default rule whose threshold_pct is the majority percentage stated "
+                          "for amendments with holder or lender consent (e.g. 50.1 for 'a majority' "
+                          "in principal amount); add one non-default rule per sacred, each-holder, "
+                          "each-lender or each-affected-holder item in any enumerated list: "
+                          "threshold_pct 100.0, scope_tags from short snake_case keywords of that "
+                          "item, section_id this section id, verbatim the exact item text. Emit "
+                          "derived_fields only for defined-term cap formulas stated here. Bind "
+                          "every numeric percent or amount relied on with exact verbatim. Never "
+                          "invent a threshold that is not stated. Always also emit base_rule DENY "
+                          "with baskets=[] (unless a numeric cap is stated) and exactly one ALLOW "
+                          "exception with no basket_id so the program is non-empty even when this "
+                          "section states no threshold at all.")
             elif category == "negative_covenants":
                 _guide = (" Emit at most 4 baskets for numeric caps stated in this section or in "
                           "the definitions of the baskets it incorporates. Every basket must carry "
@@ -1441,6 +1545,10 @@ def discover_covenant_shards(docs: Any, *, max_shards: int | None = None) -> lis
                           "phrases like '15% of ...'. Use one condition {condition_id: C1, "
                           "expr: {const: true}} for all exceptions; never invent condition fields. "
                           "Clauses with no numeric cap get no basket. "
+                          "If a clause states a formula cap over a defined term (a percent of "
+                          "Consolidated EBITDA, a cost-savings or synergy add-back cap), emit "
+                          "derived_fields [{name, expr}] for the capped metric, reference it by "
+                          "field leaf in the basket cap, and bind every leaf the formula uses. "
                           "If this section states no numeric cap, ratio, or percent-of-term amount "
                           "at all (prohibition-only, e.g. triggered only after a Default), emit "
                           "base_rule DENY with baskets: [], conditions: [], and exactly one ALLOW "
@@ -1462,10 +1570,14 @@ def discover_covenant_shards(docs: Any, *, max_shards: int | None = None) -> lis
             continue
         graph = cdoc.graph
 
-        def _walk(node: Any, in_cov: bool, article: Any) -> None:
+        def _walk(node: Any, in_cov: bool, article: Any,
+                  in_amend: bool = False, amend_art: Any = None) -> None:
             is_art = _doss_is_covenant_article(node)
+            is_amend = _doss_is_amendment_article(node)
             now_cov = in_cov or is_art
             now_art = node if is_art else article
+            now_amend = in_amend or is_amend
+            now_amend_art = node if is_amend else amend_art
             if is_art:
                 for span in _doss_inline_sections(node.full_body() or ""):
                     _add(doc_id, span["section_id"], span["title"], span["text"],
@@ -1473,6 +1585,13 @@ def discover_covenant_shards(docs: Any, *, max_shards: int | None = None) -> lis
                          page_start=int(node.page_start or 0) or None,
                          page_end=int(node.page_end or 0) or None,
                          seeds=[str(node.id or "")])
+            elif is_amend:
+                for span in _doss_inline_sections(node.full_body() or ""):
+                    _add(doc_id, span["section_id"], span["title"], span["text"],
+                         article_id=str(node.id or ""),
+                         page_start=int(node.page_start or 0) or None,
+                         page_end=int(node.page_end or 0) or None,
+                         seeds=[str(node.id or "")], category_override="amendments")
             elif now_cov and getattr(node, "level", 0) > 0:
                 m = _DOSS_SECT_TITLE_RE.match(_norm_ws(str(getattr(node, "title", "") or "")))
                 body = node.full_body() or ""
@@ -1490,8 +1609,27 @@ def discover_covenant_shards(docs: Any, *, max_shards: int | None = None) -> lis
                          page_start=int(node.page_start or 0) or None,
                          page_end=int(node.page_end or 0) or None,
                          seeds=[str(now_art.id if now_art else ""), str(node.id or "")])
+            elif now_amend and getattr(node, "level", 0) > 0:
+                m = _DOSS_SECT_TITLE_RE.match(_norm_ws(str(getattr(node, "title", "") or "")))
+                body = node.full_body() or ""
+                inline = _doss_inline_sections(body)
+                if len(inline) >= 2:
+                    for span in inline:
+                        _add(doc_id, span["section_id"], span["title"], span["text"],
+                             article_id=str(now_amend_art.id if now_amend_art else ""),
+                             page_start=int(node.page_start or 0) or None,
+                             page_end=int(node.page_end or 0) or None,
+                             seeds=[str(now_amend_art.id if now_amend_art else ""), str(node.id or "")],
+                             category_override="amendments")
+                elif m:
+                    _add(doc_id, m.group(1), _norm_ws(m.group(2)) or _norm_ws(str(node.title or "")),
+                         body, article_id=str(now_amend_art.id if now_amend_art else ""),
+                         page_start=int(node.page_start or 0) or None,
+                         page_end=int(node.page_end or 0) or None,
+                         seeds=[str(now_amend_art.id if now_amend_art else ""), str(node.id or "")],
+                         category_override="amendments")
             for ch in list(getattr(node, "children", ()) or ()):
-                _walk(ch, now_cov, now_art)
+                _walk(ch, now_cov, now_art, now_amend, now_amend_art)
 
         _walk(graph.tree, False, None)
         # Always merge raw-scan spans too (deduped by section): tree shapes
@@ -1501,6 +1639,11 @@ def discover_covenant_shards(docs: Any, *, max_shards: int | None = None) -> lis
                  article_id=str(span.get("article_id") or ""),
                  page_start=span.get("page_start"), page_end=span.get("page_start"),
                  seeds=[])
+        for span in _doss_raw_amendment_spans(_doc):
+            _add(doc_id, span["section_id"], span["title"], span["text"],
+                 article_id=str(span.get("article_id") or ""),
+                 page_start=span.get("page_start"), page_end=span.get("page_start"),
+                 seeds=[], category_override="amendments")
     if max_shards is not None and max_shards >= 0:
         shards = shards[: int(max_shards)]
     return shards

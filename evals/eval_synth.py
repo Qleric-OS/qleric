@@ -1128,6 +1128,16 @@ def _live_rows():
         parts = url.split("/Archives/edgar/data/")[-1].split("/")
         return cache / "_".join(parts[-2:])
 
+    def edgar_norm_sha(raw: bytes) -> str:
+        """SHA-256 of SEC-normalized bytes (manifest pins are normalized;
+        see evals/fetch_edgar_corpus.py:normalize_edgar_bytes)."""
+        try:
+            from fetch_edgar_corpus import normalize_edgar_bytes
+        except ImportError:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from fetch_edgar_corpus import normalize_edgar_bytes
+        return hashlib.sha256(normalize_edgar_bytes(raw)).hexdigest()
+
     credit_gold = {
         # Gold provenance: amendment doc verbatim "decreasing the Borrowing
         # Base from $925,000,000 to $700,000,000" (see _live_rows docstring).
@@ -1228,7 +1238,7 @@ def _live_rows():
             if not p.is_file():
                 ok_cache = False
                 break
-            if hashlib.sha256(p.read_bytes()).hexdigest() != d["sha256"]:
+            if edgar_norm_sha(p.read_bytes()) != d["sha256"]:
                 ok_cache = False
                 break
             role = {"credit_agreement": "base", "amendment": "amendment",

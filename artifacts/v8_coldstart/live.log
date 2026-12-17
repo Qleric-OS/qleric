@@ -1,0 +1,40 @@
+  [disc] TALO senior_notes_indenture: shards=9 cats=['affiliate_transactions', 'amendments', 'asset_sales', 'change_of_control', 'indebtedness', 'liens', 'restricted_payments']
+  [disc] TALO credit_agreement: shards=0 cats=[]
+  [disc] TALO amendment: shards=0 cats=[]
+  [disc] TALO supplemental_indenture: shards=0 cats=[]
+  [disc] EQT base_indenture: shards=2 cats=['amendments']
+  [disc] EQT credit_agreement: shards=0 cats=[]
+  [disc] EQT supplemental_indenture: shards=2 cats=['liens', 'sale_leaseback']
+  [disc] EQT amendment: shards=0 cats=[]
+  [disc] MKSI convertible_indenture: shards=2 cats=['amendments']
+  [disc] MKSI credit_agreement: shards=0 cats=[]
+  [disc] MKSI amendment: shards=0 cats=[]
+  [disc] MKSI senior_notes_indenture: shards=5 cats=['amendments', 'change_of_control', 'designations', 'liens']
+  [disc] LYB base_indenture: shards=4 cats=['amendments', 'liens', 'sale_leaseback']
+  [disc] LYB officers_certificate: shards=0 cats=[]
+  [disc] LYB credit_agreement: shards=7 cats=['affiliate_transactions', 'amendments', 'financial', 'indebtedness', 'liens', 'restricted_payments']
+  [disc] LYB amendment: shards=2 cats=['amendments']
+V8_COLDSTART_SUITE n=8 ok=8 acc=1.0000 cost=$0 (hermetic)
+  [LIVE] TALO/senior_notes_indenture: status=COMPILED shards=8/9 cost=$0.0119 gov=0 derived=0
+  [LIVE] TALO/credit_agreement: status=COMPILED shards=0/0 cost=$0.0010 gov=0 derived=0
+  [LIVE] TALO/supplemental_indenture: status=COMPILED shards=0/0 cost=$0.0008 gov=0 derived=0
+  [QUERY] TALO: stack ok=True cap=None 8.7ms | consent ok=False gov_pids=0 max_pct=None fail_closed=True 0.0ms | amend ok=True verified=True edits=0 new_cap=None 6.3ms
+  [FAIL] live/TALO_consent_query: ok=False gov_pids=0 max_pct=None fail_closed=True err=['no governance_rules extracted in stack']
+  [LIVE] EQT/base_indenture: status=COMPILED shards=2/2 cost=$0.0035 gov=5 derived=0
+  [LIVE] EQT/credit_agreement: status=COMPILED shards=0/0 cost=$0.0011 gov=0 derived=0
+  [LIVE] EQT/supplemental_indenture: status=COMPILED shards=2/2 cost=$0.0010 gov=0 derived=0
+  [QUERY] EQT: stack ok=True cap=None 3.9ms | consent ok=True gov_pids=1 max_pct=100.0 fail_closed=True 0.8ms | amend ok=True verified=True edits=0 new_cap=None 3.8ms
+  [LIVE] MKSI/convertible_indenture: status=COMPILED shards=2/2 cost=$0.0041 gov=9 derived=0
+  [LIVE] MKSI/credit_agreement: status=COMPILED shards=0/0 cost=$0.0006 gov=0 derived=0
+  [LIVE] MKSI/senior_notes_indenture: status=COMPILED shards=4/5 cost=$0.0066 gov=2 derived=0
+  [QUERY] MKSI: stack ok=False cap=None 1.0ms | consent ok=True gov_pids=2 max_pct=50.1 fail_closed=True 0.4ms | amend ok=False verified=None edits=None new_cap=None 1.3ms
+  [FAIL] live/MKSI_stack_query: ok=False ms=1.0 err=["AlgebraError: table 'commitments': no grounded rows to resolve row='total' column='2024'"]
+  [FAIL] live/MKSI_amend_query: ok=False verified=None feasible=None edits=None ms=1.3 err=["AlgebraError: table 'commitments': no grounded rows to resolve row='total' column='2024'"] reason=None
+  [LIVE] LYB/base_indenture: status=COMPILE_FAILED shards=3/4 cost=$0.0074 gov=0 derived=0
+  [LIVE] LYB/officers_certificate: status=COMPILED shards=0/0 cost=$0.0004 gov=0 derived=0
+  [LIVE] LYB/credit_agreement: status=COMPILED shards=5/7 cost=$0.0060 gov=0 derived=0
+  [QUERY] LYB: stack ok=True cap=750000000.0 1.1ms | consent ok=False gov_pids=0 max_pct=None fail_closed=True 0.0ms | amend ok=True verified=True edits=0 new_cap=750000000.0 1.5ms
+  [FAIL] live/LYB_consent_query: ok=False gov_pids=0 max_pct=None fail_closed=True err=['no governance_rules extracted in stack']
+LIVE: shards=26/31 (0.839) fabrications=0 double_counts=0 spends=[0.011937, 0.001001, 0.000828, 0.003523, 0.001121, 0.001007, 0.004125, 0.000551, 0.006563, 0.007442, 0.000425, 0.006024]
+  [FAIL] live/convergence_90: conv=0.839 (26/31)
+VERDICT: FAIL

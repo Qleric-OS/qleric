@@ -106,7 +106,22 @@ _SYN_SYSTEM = (
     '"bindings":{"notice_days":{"value":"60 days","verbatim":"<exact passage phrase containing 60 days>"}},"items":[]}\n'
     "4) Repair discipline: when fixing diagnostics on a follow-up turn, keep every already-grounded binding verbatim from the source passages "
     "unless a diagnostic flags it, replace any missing or ungrounded verbatim with an exact character-for-character substring from the dossier, "
-    "never drop a previously validated basket or override clause, and never return an empty program."
+    "never drop a previously validated basket or override clause, and never return an empty program.\n"
+    "5) Defined metrics and voting rules (only when the passages state them): when a passage states a defined-term formula "
+    "(a percent cap over a defined metric, add-back or synergy caps), emit rule_program.derived_fields [{name, expr}] defining "
+    "the metric over bound field leaves and reference the derived name as a field leaf in caps; bind every leaf the formula uses. "
+    "Whenever a basket cap references a defined term whose definition states a formula or percentage cap in the passages, you "
+    "MUST emit that definition as derived_fields and reference the derived name in the cap; do not inline the underlying "
+    "figures as separate cap leaves. "
+    "When passages state amendment or consent thresholds, emit rule_program.governance_rules: exactly one default rule "
+    "{rule_id, threshold_pct at the stated majority percentage (e.g. 50.1 for 'a majority'), is_default true, section_id, verbatim} "
+    "plus one rule per sacred/each-holder item {rule_id, threshold_pct 100.0, scope_tags from short snake_case item keywords, "
+    "section_id, verbatim copied exactly}. Fragment: \"derived_fields\":[{\"name\":\"adj_metric\",\"expr\":{\"op\":\"add\",\"args\":"
+    "[{\"field\":\"ebitda\"},{\"op\":\"mul\",\"args\":[{\"const\":0.25},{\"field\":\"synergy_cap_base\"}]}]}}], "
+    "\"governance_rules\":[{\"rule_id\":\"G_DEF\",\"threshold_pct\":50.1,\"is_default\":true,\"section_id\":\"9.02\","
+    "\"verbatim\":\"<exact majority-consent sentence>\"},{\"rule_id\":\"G_PAY\",\"threshold_pct\":100.0,"
+    "\"scope_tags\":[\"payment_terms\"],\"section_id\":\"9.02\",\"verbatim\":\"<exact sacred-rights item text>\"}]. "
+    "Never invent a threshold, formula, or verbatim that is not stated in the passages."
 )
 
 _SYN_HINT = (
@@ -655,6 +670,12 @@ def _syn_collect_leaves(compiled: Any) -> list[dict[str, Any]]:
                 _syn_walk_expr(_cap, f"baskets.{basket.basket_id}.{_cap_name}", leaves)
     for cond in getattr(compiled, "conditions", ()) or ():
         _syn_walk_expr(cond.expr, f"conditions.{cond.condition_id}.expr", leaves)
+    for spec in getattr(compiled, "derived_fields", ()) or ():
+        _syn_walk_expr(spec.expr, f"derived_fields.{spec.name}.expr", leaves)
+    for trig in getattr(compiled, "cross_triggers", ()) or ():
+        if trig.threshold_expr is not None:
+            _syn_walk_expr(trig.threshold_expr,
+                           f"cross_triggers.{trig.trigger_id}.threshold_expr", leaves)
     pred = getattr(compiled, "predicate", None)
     thr = pred.get("threshold_ast") if isinstance(pred, Mapping) else getattr(pred, "threshold_ast", None)
     if isinstance(thr, dict):
@@ -1125,6 +1146,21 @@ def _syn_grounding_section(ctx: dict[str, Any]):
         _check_label("condition", str(cond.condition_id), cond.label)
     for window in getattr(compiled, "temporal_windows", ()) or ():
         _check_label("window", str(window.window_id), window.label)
+    for rule in getattr(compiled, "governance_rules", ()) or ():
+        verb = _syn_norm_ws(rule.verbatim)
+        if len(verb) < 8:
+            continue
+        status, doc_id, _page = _syn_locate_span(verb, None, entries)
+        if status == "clean":
+            grounded_spans.append((str(rule.verbatim), str(doc_id) if doc_id else None))
+        elif status == "struck":
+            diags.append(_syn_diag(
+                "STRUCK_VERBATIM", f"governance_rules.{rule.rule_id}.verbatim", "L2",
+                f"governance verbatim sits under struck-through ink: {verb[:120]!r}"))
+        else:
+            diags.append(_syn_diag(
+                "UNGROUNDED_VERBATIM", f"governance_rules.{rule.rule_id}.verbatim", "L1",
+                f"governance verbatim not found in source passages: {verb[:120]!r}"))
 
     grounded_texts = [text for text, _doc in grounded_spans]
     leaves = _syn_collect_leaves(compiled)
@@ -1146,9 +1182,12 @@ def _syn_leaf_section(ctx: dict[str, Any]):
     # path: paths shift on reorder, refs are the stable provenance unit.
     current_leaves: dict[str, dict[str, Any]] = {}
     const_leaves_now: list[dict[str, Any]] = []
+    _derived_names = {str(s.name) for s in (getattr(compiled, "derived_fields", ()) or ())}
     for leaf in leaves:
         if leaf["kind"] == "field":
             lname = leaf["name"]
+            if lname in _derived_names and lname not in named:
+                continue
             if lname not in named:
                 _cat0 = [dict(it) for it in (ctx.get("catalog") or []) if isinstance(it, dict)]
                 diags.append(_syn_diag("UNGROUNDED_LEAF", str(leaf["path"]), "L1",
