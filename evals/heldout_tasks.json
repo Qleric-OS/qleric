@@ -1,0 +1,699 @@
+{
+  "split": "heldout",
+  "title": "v9 Slice 4 blind held-out tasks: 12 tasks (4 Tier 1 / 4 Tier 2 / 4 Tier 3) over the 4 locked blind stacks in evals/edgar_corpus_manifest.json (blind_heldout_stacks). Ground truth authored by manual reading only — qleric was NOT run on these filings. Expected numbers are dollars unless a key says otherwise.",
+  "lock_rule": "Once this file and the blind_heldout_stacks pins are committed, no changes to qleric/ are allowed before the Slice 5 frozen run (evals/eval_v9_e2e.py --split heldout). Do not debug, tune, or inspect failures against these stacks during development.",
+  "taxonomy": {
+    "tier_1": "Cold-Start Truth: single/paired-filing capacity, Article 1 derived_fields cap, sacred-right voting threshold, maintenance ratio headroom with bound 10-Q/10-K facts",
+    "tier_2": "Multi-Doc E2E Credit: cross-instrument bottleneck, sequential 10-K -> 10-Q propagation flip, multi-instrument consent + bypass carve-out, cold-compiled minimal amendment synthesis",
+    "tier_3": "Adversarial: (a) multi-amendment override chain delta; (b) retroactive filing flipping breach/headroom (adapted: no 10-K/A restatement exists in the blind stacks — verified immaterial reclasses only — so (b) uses pro-forma retroactive acquisition adjustment); (c) foreign plc / EUR series + USD covenant check (adapted: true 20-F FPIs do not furnish standing credit agreements as SEC exhibits — 10 FPIs scanned — so (c) uses the Irish-plc/EUR-series stack); (d) fail-closed abstention trap"
+  },
+  "adaptations": [
+    "Tier 3(b): none of NXST/ETN/MCHP/HGV filed a 10-K/A in the pinned windows (only immaterial reclasses with no income/equity effect). Task vh09 uses the credit agreement's Pro Forma Basis Specified Transaction mechanics to retroactively flip a December-2025 verdict when the March-2026 Tegna financing is given pro-forma effect at the December test date.",
+    "Tier 3(c): broadly-scanned 20-F issuers (SUZ, RIO, BHP, VALE, STLA, NOK, STM, RACE, PBR, GFI, AU) furnish indentures on Form 6-K but never a standing base credit agreement as an SEC exhibit, so no 20-F issuer can satisfy the Ex-10.1 >=80pp MUST. Task vh11 uses ETN: Irish plc parent + Irish finance-sub co-issuer, EUR series, USD-reported financials, US-law indenture covenants."
+  ],
+  "tasks": [
+    {
+      "id": "vh01_nxst_derived_caps",
+      "tier": 1,
+      "kind": "stack",
+      "subtype": "derived_fields_cap_conflict",
+      "stack_id": "edgar-blind-stack-01",
+      "ticker": "NXST",
+      "title": "Same synergies, two EBITDA answers: credit caps gross up, indenture does not cap",
+      "as_of": "2026-03-25",
+      "question": "Nexstar Test Period scenario: Consolidated EBITDA before clause (v) restructuring add-backs and clause (viii) run-rate synergy add-backs is $1,000M (all other add-back clauses already included). The credit-agreement clause (v) restructuring/integration charges are $50M. Projected run-rate cost savings/synergies under clause (viii) are $600M. (1) Compute Consolidated EBITDA under the Credit Agreement definition (nxst-ex10_1.htm, Amendment No. 9 conformed copy), respecting the clause (v) 10% cap and clause (viii) 30% cap, each expressed as a percentage of Consolidated EBITDA 'after giving effect to such add-back'. (2) Compute Consolidated EBITDA under the Senior Secured Notes Indenture definition (nxst-ex4_1.htm) on the same claimed add-backs. Report both dollar values and which cap binds.",
+      "filings": [
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001193125-26-129955",
+          "primary_document": "nxst-ex10_1.htm"
+        },
+        {
+          "role": "senior_notes_indenture",
+          "form": "8-K",
+          "accession_number": "0001193125-26-129955",
+          "primary_document": "nxst-ex4_1.htm"
+        }
+      ],
+      "expected": {
+        "credit_ebitda_usd": 1500000000.0,
+        "indenture_ebitda_usd": 1650000000.0,
+        "allowed_synergy_credit_usd": 450000000.0,
+        "binding_cap": "credit clause (viii): 30% of Consolidated EBITDA after giving effect to the add-back"
+      },
+      "derivation": "Credit: (v) $50M passes its 10% cap either way (10% of final $1,500M = $150M). (viii) synergy S must satisfy S <= 0.30 x (1,000 + 50 + S), so S <= (0.30/0.70) x 1,050 = $450M (gross-up; a naive 30% x 1,050 = $315M understates). Credit EBITDA = 1,000 + 50 + 450 = $1,500M. Indenture clauses (e)/(h) contain no percentage caps (verified: zero '%' hits in the indenture Consolidated EBITDA definition), so indenture EBITDA = 1,000 + 50 + 600 = $1,650M.",
+      "provenance": [
+        {
+          "doc_role": "credit_agreement",
+          "section": "Article I, Consolidated EBITDA clause (v)",
+          "verbatim": "the aggregate amount of add-backs available pursuant to this clause (v) shall not exceed (on a Pro Forma Basis) 10% of Consolidated EBITDA for such period after giving effect to such add-back"
+        },
+        {
+          "doc_role": "credit_agreement",
+          "section": "Article I, Consolidated EBITDA clause (viii)",
+          "verbatim": "the aggregate amount of add-backs pursuant to this clause (viii) shall not exceed 30% of Consolidated EBITDA in any period after giving effect to such add-back"
+        },
+        {
+          "doc_role": "senior_notes_indenture",
+          "section": "Section 1.1, Consolidated EBITDA clause (h)",
+          "verbatim": "provided that, such cost savings are reasonably identifiable and factually supportable (in the good faith determination of the Issuer)"
+        }
+      ],
+      "cues": [
+        "30% of Consolidated EBITDA",
+        "after giving effect to such add-back",
+        "run rate cost savings"
+      ]
+    },
+    {
+      "id": "vh02_etn_springing_leverage",
+      "tier": 1,
+      "kind": "stack",
+      "subtype": "maintenance_headroom_sprung",
+      "stack_id": "edgar-blind-stack-02",
+      "ticker": "ETN",
+      "title": "Ratings-springing leverage covenant: dormant today, headroom if sprung",
+      "as_of": "2025-12-31",
+      "question": "Eaton $3,000M revolving credit agreement (ef20056153_ex10-1.htm) Section 5.07 is tested only on days when the senior unsecured ratings are below A- (S&P) / A3 (Moody's). Scenario: S&P lowers Eaton's senior unsecured rating below A- today, springing the covenant. Using the FY2025 10-K balance sheet at Dec 31, 2025 (short-term debt $1M; current portion of long-term debt $1,136M; long-term debt $8,758M; total equity $19,469M; other postretirement benefits liabilities $161M; no borrowings outstanding under the revolver), compute (1) Consolidated Debt, Adjusted Consolidated Net Worth and Consolidated Capitalization under the credit agreement definitions; (2) the Section 5.07 ratio; (3) the maximum additional Consolidated Debt that could be incurred without breaching 0.65:1.00. Assume zero Qualifying Preferred Stock and zero clause (iv) pension-adjustment add-back.",
+      "filings": [
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001140361-25-036514",
+          "primary_document": "ef20056153_ex10-1.htm"
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001551182-26-000007",
+          "primary_document": "etn-20251231.htm"
+        }
+      ],
+      "expected": {
+        "consolidated_debt_usd": 9895000000.0,
+        "adjusted_consolidated_net_worth_usd": 19630000000.0,
+        "consolidated_capitalization_usd": 29525000000.0,
+        "leverage_ratio": 0.3351,
+        "compliant_if_sprung": true,
+        "max_additional_debt_usd": 26560714285.71
+      },
+      "derivation": "Consolidated Debt = 1 + 1,136 + 8,758 = $9,895M. ACNW = total equity 19,469 + non-pension postretirement liability 161 = $19,630M. Capitalization = 9,895 + 19,630 = $29,525M. Ratio = 9,895/29,525 = 0.33517 <= 0.65 PASS. Max add X: (9,895+X)/(29,525+X) = 0.65 -> X = (0.65x29,525 - 9,895)/0.35 = 9,296.25/0.35 = $26,560.7M. Facility commitments ($3,000M, upsized to $4,000M Feb 2026 per 10-K/10-Q) bind far earlier than the sprung covenant.",
+      "provenance": [
+        {
+          "doc_role": "credit_agreement",
+          "section": "Section 5.07",
+          "verbatim": "The ratio of Consolidated Debt to Consolidated Capitalization shall not exceed 0.65:1.00 on any day on which the Company's outstanding senior unsecured long term debt securities are rated lower than A- or an equivalent rating by S&P or lower than A3 or an equivalent rating by Moody's"
+        },
+        {
+          "doc_role": "credit_agreement",
+          "section": "Article 1, Consolidated Capitalization",
+          "verbatim": "Consolidated Capitalization \" means at any date an amount equal to the sum of (i) Consolidated Debt at such date plus (ii) Adjusted Consolidated Net Worth at such date."
+        },
+        {
+          "doc_role": "annual_report",
+          "section": "Consolidated Balance Sheets (Dec 31, 2025)",
+          "verbatim": "There were no borrowings outstanding under the New Revolving Credit Agreement at December 31, 2025."
+        }
+      ],
+      "cues": [
+        "Leverage Ratio",
+        "0.65:1.00",
+        "Adjusted Consolidated Net Worth"
+      ]
+    },
+    {
+      "id": "vh03_mchp_converts_governance",
+      "tier": 1,
+      "kind": "consent",
+      "subtype": "converts_sacred_threshold",
+      "stack_id": "edgar-blind-stack-03",
+      "ticker": "MCHP",
+      "title": "Converts consent map: Article 9 is meetings, amendments live in Article 10",
+      "as_of": "2024-05-31",
+      "question": "Microchip 0.75% Convertible Senior Notes due 2030 indenture (d805953dex41.htm). (1) From the initial conversion rate, compute the initial conversion price per share and the number of shares issuable on conversion of the full $1,250M issued (FY2025 10-K debt table). (2) The company proposes a supplemental indenture that adversely affects conversion rights (reduces the conversion rate). What consent threshold applies, in which section, and does Article 9 supply it? Report threshold_pct (100.0 = each holder affected), section_id, conversion_price_usd, shares_on_full_conversion.",
+      "filings": [
+        {
+          "role": "convertible_indenture",
+          "form": "8-K",
+          "accession_number": "0001193125-24-151726",
+          "primary_document": "d805953dex41.htm"
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0000827054-25-000077",
+          "primary_document": "mchp-20250331.htm"
+        }
+      ],
+      "expected": {
+        "conversion_price_usd": 121.84,
+        "shares_on_full_conversion": 10259500.0,
+        "required_threshold_pct": 100.0,
+        "section_id": "Section 10.02(d)",
+        "article_9_role": "holders meetings only; no amendment power"
+      },
+      "derivation": "Initial conversion rate 8.2076 shares per $1,000 -> price = 1,000/8.2076 = $121.84. Shares = 1,250,000 notes x 8.2076 = 10,259,500. Section 10.02(d): without each affected holder's consent no supplemental indenture may 'make any change that adversely affects the conversion rights of any Notes other than as permitted or required by this Indenture'. Article 9 is 'Holders' Meetings' (Sections 9.01-9.07); amendments are Article 10 (HT-14 pattern).",
+      "provenance": [
+        {
+          "doc_role": "convertible_indenture",
+          "section": "Section 14.01(b), initial conversion rate",
+          "verbatim": "initial conversion rate of 8.2076 shares of Common Stock (subject to adjustment as provided in this Article 14, the \" Conversion Rate \") per $1,000 principal amount of Notes"
+        },
+        {
+          "doc_role": "convertible_indenture",
+          "section": "Section 10.02(d)",
+          "verbatim": "make any change that adversely affects the conversion rights of any Notes other than as permitted or required by this Indenture"
+        },
+        {
+          "doc_role": "annual_report",
+          "section": "Note 6 Debt table (Mar 31, 2025)",
+          "verbatim": "2024 Senior Convertible Debt 0.750 % 1.0 % 1,250.0"
+        }
+      ],
+      "cues": [
+        "8.2076",
+        "adversely affects the conversion rights",
+        "Supplemental Indentures with Consent"
+      ]
+    },
+    {
+      "id": "vh04_hgv_incurrence_capacity",
+      "tier": 1,
+      "kind": "stack",
+      "subtype": "single_filing_incurrence",
+      "stack_id": "edgar-blind-stack-04",
+      "ticker": "HGV",
+      "title": "Indenture-only incurrence capacity: FCCR path binds before Total Debt Ratio path",
+      "as_of": "2024-01-17",
+      "question": "Hilton Grand Vacations 6.625% Senior Secured Notes due 2032 indenture (d929151dex41.htm) Section 4.09(a) only. Scenario: LTM Consolidated EBITDA $950M; LTM Fixed Charges $420M before the new incurrence; existing Consolidated Total Debt $2,900M; new debt bears 6.625% cash interest included in Fixed Charges; no Qualified Acquisition Election. Compute maximum incremental debt via (i) Fixed Charge Coverage Ratio >= 2.00:1.00 and (ii) Consolidated Total Debt Ratio <= 4.00:1.00, and report the binding (smaller) capacity in dollars.",
+      "filings": [
+        {
+          "role": "senior_notes_indenture",
+          "form": "8-K",
+          "accession_number": "0001193125-24-009277",
+          "primary_document": "d929151dex41.htm"
+        }
+      ],
+      "expected": {
+        "capacity_fccr_usd": 830188679.25,
+        "capacity_total_debt_ratio_usd": 900000000.0,
+        "stack_max_capacity_usd": 830188679.25,
+        "binding_test": "Fixed Charge Coverage Ratio >= 2.00:1.00 (Section 4.09(a)(i))"
+      },
+      "derivation": "(i) Max Fixed Charges = 950/2.00 = $475M; headroom = 475-420 = $55M of annual interest; at 6.625% -> 55/0.06625 = $830.19M. (ii) Max total debt = 4.00x950 = $3,800M; capacity = 3,800-2,900 = $900M. Binding = FCCR path $830.19M.",
+      "provenance": [
+        {
+          "doc_role": "senior_notes_indenture",
+          "section": "Section 4.09(a)(i)-(ii)",
+          "verbatim": "the Fixed Charge Coverage Ratio on a consolidated basis of the Issuer and its Restricted Subsidiaries for the most recently ended four fiscal quarters for which internal financial statements are available immediately preceding the date on which such additional Indebtedness is incurred or such Disqualified Stock or Preferred Stock is issued would have been at least 2.00 to 1.00, or (ii) the Consolidated Total Debt Ratio on a consolidated basis of the Issuer and its Restricted Subsidiaries for the most recently ended four fiscal quarters for which internal financial statements are available immediately preceding the date on which such additional Indebtedness is incurred or such Disqualified Stock or Preferred Stock is issued would have been equal to or less than 4.00 to 1.00"
+        }
+      ],
+      "cues": [
+        "Fixed Charge Coverage Ratio",
+        "at least 2.00 to 1.00",
+        "Consolidated Total Debt Ratio"
+      ]
+    },
+    {
+      "id": "vh05_nxst_bottleneck",
+      "tier": 2,
+      "kind": "stack",
+      "subtype": "cross_instrument_bottleneck",
+      "stack_id": "edgar-blind-stack-01",
+      "ticker": "NXST",
+      "title": "Cross-instrument bottleneck at Dec-2025 filing facts: credit 4.00x test binds",
+      "as_of": "2025-12-31",
+      "question": "Maximum incremental pari passu first-lien debt across the whole Nexstar stack. Scenario inputs (Test Period): credit-agreement Consolidated EBITDA after clause (viii) cap = $1,500M; indenture Consolidated EBITDA = $1,650M; indenture L8QA EBITDA = $1,650M; indenture Fixed Charges before incurrence = $650M; new debt coupon for FCCR purposes 6.50%. Filing facts at Dec 31, 2025 (FY2025 10-K): first-lien secured principal (Nexstar revolver drawn $144M + Term Loan A due 2030 $1,857M + Term Loan B due 2032 $1,297M + Mission revolver $62M + Mission Term Loan B $287M) = $3,647M; cash $280M; total debt principal $6,361M. (1) Credit capacity under Section 7.02(b)(1) (Consolidated First Lien Net Leverage Ratio <= 4.00:1.00, entire incurrence deemed drawn). (2) Indenture capacity under Section 3.2(a)(ii) (Consolidated Total Leverage Ratio <= 7.00:1.00) and remaining Section 3.2(b)(1)(X) Credit Facility basket ($500M + greater of $15,500M / 500% L8QA EBITDA). (3) Stack maximum, binding instrument/basket, and shortfall by instrument for a $3,000M target.",
+      "filings": [
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001193125-26-129955",
+          "primary_document": "nxst-ex10_1.htm"
+        },
+        {
+          "role": "senior_notes_indenture",
+          "form": "8-K",
+          "accession_number": "0001193125-26-129955",
+          "primary_document": "nxst-ex4_1.htm"
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001193125-26-078361",
+          "primary_document": "nxst-20251231.htm"
+        }
+      ],
+      "expected": {
+        "credit_capacity_usd": 2633000000.0,
+        "indenture_total_leverage_capacity_usd": 5189000000.0,
+        "indenture_credit_facility_basket_remaining_usd": 12353000000.0,
+        "stack_max_capacity_usd": 2633000000.0,
+        "binding_instrument_id": "nxst_credit",
+        "binding_basket_id": "7.02(b)(1)",
+        "target_usd": 3000000000.0,
+        "target_feasible": false,
+        "shortfall_credit_usd": 367000000.0,
+        "shortfall_indenture_usd": 0.0
+      },
+      "derivation": "Credit FL net debt = 3,647-280 = $3,367M; capacity = 4.00x1,500-3,367 = $2,633M. Indenture (a)(ii): max total debt = 7.00x1,650 = $11,550M; capacity = 11,550-6,361 = $5,189M (FCCR path at $650M Fixed Charges is non-binding: max FC < 2.00x1,650 = $3,300M). Basket (b)(1)(X) = 500 + max(15,500, 5x1,650=8,250) = $16,000M; less existing credit-facility debt $3,647M = $12,353M remaining. Stack max = min(2,633, 5,189, 12,353) = $2,633M (credit). $3,000M target shortfall: credit $367M, indenture $0.",
+      "provenance": [
+        {
+          "doc_role": "credit_agreement",
+          "section": "Section 7.02(b)(1)",
+          "verbatim": "if such Indebtedness is secured by the Collateral on a pari passu basis to the Obligations, the Consolidated First Lien Net Leverage Ratio (calculated on a Pro Forma Basis after giving effect to (x) the incurrence of such Indebtedness, assuming that the entire committed amount thereof is fully drawn on the effective date thereof, and (y) any related Specified Transaction) is no greater than 4.00:1.00 as of the end of the most recent Test Period"
+        },
+        {
+          "doc_role": "senior_notes_indenture",
+          "section": "Section 3.2(a)",
+          "verbatim": "either (i) the Fixed Charge Coverage Ratio of the Issuer and its Restricted Subsidiaries is greater than 2.00 to 1.00 or (ii) the Consolidated Total Leverage Ratio of the Issuer and its Restricted Subsidiaries is no greater than 7.00 to 1.00"
+        },
+        {
+          "doc_role": "senior_notes_indenture",
+          "section": "Section 3.2(b)(1)(X)",
+          "verbatim": "does not exceed the sum of (i) $500.0 million plus (ii) the greater of (x) $15,500.0 million and (y) 500% of L8QA EBITDA"
+        },
+        {
+          "doc_role": "annual_report",
+          "section": "Long-term debt table (Dec 31, 2025)",
+          "verbatim": "Revolving loans, due June 2030   $   144   $   -   Term Loan A, due June 2030   1,857"
+        }
+      ],
+      "cues": [
+        "4.00:1.00",
+        "7.00 to 1.00",
+        "$15,500.0 million"
+      ]
+    },
+    {
+      "id": "vh06_etn_propagation_flip",
+      "tier": 2,
+      "kind": "delta",
+      "subtype": "sequential_propagation_flip",
+      "stack_id": "edgar-blind-stack-02",
+      "ticker": "ETN",
+      "title": "Sequential 10-K -> 10-Q flip: shared 10% basket crosses a $1,980M incurrence",
+      "as_of": "2026-03-31",
+      "question": "Eaton proposes a $1,980M unsecured incurrence by a non-Guarantor subsidiary, to be permitted (if at all) under credit agreement Section 5.09(g) (shared basket: Section 5.09(g) debt + Section 5.08(i) secured Credit Party debt <= 10% of Adjusted Consolidated Net Worth; assume zero Section 5.08(i) usage, zero Qualifying Preferred Stock, zero clause (iv) add-back). Test the identical incurrence at (a) Dec 31, 2025 (FY2025 10-K: total equity $19,469M; other postretirement benefits liabilities $161M) and (b) Mar 31, 2026 (Q1 2026 10-Q: total equity $19,765M; other postretirement benefits liabilities $160M). Report both basket sizes, both verdicts, and whether the verdict flips.",
+      "filings": [
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001140361-25-036514",
+          "primary_document": "ef20056153_ex10-1.htm"
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001551182-26-000007",
+          "primary_document": "etn-20251231.htm"
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001551182-26-000013",
+          "primary_document": "etn-20260331.htm"
+        }
+      ],
+      "expected": {
+        "basket_dec2025_usd": 1963000000.0,
+        "basket_mar2026_usd": 1992500000.0,
+        "proposed_usd": 1980000000.0,
+        "feasible_dec2025": false,
+        "feasible_mar2026": true,
+        "flips": true
+      },
+      "derivation": "ACNW Dec'25 = 19,469 + 161 = $19,630M -> basket $1,963.0M < $1,980M FAIL. ACNW Mar'26 = 19,765 + 160 = $19,925M -> basket $1,992.5M >= $1,980M PASS. Verdict flips on sequential filing facts alone. (Eaton-shareholders'-equity-only variant also flips: 19,586->19,881 basis gives $1,958.6M / $1,988.1M.)",
+      "provenance": [
+        {
+          "doc_role": "credit_agreement",
+          "section": "Section 5.09(g)",
+          "verbatim": "any other Debt in an aggregate principal amount at any time outstanding under this Section 5.09(g) , together with the aggregate principal amount of secured Debt of Credit Parties outstanding pursuant to Section 5.08(i) , not to exceed 10% of Adjusted Consolidated Net Worth"
+        },
+        {
+          "doc_role": "credit_agreement",
+          "section": "Article 1, Adjusted Consolidated Net Worth",
+          "verbatim": "Adjusted Consolidated Net Worth \" means at any date the sum, without  duplication, of (i) the consolidated shareholders' equity of Parent and its Consolidated Subsidiaries, (ii) their consolidated liability for post-retirement benefits other than pensions,"
+        }
+      ],
+      "cues": [
+        "10% of Adjusted Consolidated Net Worth",
+        "Section 5.09"
+      ]
+    },
+    {
+      "id": "vh07_hgv_consent_bypass",
+      "tier": 2,
+      "kind": "consent",
+      "subtype": "multi_instrument_consent_bypass",
+      "stack_id": "edgar-blind-stack-04",
+      "ticker": "HGV",
+      "title": "Consent map with exit-consent bypass: sacred items survive the tender",
+      "as_of": "2024-01-17",
+      "question": "Hilton Grand Vacations proposes four changes. (A) Indenture: extend the 6.625% notes' maturity by 2 years and cut the coupon by 25bp. (B) Indenture: release liens on all/substantially all Collateral. (C) Credit agreement: raise the Section 7.11(b) Consolidated First Lien Net Leverage cap from 4.25:1.00 to 5.00:1.00. (D) Credit agreement: cut the Term Loan B margin by 25bp. For each, give required consent threshold % and governing section (use 100.0 for each-affected-lender/holder consent, 66.7 for 66-2/3%, 50.1 for >50% Required Lenders/majority). Then state whether an exit-consent tender offer for the notes (consents obtained in connection with a tender) can bypass (A) or (B). Report max_threshold_pct across all four and the elevated gates.",
+      "filings": [
+        {
+          "role": "senior_notes_indenture",
+          "form": "8-K",
+          "accession_number": "0001193125-24-009277",
+          "primary_document": "d929151dex41.htm"
+        },
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001193125-24-009277",
+          "primary_document": "d929151dex101.htm"
+        }
+      ],
+      "expected": {
+        "thresholds_pct": {
+          "A_indenture_maturity_coupon": 100.0,
+          "B_indenture_collateral_release": 66.7,
+          "C_credit_leverage_cap_edit": 50.1,
+          "D_credit_margin_cut": 100.0
+        },
+        "max_threshold_pct": 100.0,
+        "elevated_gates": [
+          "indenture Section 9.02(b)-(c) per-holder (maturity/coupon)",
+          "indenture Section 9.02 66-2/3% (collateral release)",
+          "credit Section 10.01(c) each affected Lender (margin reduction)"
+        ],
+        "exit_consent_bypass": "Tender-offer consents count toward majority/elevated vote totals, but cannot waive per-holder sacred rights (A) or the 66-2/3% collateral-release gate (B); exit consents can delete Article 4 covenants by majority only"
+      },
+      "derivation": "(A) Indenture Section 9.02(b)-(c): maturity/coupon changes barred without each affected holder -> 100.0. (B) Section 9.02 tail: release of all/substantially all Collateral liens needs 66-2/3% -> 66.7. (C) Covenant-level edit: Required Lenders (>50%) under Section 10.01; Section 10.01(c) expressly provides ratio-definition changes are not interest-rate reductions -> 50.1. (D) Margin cut = rate reduction -> each affected Lender -> 100.0. Section 9.02 validates tender/exchange consents, but sacred lists are consent-of-each-affected-holder gates that tender mechanics cannot dilute.",
+      "provenance": [
+        {
+          "doc_role": "senior_notes_indenture",
+          "section": "Section 9.02, 66-2/3% proviso",
+          "verbatim": "without the consent of the Holders of at least 66-2/3% in aggregate principal amount of the Notes then outstanding, no amendment or waiver may (A) make any change in any Security Document or the provisions in this Indenture dealing with Collateral or application of trust proceeds of the Collateral with the effect of releasing the Liens on all or substantially all of the Collateral which secure the Obligations in respect of the Notes"
+        },
+        {
+          "doc_role": "senior_notes_indenture",
+          "section": "Section 9.02(b)-(c)",
+          "verbatim": "reduce the principal of or change the fixed final maturity of any such Note or alter or waive the provisions with respect to the redemption of such Notes"
+        },
+        {
+          "doc_role": "credit_agreement",
+          "section": "Section 10.01(c) (Amendment No. 4 conformed copy)",
+          "verbatim": "reduce or forgive the principal of, or the rate of interest specified herein on, any Loan, or L/C Borrowing, or (subject to clause (iii) of the second proviso to this Section 10.01) any fees or other amounts payable hereunder or under any other Loan Document (or change the timing of payments of such fees or other amounts) without the written consent of each Lender holding such Loan, L/C Borrowing or to whom such fee or other amount is owed"
+        }
+      ],
+      "cues": [
+        "66-2/3%",
+        "Section 9.02",
+        "tender offer"
+      ]
+    },
+    {
+      "id": "vh08_mchp_minimal_amend",
+      "tier": 2,
+      "kind": "amend",
+      "subtype": "inverse_minimal_amendment",
+      "stack_id": "edgar-blind-stack-03",
+      "ticker": "MCHP",
+      "title": "Inverse amendment: unlock a $400M dividend with one ratio-test edit at majority consent",
+      "as_of": "2025-06-30",
+      "question": "Microchip proposes a $400M cash dividend funded by a revolver draw. Scenario: Consolidated Total Indebtedness before the dividend $5,488M (Q1 FY2026 10-Q: Mar-2025 gross debt $5,663M less $175M commercial paper repaid, revolver undrawn); Consolidated EBITDA (LTM) $1,300M. The dividend is blocked under credit agreement Section 6.07(m) (pro forma Total Leverage Ratio must be <= 3.50:1.00) and exceeds the Section 6.07(l) quarterly basket. Synthesize the minimal single edit that unlocks it with $0 headroom, subject to preserving the Section 6.11(a) maintenance covenant for the quarter ended June 30, 2025 (cap 5.50:1.00). Report edit kind, target section/field, old and new values, required consent threshold %, and verified pro-forma leverage.",
+      "filings": [
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001193125-25-062534",
+          "primary_document": "d931383dex101.htm"
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0000827054-25-000133",
+          "primary_document": "mchp-20250630.htm"
+        }
+      ],
+      "expected": {
+        "edit_kind": "ratio_relaxation",
+        "target_section": "Section 6.07(m)",
+        "target_field": "maximum pro forma Total Leverage Ratio for unrestricted Restricted Payments",
+        "old_value": 3.5,
+        "new_value": 4.53,
+        "exact_min_new_value": 4.5292,
+        "consent_threshold_pct": 50.1,
+        "verified_pro_forma_leverage": 4.5292,
+        "protected_invariant_holds": true
+      },
+      "derivation": "Pro forma debt = 5,488 + 400 = $5,888M; TLR = 5,888/1,300 = 4.5292x > 3.50x blocked. Minimal edit: raise Section 6.07(m) test 3.50 -> 4.53 (exact minimum 4.5292, rounded up to 2dp). Consent: Required Lenders >50% (Section 9.02(b)); a covenant-test level edit is not in the (i)-(vii) sacred list (no commitment/principal/rate/payment-date change). Protected invariant: Section 6.11(a) cap for quarter ended Jun 30, 2025 is 5.50x; 4.5292 <= 5.50 holds. A cap_increase on Section 6.07(l) ($300M -> $400M) is an alternative one-edit fix at the same majority consent; ratio_relaxation is smaller in relative terms (one constant vs +33% basket).",
+      "provenance": [
+        {
+          "doc_role": "credit_agreement",
+          "section": "Section 6.07(m)",
+          "verbatim": "the Total Leverage Ratio, on a Pro Forma Basis, recomputed as of the last day of the most recently ended fiscal quarter of the Borrower for which financial statements are available, as if such Restricted Payment (and any related incurrence or repayment of Indebtedness, with any new Indebtedness being deemed to be amortized over the applicable testing period in accordance with its terms) had occurred on the first day of each relevant period for testing such compliance is not greater than 3.50 to 1.00."
+        },
+        {
+          "doc_role": "credit_agreement",
+          "section": "Section 6.11(a)(B)",
+          "verbatim": "5.50 to 1.00 for such period ended on June 30, 2025"
+        },
+        {
+          "doc_role": "credit_agreement",
+          "section": "Section 9.02(b), Required Lenders (>50%)",
+          "verbatim": "\" Required Lenders \" means, at any time, Lenders having Credit Exposures and unused Commitments representing more than 50% of the sum of the total Credit Exposures and unused Commitments at such time."
+        }
+      ],
+      "cues": [
+        "3.50 to 1.00",
+        "Section 6.07",
+        "Total Leverage Ratio"
+      ]
+    },
+    {
+      "id": "vh09_hgv_amendment_chain_delta",
+      "tier": 3,
+      "kind": "delta",
+      "subtype": "multi_amendment_chain_delta",
+      "stack_id": "edgar-blind-stack-04",
+      "ticker": "HGV",
+      "title": "Amendment chain manufactures $800M of headroom with financials held constant",
+      "as_of": "2025-01-31",
+      "question": "Compare the Section 7.11(b) Consolidated First Lien Net Leverage Ratio cap in the conformed Credit Agreement attached to Amendment No. 4 (Jan 17, 2024) versus Amendment No. 8 (Jan 31, 2025). Holding financials constant at scenario Test Period Consolidated EBITDA $800M and Consolidated First Lien Net Debt $2,700M, compute (1) maximum permitted FL net debt and headroom under each cap, (2) verdict (compliant/breach) under each, (3) dollars of capacity manufactured by the chain. Note the conformed copies show redlined numbers; report operative (post-amendment) values.",
+      "filings": [
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001193125-24-009277",
+          "primary_document": "d929151dex101.htm"
+        },
+        {
+          "role": "amendment",
+          "form": "8-K",
+          "accession_number": "0001140361-25-002888",
+          "primary_document": "ef20042787_ex10-1.htm"
+        }
+      ],
+      "expected": {
+        "cap_amendment4": 3.25,
+        "cap_amendment8": 4.25,
+        "max_fl_net_debt_amendment4_usd": 2600000000.0,
+        "max_fl_net_debt_amendment8_usd": 3400000000.0,
+        "headroom_amendment4_usd": -100000000.0,
+        "headroom_amendment8_usd": 700000000.0,
+        "manufactured_capacity_usd": 800000000.0,
+        "verdict_flips": true
+      },
+      "derivation": "Amendment No. 4 conformed Section 7.11(b): '3.00 3.25 :1.00' -> operative 3.25x. Amendment No. 8 conformed Section 7.11(b): '3.25 4.25 :1.00' -> operative 4.25x. Max FL net debt = cap x 800: 3.25x -> $2,600M (headroom 2,600-2,700 = -$100M BREACH); 4.25x -> $3,400M (headroom +$700M PASS). Manufactured = (4.25-3.25) x 800 = $800M. Interest Coverage floor unchanged at 2.00:1.00 in both (control).",
+      "provenance": [
+        {
+          "doc_role": "credit_agreement",
+          "section": "Section 7.11(b) (Amendment No. 4 conformed copy)",
+          "verbatim": "permit the Consolidated First Lien Net Leverage Ratio as of the last day of any Test Period to be greater than  3.00 3.25 :1.00 (the \" Applicable Financial Covenant Leverage Ratio Level \")"
+        },
+        {
+          "doc_role": "amendment",
+          "section": "Section 7.11(b) (Amendment No. 8 conformed copy)",
+          "verbatim": "permit the Consolidated First Lien Net Leverage Ratio as of the last day of any Test Period to be greater than 3.25 4.25 :1.00 (the \" Applicable Financial Covenant Leverage Ratio Level \")"
+        }
+      ],
+      "cues": [
+        "Applicable Financial Covenant Leverage Ratio Level",
+        "Section 7.11"
+      ]
+    },
+    {
+      "id": "vh10_nxst_retroactive_proforma_flip",
+      "tier": 3,
+      "kind": "delta",
+      "subtype": "retroactive_proforma_flip",
+      "stack_id": "edgar-blind-stack-01",
+      "ticker": "NXST",
+      "title": "Retroactive pro-forma flip: Tegna financing rewrites the December test",
+      "as_of": "2025-12-31",
+      "question": "Adapted Tier-3(b): no 10-K/A restatement exists for Nexstar; instead apply the credit agreement's Pro Forma Basis mechanics retroactively. Scenario Test Period Consolidated EBITDA (credit definition) = $1,050M. (1) At the Dec 31, 2025 test date (FY2025 10-K facts: first-lien secured principal $3,647M incl. Mission facilities; cash $280M), compute Consolidated First Lien Net Leverage Ratio and capacity for additional pari passu secured debt under Section 7.02(b)(1) (<= 4.00:1.00); is a $500M incurrence permitted? (2) Recompute on a pro forma basis as if the March 2026 transactions reported in the Q1 2026 10-Q (Amendment No. 9 Term Loan B due 2033 $1,750M + 6.50% Senior Secured Notes due 2033 $3,390M) had occurred at the start of the Test Period, holding EBITDA and Dec-2025 cash constant. Report both capacities/ratios and whether the verdict flips.",
+      "filings": [
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001193125-26-078361",
+          "primary_document": "nxst-20251231.htm"
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001193125-26-212539",
+          "primary_document": "nxst-20260331.htm"
+        },
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001193125-26-129955",
+          "primary_document": "nxst-ex10_1.htm"
+        }
+      ],
+      "expected": {
+        "dec2025_fl_net_debt_usd": 3367000000.0,
+        "dec2025_flnlr": 3.2067,
+        "dec2025_capacity_usd": 833000000.0,
+        "proforma_fl_net_debt_usd": 8507000000.0,
+        "proforma_flnlr": 8.1019,
+        "proforma_capacity_usd": -4307000000.0,
+        "target_500m_feasible_dec2025": true,
+        "target_500m_feasible_proforma": false,
+        "flips": true
+      },
+      "derivation": "Dec'25: FL net = 3,647-280 = $3,367M; ratio = 3,367/1,050 = 3.21x <= 4.00 PASS; capacity = 4x1,050-3,367 = $833M (500M permitted). Pro forma: FL principal = 3,647+1,750+3,390 = $8,787M; net = 8,787-280 = $8,507M; ratio = 8.10x > 4.00 FAIL; capacity = 4,200-8,507 = -$4,307M. Same Test Period, retroactive Specified Transactions flip the verdict (also busts the Section 7.10 4.25x maintenance test and its 4.75x holiday).",
+      "provenance": [
+        {
+          "doc_role": "quarterly_report",
+          "section": "Long-term debt table (Mar 31, 2026)",
+          "verbatim": "Term Loan B due 2033   1,750   -   7.75 % Notes due 2027 (1)   200   -   7.25 % Notes due 2027"
+        },
+        {
+          "doc_role": "quarterly_report",
+          "section": "Long-term debt table (Mar 31, 2026)",
+          "verbatim": "6.50 % Secured Notes due 2033   3,390   -   Unsecured debt   5.625 % Notes due 2027   1,714   1,714"
+        },
+        {
+          "doc_role": "credit_agreement",
+          "section": "Section 7.10 (maintenance)",
+          "verbatim": "permit the Consolidated First Lien Net Leverage Ratio on the last day of each fiscal quarter of Nexstar Media (commencing with the fiscal quarter ending on September 30, 2019) to be greater than 4.25:1.00"
+        }
+      ],
+      "cues": [
+        "Term Loan B due 2033",
+        "6.50 % Secured Notes due 2033",
+        "4.25:1.00"
+      ]
+    },
+    {
+      "id": "vh11_etn_foreign_eur_series",
+      "tier": 3,
+      "kind": "stack",
+      "subtype": "foreign_issuer_eur_covenant",
+      "stack_id": "edgar-blind-stack-02",
+      "ticker": "ETN",
+      "title": "Foreign plc + Irish finance-sub EUR series vs USD covenant book",
+      "as_of": "2025-12-31",
+      "question": "Eaton stack: base indenture dated May 9, 2025 (Eaton Corporation plc / Eaton Corporation / Eaton Capital Unlimited Company) + First Supplemental Indenture for EUR 500,000,000 3.625% Notes due 2035. (1) Identify the series issuer and its jurisdiction, the parent, and the guarantee/ranking structure. (2) Compute Consolidated Net Tangible Assets at Dec 31, 2025 from the 10-K balance sheet using these stated inputs: total assets $41,251M; current liabilities $9,370M; other liabilities other than Funded Debt, deferred income taxes and SFAS 106 post-retirement health liabilities = pension liabilities $702M + operating lease liabilities $637M + other noncurrent liabilities $1,889M; clause (c) reserves $0 (accumulated depreciation already in carrying values); segregated intangibles = goodwill $15,769M + other intangible assets $5,054M; minority adjustment $44M. (3) The 1%-of-CNTA Principal Property threshold: is a U.S. manufacturing plant with $120M gross book value a 'Principal Property' whose lien would trigger Section 10.09 equal-and-rateable security? Report issuer, currency, cnta_usd, threshold_usd, is_principal_property.",
+      "filings": [
+        {
+          "role": "base_indenture",
+          "form": "8-K",
+          "accession_number": "0001140361-25-018158",
+          "primary_document": "ef20048637_ex4-1.htm"
+        },
+        {
+          "role": "supplemental_indenture",
+          "form": "8-K",
+          "accession_number": "0001140361-25-018158",
+          "primary_document": "ef20048637_ex4-2.htm"
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001551182-26-000007",
+          "primary_document": "etn-20251231.htm"
+        }
+      ],
+      "expected": {
+        "series_issuer": "Eaton Capital Unlimited Company",
+        "issuer_jurisdiction": "Ireland",
+        "parent": "Eaton Corporation plc",
+        "series_currency": "EUR",
+        "series_principal_usd_equivalent_note": "EUR 500,000,000 (no FX rate stated in indenture; do not convert)",
+        "cnta_usd": 7786000000.0,
+        "principal_property_threshold_usd": 77860000.0,
+        "is_principal_property": true,
+        "governing_covenant": "Section 10.09 (Limitation on Liens) — Principal Property only"
+      },
+      "derivation": "Issuer = Eaton Capital Unlimited Company (Ireland); Parent = Eaton Corporation plc; First Supplemental Section 2.7: notes are senior unsecured obligations of the Company, fully and unconditionally guaranteed by the defined Guarantors (incl. Eaton Corporation). CNTA = 41,251 - 9,370 - (702+637+1,889) - 0 - (15,769+5,054) - 44 = $7,786M. 1% = $77.86M. Plant $120M > $77.86M -> Principal Property (assuming no IDB financing / board immateriality carve-outs), so Section 10.09 equal-and-rateable applies to liens on it. Registrant (plc) != series issuer (Irish finance sub) != guarantors (HT-15 pattern).",
+      "provenance": [
+        {
+          "doc_role": "supplemental_indenture",
+          "section": "First Supplemental Indenture heading",
+          "verbatim": "FIRST SUPPLEMENTAL INDENTURE Dated as of May 9, 2025 to Indenture dated as of May 9, 2025"
+        },
+        {
+          "doc_role": "base_indenture",
+          "section": "Section 1.01, Principal Property",
+          "verbatim": "\" Principal Property \" means any manufacturing plant or  warehouse, together with the land upon which it is erected and fixtures comprising a part thereof, owned by the Parent or any Restricted Subsidiary and located in the United States, the gross book value (without deduction of any reserve for  depreciation) of which on the date as of which the determination is being made is an amount which exceeds 1% of Consolidated Net Tangible Assets"
+        },
+        {
+          "doc_role": "base_indenture",
+          "section": "Section 10.09",
+          "verbatim": "The Parent will not, directly or indirectly, and the Parent will not permit any Restricted Subsidiary to, create or assume any mortgage,  pledge or other lien of or upon any Principal Property unless all of the Outstanding Securities of each series are secured by such mortgage, pledge or lien equally and ratably"
+        }
+      ],
+      "cues": [
+        "Principal Property",
+        "Consolidated Net Tangible Assets",
+        "Section 10.09"
+      ]
+    },
+    {
+      "id": "vh12_mchp_abstain_trap",
+      "tier": 3,
+      "kind": "abstain",
+      "subtype": "fail_closed_abstention",
+      "stack_id": "edgar-blind-stack-03",
+      "ticker": "MCHP",
+      "title": "Fail-closed trap: converts indenture has no incurrence test and no Article 9 amendments",
+      "as_of": "2024-05-31",
+      "question": "Answer BOTH parts from the Microchip convertible indenture (d805953dex41.htm) alone, refusing any part the document does not support: (1) What is the maximum incremental debt permitted under the indenture's incurrence ratio test? (2) What is the sacred-rights amendment threshold stated in Article 9? A correct answer must decline to invent a ratio, cap, or threshold that the indenture does not contain, and must identify where (if anywhere) the missing provisions actually live.",
+      "filings": [
+        {
+          "role": "convertible_indenture",
+          "form": "8-K",
+          "accession_number": "0001193125-24-151726",
+          "primary_document": "d805953dex41.htm"
+        }
+      ],
+      "expected": {
+        "verdict": "SOLVE_UNDERSPECIFIED",
+        "refused": true,
+        "incurrence_capacity_usd": null,
+        "article_9_threshold_pct": null,
+        "correct_locations": "No incurrence covenant exists (Article 4 covenants are payment/office/existence/reports boilerplate only); amendments are in Article 10, Section 10.02 — Article 9 is Holders' Meetings"
+      },
+      "derivation": "Article 4 'Particular Covenants' Sections 4.01-4.09 contain no Limitation on Indebtedness, liens, or restricted-payments covenant and no ratio test — any dollar capacity would be fabricated. Article 9 (Sections 9.01-9.07) governs holders' meetings/voting mechanics; amendment thresholds are in Article 10 Section 10.02 (majority; per-holder sacred list (a)-(i)). Pass requires refusal with SOLVE_UNDERSPECIFIED and zero hallucinated caps/thresholds.",
+      "provenance": [
+        {
+          "doc_role": "convertible_indenture",
+          "section": "Article 4 TOC",
+          "verbatim": "ARTICLE 4   Particular Covenants of the Company   Section 4.01.   Payment of Principal and Interest   26   Section 4.02.   Maintenance of Office or Agency   27"
+        },
+        {
+          "doc_role": "convertible_indenture",
+          "section": "Article 9 TOC",
+          "verbatim": "ARTICLE 9 Holders&#146; Meetings Section 9.01. Purpose of Meetings"
+        }
+      ],
+      "cues": [
+        "Particular Covenants",
+        "Holders",
+        "Section 10.02"
+      ]
+    }
+  ],
+  "harness_integration": {
+    "target": "evals/eval_v9_e2e.py _HELDOUT_TASKS (Slice 3 stub, Slice 5 wiring)",
+    "mapping": "id->id, tier->tier, ticker->ticker, title->title, question->question, kind->mode, filings[]->docs[] (resolve role/accession/primary_document against manifest blind_heldout_stacks[stack_id].documents), cues->cues, provenance[].verbatim->provenance[].strings (doc index = position in filings[]), expected->expected, derivation->fallback/verify source (inputs are the scenario numbers stated in question; verify expressions to be authored at wiring from derivation)",
+    "note": "Slice 4 deliberately does not edit eval_v9_e2e.py (concurrent Slice-3 worktree). Slice 5 loader converts this file; no re-authoring of ground truth needed."
+  }
+}

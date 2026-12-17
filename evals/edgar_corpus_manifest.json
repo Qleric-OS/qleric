@@ -1,12 +1,12 @@
 {
-  "manifest_version": "1.2",
-  "title": "qleric Leg 47.1 pinned public SEC EDGAR corpus (genuine filings, no proprietary files): 10-K/10-K/A restatement pairs + matched same-issuer credit packages + sequential 10-K/10-K/A/10-Q chains + v8 multi-instrument debt stacks (TALO/EQT/MKSI/LYB: Ex-10.1 credit agreement + Ex-4.x indenture/supplemental + 10-K/10-Q)",
+  "manifest_version": "1.3",
+  "title": "qleric Leg 47.1 pinned public SEC EDGAR corpus (genuine filings, no proprietary files): 10-K/10-K/A restatement pairs + matched same-issuer credit packages + sequential 10-K/10-K/A/10-Q chains + v8 multi-instrument debt stacks (TALO/EQT/MKSI/LYB: Ex-10.1 credit agreement + Ex-4.x indenture/supplemental + 10-K/10-Q) + v9 blind held-out stacks (NXST/ETN/MCHP/HGV: full Ex-10.1 (>=80pp) + Ex-4.1 (>=60pp) + 10-K + subsequent 10-Q; LOCKED Slice-4 set — do not inspect/debug/tune against)",
   "generated_from": "SEC EDGAR Archives (www.sec.gov/Archives/edgar/data) via data.sec.gov submissions + efts.sec.gov full-text search",
   "deterministic_fetch": {
     "script": "evals/fetch_edgar_corpus.py",
     "user_agent": "qleric-eval research@example.com",
     "accept_encoding": "identity",
-    "notes": "Downloads each manifest URL in sorted order, verifies SHA-256 of the exact bytes; SEC fair-access rate limit respected (<=10 req/s). Sequential chains (sequential_chains[]) pin ordered multi-period filing sequences per issuer; the same URL reused across sections must carry the same SHA-256. SEC Archives HTML carries a rotating-hash bot-mitigation <script> tag injected before </body>; the fetcher strips that single tag before hashing and caching so pins are byte-deterministic (sha256/bytes describe the normalized bytes). debt_stacks[] reuse credit_packages URLs verbatim (same pin); new indenture URLs are pinned in debt_stacks only."
+    "notes": "Downloads each manifest URL in sorted order, verifies SHA-256 of the exact bytes; SEC fair-access rate limit respected (<=10 req/s). Sequential chains (sequential_chains[]) pin ordered multi-period filing sequences per issuer; the same URL reused across sections must carry the same SHA-256. SEC Archives HTML carries a rotating-hash bot-mitigation <script> tag injected before </body>; the fetcher strips that single tag before hashing and caching so pins are byte-deterministic (sha256/bytes describe the normalized bytes). debt_stacks[] reuse credit_packages URLs verbatim (same pin); new indenture URLs are pinned in debt_stacks only. blind_heldout_stacks[] are the v9 Slice-4 locked blind set: pin + author ground truth only, then freeze qleric/; Slice 5 runs the held-out split exactly once on the frozen engine."
   },
   "restatement_pairs": [
     {
@@ -3126,15 +3126,291 @@
       "sha256": "0f0acfbc6659229aef0f67c6b3cebd8490ca8b7a52f916a3d3e19d67f9ec47b1"
     }
   ],
+  "blind_heldout_stacks": [
+    {
+      "stack_id": "edgar-blind-stack-01",
+      "issuer": {
+        "ticker": "NXST",
+        "name": "Nexstar Media Group, Inc.",
+        "cik": "0001142417"
+      },
+      "notes": "Amendment No. 9 (dated Mar 25, 2026) Ex-10.1 exhibit attaches the conformed copy of the entire Credit Agreement as Exhibit A (full operative text, ~298pp est.) concurrent with the 6.500% Senior Secured Notes due 2033 Indenture dated Mar 25, 2026 (Wilmington Trust); Amendment No. 7 (Jun 27, 2025, same conformed-copy form) pinned for amendment-chain tasks. v9 SLICE-4 BLIND: locked, never used for development or tuning.",
+      "documents": [
+        {
+          "role": "amendment",
+          "form": "8-K",
+          "accession_number": "0000950170-25-091271",
+          "primary_document": "nxst-ex10_1.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1142417/000095017025091271/nxst-ex10_1.htm",
+          "filed_date": "2025-06-30",
+          "sha256": "575f7cd0e578798a07171089d106bff51991278bedec56e68112ada66844b5c5",
+          "bytes": 3277422,
+          "est_pages": 300
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001193125-26-078361",
+          "primary_document": "nxst-20251231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1142417/000119312526078361/nxst-20251231.htm",
+          "filed_date": "2026-02-27",
+          "sha256": "fdb83c014a15d16fdd7bbe0343e13f8463f458136e0fe92a9dfd41181501c9da",
+          "bytes": 5854794,
+          "est_pages": 142,
+          "report_date": "2025-12-31"
+        },
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001193125-26-129955",
+          "primary_document": "nxst-ex10_1.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1142417/000119312526129955/nxst-ex10_1.htm",
+          "filed_date": "2026-03-30",
+          "sha256": "d9492885602e385dc5528746fbfa6fb0fbef9fd27349881ed3f7c0ab8c802bdc",
+          "bytes": 2983812,
+          "est_pages": 298
+        },
+        {
+          "role": "senior_notes_indenture",
+          "form": "8-K",
+          "accession_number": "0001193125-26-129955",
+          "primary_document": "nxst-ex4_1.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1142417/000119312526129955/nxst-ex4_1.htm",
+          "filed_date": "2026-03-30",
+          "sha256": "3f182b4fe0f2d582815865f4272471f7d06027bd063c3215f4503f8e098ebef7",
+          "bytes": 2042610,
+          "est_pages": 216
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001193125-26-212539",
+          "primary_document": "nxst-20260331.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1142417/000119312526212539/nxst-20260331.htm",
+          "filed_date": "2026-05-08",
+          "sha256": "ef3cf16df5e7224678e2994d8d43400d23953590d313a4073ee3ef5e01715012",
+          "bytes": 3236515,
+          "est_pages": 58,
+          "report_date": "2026-03-31"
+        }
+      ],
+      "accession_number": "0000950170-25-091271",
+      "url": "https://www.sec.gov/Archives/edgar/data/1142417/000095017025091271/nxst-ex10_1.htm",
+      "sha256": "575f7cd0e578798a07171089d106bff51991278bedec56e68112ada66844b5c5"
+    },
+    {
+      "stack_id": "edgar-blind-stack-02",
+      "issuer": {
+        "ticker": "ETN",
+        "name": "Eaton Corp plc",
+        "cik": "0001551182"
+      },
+      "notes": "$3,000,000,000 Revolving Credit Agreement dated Sep 29, 2025 (full base text, Citi agent); base Indenture dated May 9, 2025 (Eaton Corporation plc / Eaton Corporation / Eaton Capital Unlimited Company, BNY Mellon trustee) + First Supplemental Indenture for EUR 500,000,000 3.625% Notes due 2035 issued by the Irish co-issuer Eaton Capital Unlimited Company. v9 SLICE-4 BLIND: locked, never used for development or tuning.",
+      "documents": [
+        {
+          "role": "base_indenture",
+          "form": "8-K",
+          "accession_number": "0001140361-25-018158",
+          "primary_document": "ef20048637_ex4-1.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1551182/000114036125018158/ef20048637_ex4-1.htm",
+          "filed_date": "2025-05-09",
+          "sha256": "2aef83187f1e96879000ce837153fa31b0685050d2d4536aa1ff143371c7860e",
+          "bytes": 946589,
+          "est_pages": 138
+        },
+        {
+          "role": "supplemental_indenture",
+          "form": "8-K",
+          "accession_number": "0001140361-25-018158",
+          "primary_document": "ef20048637_ex4-2.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1551182/000114036125018158/ef20048637_ex4-2.htm",
+          "filed_date": "2025-05-09",
+          "sha256": "962b2cf4ff5b385a493556e281ec95de74c3244be645e56ef11c2b590725cc9c",
+          "bytes": 215835,
+          "est_pages": 26
+        },
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001140361-25-036514",
+          "primary_document": "ef20056153_ex10-1.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1551182/000114036125036514/ef20056153_ex10-1.htm",
+          "filed_date": "2025-09-29",
+          "sha256": "568c6e83e76e1f8f2f6548de87bb94175b1d16d0c67853c4a003646ec8f3a758",
+          "bytes": 960574,
+          "est_pages": 120
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001551182-26-000007",
+          "primary_document": "etn-20251231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1551182/000155118226000007/etn-20251231.htm",
+          "filed_date": "2026-02-26",
+          "sha256": "a1573d23b8049c45b0554f98472165ac5669e178592452780070259db4547428",
+          "bytes": 3119190,
+          "est_pages": 112,
+          "report_date": "2025-12-31"
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001551182-26-000013",
+          "primary_document": "etn-20260331.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1551182/000155118226000013/etn-20260331.htm",
+          "filed_date": "2026-05-05",
+          "sha256": "fffc172f0b3e45e0add279ce31bd3201a3b8c04f406f1f48cbafc7ea46363384",
+          "bytes": 1319691,
+          "est_pages": 37,
+          "report_date": "2026-03-31"
+        }
+      ],
+      "accession_number": "0001140361-25-018158",
+      "url": "https://www.sec.gov/Archives/edgar/data/1551182/000114036125018158/ef20048637_ex4-1.htm",
+      "sha256": "2aef83187f1e96879000ce837153fa31b0685050d2d4536aa1ff143371c7860e"
+    },
+    {
+      "stack_id": "edgar-blind-stack-03",
+      "issuer": {
+        "ticker": "MCHP",
+        "name": "Microchip Technology Incorporated",
+        "cik": "0000827054"
+      },
+      "notes": "Second Amended and Restated Credit Agreement dated Mar 25, 2025 (full base text, JPMorgan agent) concurrent with 0.75% Convertible Senior Notes due 2030 Indenture dated May 31, 2024 (Computershare trustee). v9 SLICE-4 BLIND: locked, never used for development or tuning.",
+      "documents": [
+        {
+          "role": "convertible_indenture",
+          "form": "8-K",
+          "accession_number": "0001193125-24-151726",
+          "primary_document": "d805953dex41.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/827054/000119312524151726/d805953dex41.htm",
+          "filed_date": "2024-05-31",
+          "sha256": "df0c7f015c32bdff5cb6e95c050fdf462c438973d096ffa453636117ee78f01b",
+          "bytes": 643685,
+          "est_pages": 124
+        },
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001193125-25-062534",
+          "primary_document": "d931383dex101.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/827054/000119312525062534/d931383dex101.htm",
+          "filed_date": "2025-03-25",
+          "sha256": "c5bcfc26f35a3915035ef18cc23c2feb998adca9b6988f386cec3302f027d068",
+          "bytes": 714006,
+          "est_pages": 150
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0000827054-25-000077",
+          "primary_document": "mchp-20250331.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/827054/000082705425000077/mchp-20250331.htm",
+          "filed_date": "2025-05-23",
+          "sha256": "6c362c5320fd715255c0e3b627a9ac75a899c28855fdd28f04cedc94e1bd496f",
+          "bytes": 2800828,
+          "est_pages": 149,
+          "report_date": "2025-03-31"
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0000827054-25-000133",
+          "primary_document": "mchp-20250630.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/827054/000082705425000133/mchp-20250630.htm",
+          "filed_date": "2025-08-07",
+          "sha256": "27ad8ec7464ab9cf21af1b5d84eec5ff05c4446e8f1dada9eccb85a70aed28c8",
+          "bytes": 1539227,
+          "est_pages": 93,
+          "report_date": "2025-06-30"
+        }
+      ],
+      "accession_number": "0001193125-24-151726",
+      "url": "https://www.sec.gov/Archives/edgar/data/827054/000119312524151726/d805953dex41.htm",
+      "sha256": "df0c7f015c32bdff5cb6e95c050fdf462c438973d096ffa453636117ee78f01b"
+    },
+    {
+      "stack_id": "edgar-blind-stack-04",
+      "issuer": {
+        "ticker": "HGV",
+        "name": "Hilton Grand Vacations Inc.",
+        "cik": "0001674168"
+      },
+      "notes": "Amendment No. 4 (dated Jan 17, 2024) Ex-10.1 exhibit incl. conformed copy of the entire Credit Agreement (Bluegreen Vacations acquisition) concurrent with 6.625% Senior Secured Notes due 2032 Indenture dated Jan 17, 2024 (Wilmington Trust); Amendment No. 8 (Jan 31, 2025, conformed-copy form) pinned for amendment-chain tasks. v9 SLICE-4 BLIND: locked, never used for development or tuning.",
+      "documents": [
+        {
+          "role": "credit_agreement",
+          "form": "8-K",
+          "accession_number": "0001193125-24-009277",
+          "primary_document": "d929151dex101.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1674168/000119312524009277/d929151dex101.htm",
+          "filed_date": "2024-01-17",
+          "sha256": "950ca6db0259a568cec32c3622d98f55e989e60e16532800534d35429954dc05",
+          "bytes": 1556463,
+          "est_pages": 311
+        },
+        {
+          "role": "senior_notes_indenture",
+          "form": "8-K",
+          "accession_number": "0001193125-24-009277",
+          "primary_document": "d929151dex41.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1674168/000119312524009277/d929151dex41.htm",
+          "filed_date": "2024-01-17",
+          "sha256": "b5c7949333112837030891f7048c5169793ad20c817ad202f06ff3cc018820a2",
+          "bytes": 1488750,
+          "est_pages": 295
+        },
+        {
+          "role": "amendment",
+          "form": "8-K",
+          "accession_number": "0001140361-25-002888",
+          "primary_document": "ef20042787_ex10-1.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1674168/000114036125002888/ef20042787_ex10-1.htm",
+          "filed_date": "2025-02-03",
+          "sha256": "d90a0b46fbd195d6ba184e055f688548c8590b9f47d16e027ff93c2fe0b8e574",
+          "bytes": 1932086,
+          "est_pages": 332
+        },
+        {
+          "role": "annual_report",
+          "form": "10-K",
+          "accession_number": "0001628280-25-009254",
+          "primary_document": "hgv-20241231.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1674168/000162828025009254/hgv-20241231.htm",
+          "filed_date": "2025-03-03",
+          "sha256": "7d20d61e67dea793daf703535eee7358ce5b0c3c1ca3bf204560115576057e19",
+          "bytes": 3723289,
+          "est_pages": 193,
+          "report_date": "2024-12-31"
+        },
+        {
+          "role": "quarterly_report",
+          "form": "10-Q",
+          "accession_number": "0001628280-25-021544",
+          "primary_document": "hgv-20250331.htm",
+          "url": "https://www.sec.gov/Archives/edgar/data/1674168/000162828025021544/hgv-20250331.htm",
+          "filed_date": "2025-05-01",
+          "sha256": "a3cbb67f7b22611b9d79c2b4a0aa55acb6099e87aff07c3cbaa57b3702c375d6",
+          "bytes": 2134285,
+          "est_pages": 57,
+          "report_date": "2025-03-31"
+        }
+      ],
+      "accession_number": "0001193125-24-009277",
+      "url": "https://www.sec.gov/Archives/edgar/data/1674168/000119312524009277/d929151dex101.htm",
+      "sha256": "950ca6db0259a568cec32c3622d98f55e989e60e16532800534d35429954dc05"
+    }
+  ],
   "counts": {
     "restatement_pairs": 18,
     "credit_packages": 9,
     "partial_controls": 5,
     "comparative_restatements": 2,
     "sequential_chains": 16,
-    "distinct_issuers": 36,
-    "distinct_filings": 123,
+    "distinct_issuers": 40,
+    "distinct_filings": 142,
     "matched_same_issuer_bundles": 9,
-    "debt_stacks": 4
+    "debt_stacks": 4,
+    "blind_heldout_stacks": 4
   }
 }

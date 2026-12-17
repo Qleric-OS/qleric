@@ -310,10 +310,10 @@ def main() -> int:
     mat_diff = diff_state(mat["state"], {"mat2.html": (mat2.read_bytes(), m2)}, no_llm=True)
     check(mat_diff["findings"] == [], "LEN maturity buckets zero findings")
 
-    print("[manifest] 36-issuer pinned corpus integrity")
+    print("[manifest] 40-issuer pinned corpus integrity (36 dev + 4 blind held-out)")
     manifest = json.loads((ROOT / "evals" / "edgar_corpus_manifest.json").read_text())
     counts = manifest.get("counts") or {}
-    check(counts.get("distinct_issuers") == 36, "36 distinct issuers",
+    check(counts.get("distinct_issuers") == 40, "40 distinct issuers (36 dev + 4 blind)",
           str(counts.get("distinct_issuers")))
     sha_re = re.compile(r"^[0-9a-f]{64}$")
     tally = {"bad": 0, "docs": 0}

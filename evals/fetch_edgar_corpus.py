@@ -1,8 +1,9 @@
 """Deterministic fetch + SHA-256 verification for the pinned EDGAR corpus.
 
 Reads ``evals/edgar_corpus_manifest.json`` and downloads every genuine public
-SEC filing (10-K / 10-K/A pairs + Credit Agreement packages + sequential
-10-K/10-K/A/10-Q chains + v8 multi-instrument debt stacks, Leg 47.1) in
+SEC filing (10-K/10-K/A pairs + Credit Agreement packages + sequential
+10-K/10-K/A/10-Q chains + v8 multi-instrument debt stacks, Leg 47.1 +
+v9 blind held-out stacks, Slice 4) in
 sorted-URL order with a fixed User-Agent and ``Accept-Encoding: identity``
 (no gzip, so bytes are reproducible), verifying the SHA-256 against the
 manifest. Zero proprietary files; SEC fair-access limits respected.
@@ -79,6 +80,9 @@ def _manifest_docs(manifest: dict) -> dict[str, str]:
         for d in chain["filings"]:
             _add(d)
     for stack in manifest.get("debt_stacks") or []:
+        for d in stack["documents"]:
+            _add(d)
+    for stack in manifest.get("blind_heldout_stacks") or []:
         for d in stack["documents"]:
             _add(d)
     return docs

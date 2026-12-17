@@ -386,6 +386,14 @@ class TestEdgarManifest(unittest.TestCase):
                 self.assertTrue(d["url"].startswith(
                     "https://www.sec.gov/Archives/edgar/data/"))
                 self.assertIn(d["primary_document"], d["url"])
+        for st in man.get("blind_heldout_stacks") or []:
+            for d in st["documents"]:
+                self.assertRegex(d["accession_number"], acc_re)
+                self.assertRegex(d["sha256"], sha_re)
+                self.assertIn(d["accession_number"].replace("-", ""), d["url"])
+                self.assertTrue(d["url"].startswith(
+                    "https://www.sec.gov/Archives/edgar/data/"))
+                self.assertIn(d["primary_document"], d["url"])
         self.assertIn("fetch", man.get("deterministic_fetch", {})["script"])
 
     def test_leg47_universe_counts_and_bundles(self):
@@ -450,6 +458,19 @@ class TestEdgarManifest(unittest.TestCase):
             self.assertEqual(filed, sorted(filed))
             for d in st["documents"]:
                 reg(st["issuer"]["cik"], d)
+        blind_stacks = man.get("blind_heldout_stacks") or []
+        self.assertEqual(len(blind_stacks), 4)
+        for st in blind_stacks:
+            roles = {d["role"] for d in st["documents"]}
+            self.assertTrue({"credit_agreement", "annual_report", "quarterly_report"}
+                            <= roles,
+                            f"blind stack {st.get('stack_id')} missing docs")
+            self.assertTrue(any("indenture" in r for r in roles),
+                            f"blind stack {st.get('stack_id')} has no indenture doc")
+            filed = [d["filed_date"] for d in st["documents"]]
+            self.assertEqual(filed, sorted(filed))
+            for d in st["documents"]:
+                reg(st["issuer"]["cik"], d)
         self.assertGreaterEqual(len(issuers), 30)
         self.assertGreaterEqual(len(urls), 80)
         counts = man.get("counts", {})
@@ -459,6 +480,7 @@ class TestEdgarManifest(unittest.TestCase):
         self.assertEqual(counts.get("matched_same_issuer_bundles"),
                          len(man["credit_packages"]))
         self.assertEqual(counts.get("debt_stacks"), len(stacks))
+        self.assertEqual(counts.get("blind_heldout_stacks"), len(blind_stacks))
 
 
 if __name__ == "__main__":
