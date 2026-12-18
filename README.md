@@ -6,7 +6,8 @@ Most AI document tools re-read raw PDFs and HTML filings on every turn. That wor
 
 `qleric` separates reading from calculating:
 
-- **Compile once, ask infinitely:** Parse 10-Ks, 10-Qs, 10-K/As, credit agreements, and bond indentures once into a compact, SHA-256-pinned local state file (`IssuerState`). Every follow-up runs locally with zero re-parsing and zero LLM calls.
+- **Compile once, ask infinitely:** Parse 10-Ks, 10-Qs, 10-K/As, credit agreements, and bond indentures once into a compact, SHA-256-pinned local state file (`IssuerState`) with a `$0` structural document index. Every follow-up runs locally with zero re-parsing and zero LLM calls.
+- **Surgical context instead of giant prompts:** Rather than stuffing 60,000+ characters of raw filings into every prompt, `qleric` packs only the exact operative sections, linked definitions, amendments, and financial table rows needed for a question (`<= 6,000` characters, `$0`, ~25 ms) and compiles clauses lazily on demand.
 - **Exact math where raw models slip:** Nested sublimits, coupled pro-forma leverage ratios, multi-instrument debt stacks (credit facilities + senior notes + converts), cross-default/cross-acceleration cascades, voting/consent thresholds, minimal surgical amendments, waiver cliffs, and ambiguous clause ranges are solved deterministically in code (~2 ms, `$0`).
 - **Plug into any AI assistant:** Runs as a CLI, Python library, or MCP server (`qleric mcp`) — giving any general-purpose model the precision, state tracking, and speed of a dedicated vertical finance platform without locking into one.
 
@@ -51,6 +52,19 @@ Hard single-shot credit tasks anchored to real multi-document SEC debt stacks (`
 | **Ungrounded plan fabrications** | — | **`0`** | **`0`** |
 
 Zero-fallback planner execution (omissions fail honestly); deterministic `$0` replay passes **13/13** at **`0.66 ms` median**.
+
+### 4. Raw-HTML End-to-End Benchmark (Unseen Multi-Document SEC Stacks, Zero Pre-Authored Rules)
+
+End-to-end credit analysis starting strictly from pinned raw SEC HTML filings (credit agreements + senior/convertible indentures + amendments + 10-K/10-Q — zero pre-authored rules), comparing **Raw Flagship at 64,000 chars** against **`qleric mcp` with `<= 6,000`-char surgical context (`10.8×` smaller)**. Full breakdown (validation + frozen blind run published verbatim): [`artifacts/v10_context/V10_CONTEXT_REPORT.md`](artifacts/v10_context/V10_CONTEXT_REPORT.md).
+
+| Split (Pinned Raw SEC HTML) | Raw `gpt-6.2-sol` (64k chars) | `gpt-6.2-sol` + `qleric mcp` (`<= 6k`) | `gpt-6-luna` (small) + `qleric mcp` (`<= 6k`) |
+|---|---:|---:|---:|
+| **Validation (12 tasks — `NXST`, `ETN`, `MCHP`, `HGV`)** | 41.7% (5/12) | **83.3%** (10/12) | 50.0% (6/12) · `$0.0032`/task |
+| **Frozen Blind (6 unseen tasks — `NCLH`, `HLT`)** | 50.0% (3/6) | **83.3%** (5/6) | **66.7%** (4/6) · `$0.0025`/task |
+| **Max filing context per query** | 64,000 chars | **`<= 5,926` chars** (`10.8×` smaller) | **`<= 5,926` chars** (`10.8×` smaller) |
+| **Abstention traps (missing/reserved covenants)** | 100% | **100%** | **100%** |
+
+Even on completely unseen SEC stacks with `qleric` frozen beforehand, a small model (`gpt-6-luna`) backed by `qleric`'s `<= 6k` context packer beats the flagship model at 64k chars by **+16.7 points** at **`3.8×` lower cost**.
 
 ---
 
@@ -120,9 +134,9 @@ spread = qleric.stress_state(card["state"], op="spread")
 ## Verification
 
 ```bash
-python3 -m pytest -q                              # 843 unit tests + structural locks
+python3 -m pytest -q                              # 867 unit tests + structural locks
 python3 evals/fetch_edgar_corpus.py --verify-only # verify SHA-256 pins on cached SEC filings
-python3 evals/run_battery.py                      # 13 deterministic $0 evaluation suites (~51s)
+python3 evals/run_battery.py                      # 14 deterministic $0 evaluation suites (~50s)
 ```
 
 See [`evals/README.md`](evals/README.md) for the full suite index.
@@ -136,7 +150,7 @@ qleric/
   identity.py     statement-type classification & canonical financial metrics
   corpus/         cross-reference graph & operative section resolution
   diff/           defined-term diffs, redlines, patch amendments, live event propagation
-  synth/          dossier building, section-sharded compiler, solver-in-the-loop verification
+  synth/          $0 doc index & <=6k context packer, sharded & lazy compiler, solver-in-the-loop verification
   program.py      covenant rule compiler, evaluator & trace validator
   program_ir.py   growers, nested sublimits, pro-forma ratios, entity scopes, LTM binding
   solve/          simulation, tipping points, stacking, paths, spread, debt stacks, consent, amendments
@@ -144,7 +158,7 @@ qleric/
   watch.py        incremental dataroom / SEC EDGAR watcher, quarantine & transition cards
   surface.py      shared CLI / MCP execution layer
   cli.py, mcp.py  CLI entrypoint & stdio JSON-RPC MCP server
-evals/            13 standing $0 regression suites + live benchmarks + EDGAR manifest
+evals/            14 standing $0 regression suites + live benchmarks + EDGAR manifest
 tests/            unit tests organized by subsystem
 artifacts/        published benchmark reports & replay instructions
 ```

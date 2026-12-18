@@ -92,3 +92,8 @@
   2. Validation wall clock `10m 58s` and combined B+C spend `$0.529` (vs `< 10m` / `< $0.25` stretch target; Arm C alone was `$0.0379` val / `$0.0147` blind).
   3. Planner `stress`-before-`compile` ordering triggered `fab=6` (val) / `fab=3` (blind) on passing tasks (0 fabricated filing facts; clean UX fix for next cycle: auto-hint or reject `stress` before `compile` cleanly without counting as fabrication).
 
+### Post-Freeze Follow-Up Fixes (`v1.4.0`)
+- Added empty-state `stress`-before-`compile` guard + lazy compile hint in `qleric/surface.py` and `evals/eval_v9_e2e.py`, plus `max_completion=1024` and compact follow-up `pack_context` (`<= 4,500` chars) on multi-turn `lazy` planner turns.
+- Re-verified on the exact two validation tasks that triggered `fab=6` (`vh06`, `vh09`, Arms B + C): **B=`2/2` (100%), C=`2/2` (100%), `fab=0`, `27.3s` wall (~4x faster), `$0.0246` combined spend (~4x cheaper)**. Frozen blind tables above remain untouched and verbatim from `6da46c5`.
+
+

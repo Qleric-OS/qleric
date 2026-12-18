@@ -685,7 +685,7 @@ def _stress_consent(programs_map: Mapping[str, Any], state_ref: Any, *,
     if not programs_map:
         return _stress_err("consent", [
             "no compiled program in state; run compile with --query or --program first"],
-            hint="compile at least one document with a query or program before calling stress")
+            hint="compile at least one document with a query or program (or compile(..., lazy=True, query=..., section_ids=...)) before calling stress")
     if proposed_changes is None:
         return _stress_err("consent", ["proposed_changes is required for op=consent"],
                            hint="pass proposed_changes=[{'program_id': '<pid>', 'kind': 'payment_terms|cap_edit|tier_subordination|maturity_extension|lien_release', 'tags': [...]}]")
@@ -726,7 +726,7 @@ def _stress_stack(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any
     if not programs_map:
         return _stress_err("stack", [
             "no compiled program in state; run compile with --query or --program first"],
-            hint="compile at least one document with a query or program before calling stress")
+            hint="compile at least one document with a query or program (or compile(..., lazy=True, query=..., section_ids=...)) before calling stress")
     if program_id is not None and str(program_id) not in programs_map:
         return _stress_err("stack", [f"unknown program_id {program_id!r}"],
                            hint=f"available program_ids: {sorted(programs_map)}")
@@ -797,7 +797,7 @@ def _stress_amend(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any
     if not programs_map:
         return _stress_err("amend", [
             "no compiled program in state; run compile with --query or --program first"],
-            hint="compile at least one document with a query or program before calling stress")
+            hint="compile at least one document with a query or program (or compile(..., lazy=True, query=..., section_ids=...)) before calling stress")
     if target_amount is None:
         return _stress_err("amend", ["target_amount is required for op=amend"],
                            hint="pass target_amount=<full USD number> (and optional min_headroom=<extra USD> kept separate)")
@@ -924,7 +924,7 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
     pid = str(program_id) if program_id is not None else next(iter(programs_map), None)
     if pid is None:
         return _stress_err(op, ["no compiled program in state; run compile with --query or --program first"],
-                           hint="compile at least one document with a query or program before calling stress")
+                           hint="compile at least one document with a query or program (or compile(..., lazy=True, query=..., section_ids=...)) before calling stress")
     program = programs_map[pid]
     needed = _program_referenced_fields(program)
     if target:

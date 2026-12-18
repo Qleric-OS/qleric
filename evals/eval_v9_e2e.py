@@ -1426,6 +1426,7 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str, *
             "  4) find_quote: {\"tool\": \"find_quote\", \"doc_key\": \"<key>\", \"verbatim\": \"<phrase>\"} — exact quote lookup.\n"
             "  5) finish: {\"done\": true, \"answer\": <JSON matching Answer schema>}\n"
             "Strategy: Use `pack_context(section_ids=..., terms=...)` first if any operative clause or definition from the skeleton is missing. "
+            "Only call `stress` AFTER `compile` returns a program_id (state.programs starts empty in lazy mode). "
             "Use `compile` + `stress` for multi-basket / multi-instrument optimization, or compute exact arithmetic directly from the verified verbatim clauses & bound statement rows once every governing term is confirmed. "
             "Never emit SOLVE_UNDERSPECIFIED merely because a tool call errored; ONLY return "
             "{\"done\": true, \"status\": \"SOLVE_UNDERSPECIFIED\", \"answer\": {\"status\": \"SOLVE_UNDERSPECIFIED\", \"verdict\": \"SOLVE_UNDERSPECIFIED\", \"refused\": true}} "
@@ -1453,12 +1454,13 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str, *
                        '"call": {}, "query": "", "section_ids": [], "terms": [], "doc_key": "", "verbatim": "", "pages": [1]} '
                        'OR {"done": true, "answer": {...}}')
 
+    ops_block = ("" if compile_mode == "lazy" else f"{_PLAN_OPS}\n")
     init_user = (
         f"QUESTION ({task['id']}): {task['question']}\n\n"
         f"Compiled states:\n{summaries}{stmt_txt}{diff_txt}{lazy_ctx_txt}\n"
         f"Pinned filing doc_keys: {list(doc_paths)}\n"
         f"Scenario inputs: {json.dumps(task['inputs'], default=str)}\n\n"
-        f"{_PLAN_OPS}\n"
+        f"{ops_block}"
         f"Final answer schema (for done=true): {ans_schema}\n"
         "Emit ONE JSON action now."
     )
@@ -1470,6 +1472,7 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str, *
             try:
                 step = chat(system, cur_user, step_schema, model=model,
                             timeout=(35 if compile_mode == "lazy" else 60),
+                            max_completion=(1024 if compile_mode == "lazy" else None),
                             history=(chat_hist or None))
             except Exception as exc:
                 chat_hist.append({"role": "user", "content": cur_user})
@@ -1498,6 +1501,12 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str, *
                 if call.get("op") not in ("stack", "consent", "amend", "simulate", "path", "spread", "tipping"):
                     tool_out = {"ok": False, "errors": [f"invalid/missing op {call.get('op')!r}"],
                                 "hint": "valid ops: stack, consent, amend, simulate, path, spread, tipping"}
+                elif not (states[ref].get("programs") or {}):
+                    tool_out = {
+                        "ok": False,
+                        "errors": ["state has no compiled programs yet"],
+                        "hint": "call compile(query=..., section_ids=...) first to get a program_id before calling stress, or compute directly from pack_context",
+                    }
                 else:
                     fab += _planner_fabrications(task, states[ref], call, None)
                     try:
@@ -1521,7 +1530,7 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str, *
                         "query": q_arg,
                         "section_ids": step.get("section_ids"),
                         "terms": step.get("terms"),
-                        "max_chars": 6000,
+                        "max_chars": 4500 if compile_mode == "lazy" else 6000,
                     })
                     if isinstance(res_pc, dict) and res_pc.get("ok"):
                         tool_valid = True
@@ -1530,7 +1539,7 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str, *
                         "ok": bool(res_pc.get("ok")), "char_len": res_pc.get("char_len"),
                         "selected_sections": res_pc.get("selected_sections"),
                         "resolved_definitions": res_pc.get("resolved_definitions"),
-                        "text": str(res_pc.get("text") or "")[:6000],
+                        "text": str(res_pc.get("text") or "")[:(4500 if compile_mode == "lazy" else 6000)],
                     }
                 except Exception as exc:
                     tool_out = {"ok": False, "errors": [f"{type(exc).__name__}: {exc}"]}
