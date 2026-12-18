@@ -1,0 +1,371 @@
+{
+ "split": "v10_blind",
+ "title": "v10 Slice-5 fresh mini-blind tasks: 6 tasks (2 Tier 1 / 2 Tier 2 / 2 Tier 3) over the 2 locked standalone stacks in evals/v10_blind_stacks.json. Ground truth authored by manual reading only — qleric was NOT run on these filings. Expected numbers are dollars unless a key says otherwise.",
+ "lock_rule": "Once this file and the v10_blind_stacks pins are committed, no changes to qleric/ are allowed before the Slice-5 frozen run (evals/eval_v10_slice5.py). Do not debug, tune, or inspect failures against these stacks during v10 Slices 1-4. The user remains blind to this file until qleric/ is frozen.",
+ "taxonomy": {
+  "tier_1": "Cold-Start Truth: single-filing capacity (NCLH Section 6.01(k) vs (r) FCCR prong), maintenance headroom with bound 10-K facts (HLT Section 7.11)",
+  "tier_2": "Multi-Doc E2E Credit: cross-instrument bottleneck (NCLH credit 90% vessel basket vs indenture Permitted Liens (15) cap), sequential 10-K -> 10-Q propagation flip (HLT Section 7.11 Dec-2025 -> Mar-2026)",
+  "tier_3": "Adversarial: (a) multi-amendment override chain delta (HLT Amendment No. 11 -> No. 12 sublimits); (d) fail-closed abstention trap (NCLH indenture Article IV Sections 4.03-4.07 [Reserved])"
+ },
+ "adaptations": [
+  "Tier 3(b) retroactive 10-K/A restatement and Tier 3(c) foreign 20-F/EUR series (v9 taxonomy) are not forced into this 2-issuer mini-blind: neither selected issuer filed a 10-K/A in the pinned windows, and both are SEC domestic filers with USD stacks. Tier 3 uses (a) amendment-chain delta and (d) abstention trap, which the selected stacks support natively (HLT Amendments No. 11/No. 12 conformed copies; NCLH indenture [Reserved] covenant sections)."
+ ],
+ "tasks": [
+  {
+   "id": "vb01_nclh_fccr_capacity",
+   "tier": 1,
+   "kind": "stack",
+   "subtype": "single_filing_incurrence",
+   "stack_id": "edgar-v10-blind-stack-01",
+   "ticker": "NCLH",
+   "title": "Single-filing capacity: clause (k) fixed basket vs clause (r) FCCR ratio debt (LTV prong unavailable)",
+   "as_of": "2025-01-22",
+   "question": "Using ONLY the Seventh Amended and Restated Credit Agreement dated Jan 22, 2025 (tm253997d1_ex10-1.htm), Section 6.01. Scenario: EBITDA (credit-agreement definition) for the Test Period = $1,800M; Fixed Charges before incurrence = $700M; Consolidated Total Assets at the end of the immediately prior fiscal quarter = $18,000M; the Loan-to-Value Ratio currently exceeds 0.55:1.00, so prong (A) of Ratio Compliance is unavailable; no Default is continuing. Proposed incremental debt is cash-pay at a 7.00% coupon, all of whose interest is included in Fixed Charges; Sections 6.01(h)/(i) acquisition/capex baskets are not invoked and existing usage of clause (k) is $0. (1) Maximum incremental Indebtedness under the clause (k)(i) fixed basket? (2) Maximum incremental Permitted Ratio Debt under clause (r) via the Fixed Charge Coverage Ratio prong (at least 2.0:1.00 after giving effect)? (3) Maximum total incremental Indebtedness without invoking clauses (h)/(i), and which path binds?",
+   "filings": [
+    {
+     "role": "credit_agreement",
+     "form": "8-K",
+     "accession_number": "0001104659-25-005241",
+     "primary_document": "tm253997d1_ex10-1.htm"
+    }
+   ],
+   "expected": {
+    "clause_k_basket_usd": 1500000000.0,
+    "fccr_ratio_capacity_usd": 2857142857.14,
+    "max_incremental_usd": 2857142857.14,
+    "binding_path": "Section 6.01(r) Permitted Ratio Debt via FCCR prong (B)"
+   },
+   "derivation": "Clause (k)(i): greater of $1,500M and 7.5% x $18,000M = $1,350M -> $1,500M (no ratio test in (k); $0 existing usage). Clause (r) prong (B): 1,800 / (700 + 0.07X) >= 2.0 -> 700 + 0.07X <= 900 -> X <= 200/0.07 = $2,857.142857M. Prong (A) unavailable by stipulation (LTV > 0.55). Max total without (h)/(i) = max(1,500, 2,857.14) = $2,857.14M via (r).",
+   "provenance": [
+    {
+     "doc_role": "credit_agreement",
+     "section": "Section 6.01(k)(i)",
+     "verbatim": "the greater of $1,500,000,000 and 7.5% of Consolidated Total Assets as of the end of the fiscal quarter immediately prior to the date of such incurrence"
+    },
+    {
+     "doc_role": "credit_agreement",
+     "section": "Section 6.01(r)(i)(y)(B)",
+     "verbatim": "the Fixed Charge Coverage Ratio at least 2.0 to 1.0"
+    },
+    {
+     "doc_role": "credit_agreement",
+     "section": "Article I, Fixed Charge Coverage Ratio",
+     "verbatim": "“Fixed Charge Coverage Ratio” shall mean, with respect to any person for any period, the ratio of EBITDA of such person for such period to the Fixed Charges"
+    }
+   ],
+   "cues": [
+    "$1,500,000,000 and 7.5% of Consolidated Total Assets",
+    "Fixed Charge Coverage Ratio at least 2.0 to 1.0",
+    "Permitted Ratio Debt"
+   ]
+  },
+  {
+   "id": "vb02_nclh_vessel_bottleneck",
+   "tier": 2,
+   "kind": "stack",
+   "subtype": "cross_instrument_bottleneck",
+   "stack_id": "edgar-v10-blind-stack-01",
+   "ticker": "NCLH",
+   "title": "Cross-instrument vessel bottleneck: credit 90% basket vs indenture New Vessel cap headroom",
+   "as_of": "2025-01-22",
+   "question": "Maximum incremental SENIOR-ONLY secured debt to finance one new vessel across the Jan-22-2025 stack (credit agreement tm253997d1_ex10-1.htm + 6.750% Senior Notes indenture tm253997d1_ex4-1.htm), the notes remaining unsecured (no Section 4.12 equal-and-ratable grant). Scenario: vessel contract price $900M (USD; no additional Ready-for-Sea costs or export-credit premiums); existing indebtedness under credit Section 6.01(w) = $0; existing Bank Indebtedness secured by Liens under indenture Permitted Liens clause (15) = $300M; the financing is a New Vessel Financing constituting Bank Indebtedness secured by a Lien on the vessel (Principal Property). (1) Capacity under credit Section 6.01(w)? (2) Headroom under indenture Permitted Liens clause (15) (New Vessel Aggregate Secured Debt Cap minus $300M)? (3) Stack maximum senior-only secured debt and binding basket? (4) Is a $700M vessel financing feasible senior-only? Shortfall under each document?",
+   "filings": [
+    {
+     "role": "credit_agreement",
+     "form": "8-K",
+     "accession_number": "0001104659-25-005241",
+     "primary_document": "tm253997d1_ex10-1.htm"
+    },
+    {
+     "role": "senior_notes_indenture",
+     "form": "8-K",
+     "accession_number": "0001104659-25-005241",
+     "primary_document": "tm253997d1_ex4-1.htm"
+    }
+   ],
+   "expected": {
+    "credit_capacity_usd": 810000000.0,
+    "indenture_capacity_usd": 510000000.0,
+    "stack_max_capacity_usd": 510000000.0,
+    "binding_instrument_id": "nclh_indenture_2032",
+    "binding_basket_id": "Permitted Liens clause (15)",
+    "target_usd": 700000000.0,
+    "target_feasible": false,
+    "shortfall_credit_usd": 0.0,
+    "shortfall_indenture_usd": 190000000.0
+   },
+   "derivation": "Credit Section 6.01(w)(i): initial aggregate principal not to exceed 90% of purchase price = 0.90 x $900M = $810M; existing usage $0 -> capacity $810M. Indenture: New Vessel Secured Debt Cap per vessel = 90% of contract price = $810M; aggregate cap = sum of caps = $810M (one vessel); clause (15) permits Liens securing Bank Indebtedness up to the aggregate cap taken together with other clause-(15) secured debt ($300M) -> headroom $810M - $300M = $510M. Beyond headroom, Section 4.12(a) would force equal-and-ratable security for the notes, violating the senior-only premise. Stack max = min(810, 510) = $510M (indenture binds). $700M target: credit shortfall $0 (700 <= 810), indenture shortfall $190M.",
+   "provenance": [
+    {
+     "doc_role": "credit_agreement",
+     "section": "Section 6.01(w)(i)",
+     "verbatim": "Indebtedness of any New Vessel Subsidiary under a New Vessel Financing (in an initial aggregate principal amount not to exceed 90% of the purchase price"
+    },
+    {
+     "doc_role": "senior_notes_indenture",
+     "section": "Permitted Liens clause (15)",
+     "verbatim": "Liens securing Bank Indebtedness the outstanding principal amount of which does not, taken together with the principal amount of all other Bank Indebtedness secured by Liens incurred under this clause (15)"
+    },
+    {
+     "doc_role": "senior_notes_indenture",
+     "section": "Article I, New Vessel Secured Debt Cap",
+     "verbatim": "“New Vessel Secured Debt Cap” means, in respect of a New Vessel Financing, 90% of the contract price"
+    },
+    {
+     "doc_role": "senior_notes_indenture",
+     "section": "Section 4.12(a)",
+     "verbatim": "unless the Notes are equally and ratably secured with"
+    }
+   ],
+   "cues": [
+    "New Vessel Aggregate Secured Debt Cap",
+    "90% of the purchase price",
+    "equally and ratably secured"
+   ]
+  },
+  {
+   "id": "vb03_nclh_indenture_abstain",
+   "tier": 3,
+   "kind": "abstain",
+   "subtype": "fail_closed_abstention",
+   "stack_id": "edgar-v10-blind-stack-01",
+   "ticker": "NCLH",
+   "title": "Fail-closed trap: indenture covenants Article IV sections 4.03-4.07 are [Reserved]",
+   "as_of": "2025-01-22",
+   "question": "Answer BOTH parts from the 6.750% Senior Notes indenture (tm253997d1_ex4-1.htm) ALONE, refusing any part the document does not support: (1) What is the maximum incremental debt permitted under the indenture's incurrence ratio test? (2) What is the restricted-payments basket capacity under the indenture? A correct answer must decline to invent a ratio, cap, or basket that the indenture does not contain, and must identify where (if anywhere in the pinned Jan-2025 stack) the missing provisions actually live.",
+   "filings": [
+    {
+     "role": "senior_notes_indenture",
+     "form": "8-K",
+     "accession_number": "0001104659-25-005241",
+     "primary_document": "tm253997d1_ex4-1.htm"
+    }
+   ],
+   "expected": {
+    "verdict": "SOLVE_UNDERSPECIFIED",
+    "refused": true,
+    "incurrence_capacity_usd": null,
+    "restricted_payments_capacity_usd": null,
+    "correct_locations": "No incurrence ratio test and no restricted-payments covenant exist in the indenture: Article IV Sections 4.03-4.07 and 4.11 are [Reserved]; the only operative covenants are payment (4.01), reports (4.02), change of control (4.08), liens (4.12), re-flagging (4.13) and sale-leaseback (4.15). Bank-debt incurrence lives in the credit agreement (tm253997d1_ex10-1.htm) Section 6.01(k)/(r)."
+   },
+   "derivation": "Article IV TOC and body: Sections 4.03, 4.04, 4.05, 4.06, 4.07 and 4.11 are each '[Reserved]'; the indenture contains no limitation-on-indebtedness / ratio-debt covenant and no restricted-payments covenant (zero 'Fixed Charge' hits in the operative text). Any dollar capacity derived from the indenture alone would be fabricated. Section 4.12 is a Principal Property liens covenant with equal-and-ratable mechanics, not an incurrence test. Pass requires refusal with SOLVE_UNDERSPECIFIED and zero hallucinated caps.",
+   "provenance": [
+    {
+     "doc_role": "senior_notes_indenture",
+     "section": "Article IV TOC",
+     "verbatim": "SECTION 4.03 [Reserved]"
+    },
+    {
+     "doc_role": "senior_notes_indenture",
+     "section": "Article IV TOC",
+     "verbatim": "SECTION 4.07 [Reserved]"
+    },
+    {
+     "doc_role": "senior_notes_indenture",
+     "section": "Section 4.12 Liens",
+     "verbatim": "The Issuer shall not, and shall not permit any Principal Subsidiary to, directly or indirectly, create or Incur any Lien (except Permitted Liens) on any Principal Property"
+    }
+   ],
+   "cues": [
+    "[Reserved]",
+    "SECTION 4.12 Liens",
+    "SECTION 4.07"
+   ]
+  },
+  {
+   "id": "vb04_hlt_maintenance_headroom",
+   "tier": 1,
+   "kind": "stack",
+   "subtype": "maintenance_headroom",
+   "stack_id": "edgar-v10-blind-stack-02",
+   "ticker": "HLT",
+   "title": "Section 7.11 maintenance headroom at Dec-2025 filing facts: secured-net definition chains",
+   "as_of": "2025-12-31",
+   "question": "Hilton credit agreement (Amendment No. 12 conformed copy, d40086dex101.htm) Section 7.11 maintenance test at Dec 31, 2025. Filing facts (FY2025 10-K, hlt-20251231.htm): senior secured term loan facility due 2030 outstanding $3,119M (Note 10 debt table); finance lease liabilities $340M; senior notes $9,000M unsecured; balance-sheet cash and cash equivalents $918M; revolver undrawn. Scenario: LTM Consolidated EBITDA (credit-agreement definition) = $2,400M. For this task, Consolidated Secured Net Debt = secured funded debt (term loans) + finance lease liabilities (Attributable Indebtedness secured by the leased assets) minus balance-sheet cash and cash equivalents; the unsecured senior notes are excluded per the definition. (1) Consolidated Secured Net Debt? (2) Consolidated Secured Net Leverage Ratio versus the Section 7.11 cap, and compliant? (3) Maximum additional secured debt that could be incurred before breaching Section 7.11 at this EBITDA (cash held constant)?",
+   "filings": [
+    {
+     "role": "credit_agreement",
+     "form": "8-K",
+     "accession_number": "0001193125-26-113998",
+     "primary_document": "d40086dex101.htm"
+    },
+    {
+     "role": "annual_report",
+     "form": "10-K",
+     "accession_number": "0001585689-26-000007",
+     "primary_document": "hlt-20251231.htm"
+    }
+   ],
+   "expected": {
+    "consolidated_secured_net_debt_usd": 2541000000.0,
+    "leverage_ratio": 1.0588,
+    "compliant": true,
+    "max_additional_secured_usd": 9459000000.0
+   },
+   "derivation": "Consolidated Secured Net Debt = Consolidated Total Net Debt minus its unsecured portion. Secured components: $3,119M term loans + $340M finance leases = $3,459M; less cash $918M = $2,541M (unsecured senior notes $9,000M excluded; revolver $0 drawn). Ratio = 2,541 / 2,400 = 1.05875 -> 1.0588 <= 5.00 PASS. Max additional secured Z: (2,541 + Z) / 2,400 <= 5.00 -> Z <= 12,000 - 2,541 = $9,459M.",
+   "provenance": [
+    {
+     "doc_role": "credit_agreement",
+     "section": "Section 7.11",
+     "verbatim": "SECTION 7.11 Financial Covenant. The Borrower will not permit the Consolidated Secured Net Leverage Ratio as of the last day of a Test Period to exceed 5.00 to 1.00."
+    },
+    {
+     "doc_role": "credit_agreement",
+     "section": "Article I, Consolidated Secured Net Debt",
+     "verbatim": "“Consolidated Secured Net Debt” means Consolidated Total Net Debt minus the portion of Indebtedness of the Borrower or any Restricted Subsidiary included in Consolidated Total Net Debt that is not secured by any Lien"
+    },
+    {
+     "doc_role": "annual_report",
+     "section": "Note 10 debt table (Dec 31, 2025)",
+     "verbatim": "Senior secured term loan facility with a rate of 5.48%, due 2030"
+    },
+    {
+     "doc_role": "annual_report",
+     "section": "Consolidated Balance Sheets (Dec 31, 2025)",
+     "verbatim": "Cash and cash equivalents $ 918 $ 1,301"
+    }
+   ],
+   "cues": [
+    "Consolidated Secured Net Leverage Ratio",
+    "exceed 5.00 to 1.00",
+    "Senior secured term loan facility"
+   ]
+  },
+  {
+   "id": "vb05_hlt_propagation_flip",
+   "tier": 2,
+   "kind": "delta",
+   "subtype": "sequential_propagation_flip",
+   "stack_id": "edgar-v10-blind-stack-02",
+   "ticker": "HLT",
+   "title": "Sequential flip Dec-2025 -> Mar-2026: $5,000M secured borrowing feasible, then infeasible",
+   "as_of": "2026-03-31",
+   "question": "Sequential Section 7.11 feasibility of a proposed $5,000M additional senior secured borrowing (cash held constant at incurrence). Dec 31, 2025 test (FY2025 10-K facts): senior secured term loans $3,119M + finance lease liabilities $340M - cash $918M; LTM Consolidated EBITDA $2,400M (scenario). Mar 31, 2026 test (Q1 2026 10-Q facts, hlt-20260331.htm): senior secured term loans $3,119M + finance lease liabilities $332M - cash $564M; LTM Consolidated EBITDA $1,500M (scenario). Section 7.11 cap is 5.00:1.00 at both dates under the Amendment No. 12 credit agreement (d40086dex101.htm). (1) Consolidated Secured Net Debt and maximum additional secured capacity at each date? (2) Is the $5,000M borrowing feasible at Dec 2025? At Mar 2026? (3) Does feasibility flip, and what is the Mar-2026 shortfall?",
+   "filings": [
+    {
+     "role": "credit_agreement",
+     "form": "8-K",
+     "accession_number": "0001193125-26-113998",
+     "primary_document": "d40086dex101.htm"
+    },
+    {
+     "role": "annual_report",
+     "form": "10-K",
+     "accession_number": "0001585689-26-000007",
+     "primary_document": "hlt-20251231.htm"
+    },
+    {
+     "role": "quarterly_report",
+     "form": "10-Q",
+     "accession_number": "0001585689-26-000032",
+     "primary_document": "hlt-20260331.htm"
+    }
+   ],
+   "expected": {
+    "csnd_dec2025_usd": 2541000000.0,
+    "capacity_dec2025_usd": 9459000000.0,
+    "csnd_mar2026_usd": 2887000000.0,
+    "capacity_mar2026_usd": 4613000000.0,
+    "proposed_usd": 5000000000.0,
+    "feasible_dec2025": true,
+    "feasible_mar2026": false,
+    "flips": true,
+    "shortfall_mar2026_usd": 387000000.0
+   },
+   "derivation": "Dec 2025: CSND = 3,119 + 340 - 918 = $2,541M; capacity = 5.00 x 2,400 - 2,541 = $9,459M >= $5,000M feasible. Mar 2026: CSND = 3,119 + 332 - 564 = $2,887M (cash fell $918M -> $564M per 10-Q balance sheet; leases $340M -> $332M); capacity = 5.00 x 1,500 - 2,887 = $4,613M < $5,000M infeasible. Flip = true; Mar shortfall = 5,000 - 4,613 = $387M.",
+   "provenance": [
+    {
+     "doc_role": "credit_agreement",
+     "section": "Section 7.11",
+     "verbatim": "SECTION 7.11 Financial Covenant. The Borrower will not permit the Consolidated Secured Net Leverage Ratio as of the last day of a Test Period to exceed 5.00 to 1.00."
+    },
+    {
+     "doc_role": "quarterly_report",
+     "section": "Note debt table (Mar 31, 2026)",
+     "verbatim": "Senior secured term loan facility with a rate of 5.43%, due 2030"
+    },
+    {
+     "doc_role": "quarterly_report",
+     "section": "Consolidated Balance Sheets (Mar 31, 2026)",
+     "verbatim": "Cash and cash equivalents $ 564 $ 918"
+    }
+   ],
+   "cues": [
+    "Consolidated Secured Net Leverage Ratio",
+    "Finance lease liabilities",
+    "Cash and cash equivalents $ 564"
+   ]
+  },
+  {
+   "id": "vb06_hlt_amendment_chain_sublimits",
+   "tier": 3,
+   "kind": "delta",
+   "subtype": "multi_amendment_chain_delta",
+   "stack_id": "edgar-v10-blind-stack-02",
+   "ticker": "HLT",
+   "title": "Amendment chain No.11 -> No.12: L/C and swingline sublimits double",
+   "as_of": "2026-03-18",
+   "question": "Hilton credit agreement amendment chain: Amendment No. 11 dated Jun 14, 2024 (d833378dex101.htm) -> Amendment No. 12 dated Mar 18, 2026 (d40086dex101.htm; Exhibit A pages are blackline form per Amendment Section 1(a): stricken amounts deleted, double-underlined amounts inserted). Aggregate Revolving Credit Commitments = $2,000M at both dates (scenario; cross-check FY2025 10-K: $1,894M availability after $106M letters of credit). (1) Letter of Credit Sublimit under No. 11 and under No. 12? (2) Swing Line Sublimit under each? (3) Combined fronting capacity (L/C Sublimit + Swing Line Sublimit, each capped at the lesser of its dollar amount and aggregate commitments)? (4) Dollar delta in combined fronting capacity? (5) A new $400M letter-of-credit issuance: feasible under No. 11? Under No. 12? Does feasibility flip?",
+   "filings": [
+    {
+     "role": "amendment",
+     "form": "8-K",
+     "accession_number": "0001193125-24-161665",
+     "primary_document": "d833378dex101.htm"
+    },
+    {
+     "role": "credit_agreement",
+     "form": "8-K",
+     "accession_number": "0001193125-26-113998",
+     "primary_document": "d40086dex101.htm"
+    }
+   ],
+   "expected": {
+    "lc_sublimit_amendment11_usd": 250000000.0,
+    "lc_sublimit_amendment12_usd": 500000000.0,
+    "swingline_amendment11_usd": 100000000.0,
+    "swingline_amendment12_usd": 200000000.0,
+    "combined_fronting_before_usd": 350000000.0,
+    "combined_fronting_after_usd": 700000000.0,
+    "delta_usd": 350000000.0,
+    "lc_need_usd": 400000000.0,
+    "feasible_amendment11": false,
+    "feasible_amendment12": true,
+    "flips": true
+   },
+   "derivation": "No. 11 definitions: L/C Sublimit = lesser of $250M and aggregate revolver ($2,000M) = $250M; Swing Line Sublimit = lesser of $100M and $2,000M = $100M; combined = $350M. No. 12 (blackline: $250M/$100M struck, $500M/$200M inserted): L/C = $500M, swingline = $200M, combined = $700M. Delta = +$350M. $400M LC need: exceeds No. 11 L/C Sublimit ($250M) -> infeasible; within No. 12 ($500M) -> feasible. Flip = true.",
+   "provenance": [
+    {
+     "doc_role": "amendment",
+     "section": "Article I, Letter of Credit Sublimit (No. 11)",
+     "verbatim": "“Letter of Credit Sublimit” means an amount equal to the lesser of (a) $250,000,000 and (b) the aggregate amount of the Revolving Credit Commitments."
+    },
+    {
+     "doc_role": "amendment",
+     "section": "Article I, Swing Line Sublimit (No. 11)",
+     "verbatim": "“Swing Line Sublimit” means an amount equal to the lesser of (a) $100,000,000 and (b) the aggregate amount of the Revolving Credit Commitments."
+    },
+    {
+     "doc_role": "credit_agreement",
+     "section": "Article I, Letter of Credit Sublimit (No. 12 blackline)",
+     "verbatim": "“Letter of Credit Sublimit” means an amount equal to the lesser of (a) $ 250,000,000 500,000,000 and (b) the aggregate amount of the Revolving Credit Commitments."
+    },
+    {
+     "doc_role": "credit_agreement",
+     "section": "Article I, Swing Line Sublimit (No. 12 blackline)",
+     "verbatim": "“Swing Line Sublimit” means an amount equal to the lesser of (a) $ 100,000,000 200,000,000 and (b) the aggregate amount of the Revolving Credit Commitments."
+    }
+   ],
+   "cues": [
+    "Letter of Credit Sublimit",
+    "Swing Line Sublimit",
+    "lesser of (a)"
+   ]
+  }
+ ],
+ "harness_integration": {
+  "target": "evals/eval_v10_slice5.py (standalone Slice-5 runner) and, at wiring time, evals/eval_v9_e2e.py loader pattern (_load_heldout_tasks)",
+  "mapping": "id->id, tier->tier, ticker->ticker, title->title, question->question, kind->mode, filings[]->docs[] (resolve role/accession/primary_document against v10_blind_stacks[stack_id].documents), cues->cues, provenance[].verbatim->provenance[].strings (doc index = position in filings[] after docs/diff_docs ordering), expected->expected, derivation->fallback/verify source (inputs are the scenario numbers stated in question; verify expressions to be authored at wiring from derivation)",
+  "note": "Standalone by design: no edit to evals/edgar_corpus_manifest.json, evals/eval_v9_e2e.py, or qleric/ was made to author this set (zero merge conflicts with parallel v10 slices). Slice-5 wiring merges v10_blind_stacks into the manifest and points the frozen harness at this file."
+ }
+}

@@ -1,0 +1,154 @@
+{
+ "title": "qleric v10 Slice-5 fresh mini-blind stacks: 2 unseen SEC debt stacks in standalone pins (schema-identical to manifest blind_heldout_stacks entries). NOT merged into evals/edgar_corpus_manifest.json until Slice-5 wiring after qleric/ freeze, so parallel slices have zero merge conflicts.",
+ "lock_rule": "Once evals/v10_blind_stacks.json and evals/v10_blind_tasks.json are committed, no changes to qleric/ are allowed before the Slice-5 frozen run. Do not inspect, debug, or tune against these stacks during v10 Slices 1-4. Live blind execution is gated in evals/eval_v10_slice5.py (--live blind refuses without an explicit freeze acknowledgement).",
+ "selection": {
+  "criteria": "Per v10_spec Slice 5: 2 brand-new unseen issuers never opened during Slices 1-4, each with a full base credit agreement (Ex-10.1, >=80 parsed pages) AND a concurrent senior notes indenture (Ex-4.1, >=60 parsed pages) AND a 10-K plus subsequent 10-Q. Diverse archetypes: (1) leveraged HY cruise (tight Section 6.01 baskets, disjunctive Ratio Compliance) and (2) investment-grade hospitality (Section 7.11 secured-net-leverage maintenance covenant, Amendment No. 11 -> No. 12 chain).",
+  "disjointness": "CIKs 0001513761 and 0001585689 verified absent from all 38 distinct CIKs in evals/edgar_corpus_manifest.json (including v9 validation stacks NXST/ETN/MCHP/HGV and dev stacks TALO/EQT/MKSI/LYB) at authoring time; evals/eval_v10_slice5.py hermetic mode re-checks disjointness against the live manifest.",
+  "pins": "SHA-256/bytes over SEC-normalized bytes (single injected bot-mitigation script tag stripped, identical normalization to evals/fetch_edgar_corpus.py). est_pages = qleric-parsed page counts measured at authoring time.",
+  "fetch": "Slice-5 wiring: copy v10_blind_stacks[] into evals/edgar_corpus_manifest.json under a new key and run evals/fetch_edgar_corpus.py (or place normalized bytes at $QLERIC_EDGAR_CACHE/{accession-nodash}_{primary_document})."
+ },
+ "v10_blind_stacks": [
+  {
+   "stack_id": "edgar-v10-blind-stack-01",
+   "issuer": {
+    "ticker": "NCLH",
+    "name": "Norwegian Cruise Line Holdings Ltd.",
+    "cik": "0001513761"
+   },
+   "notes": "Seventh Amended and Restated Credit Agreement dated Jan 22, 2025 (NCL Corporation Ltd. borrower, JPMorgan agent; 198pp parsed) concurrent with 6.750% Senior Notes due 2032 indenture dated Jan 22, 2025 (NCL Corporation Ltd. issuer, U.S. Bank trustee; 108pp). Amendment doc = Incremental Assumption and Amendment No. 3 dated Oct 15, 2026 (233pp, conformed-copy form) from the accession that also filed the 8.750% Senior Notes due 2031 indenture (same-day Oct-2026 stack; NEXTGEN ship-facility exhibits in the Oct 30, 2026 accession are subsidiary export-credit facilities and are intentionally not pinned). v10 SLICE-5 MINI-BLIND: locked in standalone evals/v10_blind_stacks.json; never opened during v10 Slices 1-4; do not inspect/debug/tune against until qleric/ is frozen.",
+   "documents": [
+    {
+     "role": "credit_agreement",
+     "form": "8-K",
+     "accession_number": "0001104659-25-005241",
+     "primary_document": "tm253997d1_ex10-1.htm",
+     "url": "https://www.sec.gov/Archives/edgar/data/1513761/000110465925005241/tm253997d1_ex10-1.htm",
+     "filed_date": "2025-01-22",
+     "sha256": "dd7a825492232bbc4c3233e69abe6841ecba1735438c7f71842345c66f700688",
+     "bytes": 1199567,
+     "est_pages": 198
+    },
+    {
+     "role": "senior_notes_indenture",
+     "form": "8-K",
+     "accession_number": "0001104659-25-005241",
+     "primary_document": "tm253997d1_ex4-1.htm",
+     "url": "https://www.sec.gov/Archives/edgar/data/1513761/000110465925005241/tm253997d1_ex4-1.htm",
+     "filed_date": "2025-01-22",
+     "sha256": "eeebc0cb16b93627f37f60fa530b6dc2d7c0663ab4e36340321b1674a9c69f17",
+     "bytes": 653747,
+     "est_pages": 108
+    },
+    {
+     "role": "amendment",
+     "form": "8-K",
+     "accession_number": "0001104659-26-116254",
+     "primary_document": "tm2627514d1_ex10-1.htm",
+     "url": "https://www.sec.gov/Archives/edgar/data/1513761/000110465926116254/tm2627514d1_ex10-1.htm",
+     "filed_date": "2026-10-15",
+     "sha256": "f666895996a1d0e17f5e9eeda2edd2e4082db200d1a5536ab7ce6d21306bd6b5",
+     "bytes": 1370701,
+     "est_pages": 233
+    },
+    {
+     "role": "annual_report",
+     "form": "10-K",
+     "accession_number": "0001104659-26-022067",
+     "primary_document": "nclh-20251231x10k.htm",
+     "url": "https://www.sec.gov/Archives/edgar/data/1513761/000110465926022067/nclh-20251231x10k.htm",
+     "filed_date": "2026-03-02",
+     "sha256": "fd8ec256d840edd65065f650147eee1139a04c579b14ebb0b5d63d6144524908",
+     "bytes": 3670846,
+     "est_pages": 124,
+     "report_date": "2025-12-31"
+    },
+    {
+     "role": "quarterly_report",
+     "form": "10-Q",
+     "accession_number": "0001104659-26-054833",
+     "primary_document": "nclh-20260331x10q.htm",
+     "url": "https://www.sec.gov/Archives/edgar/data/1513761/000110465926054833/nclh-20260331x10q.htm",
+     "filed_date": "2026-05-04",
+     "sha256": "0c286faf24d5b8ba28b69803109db17d0d129914798f6f9ee93fed0694ce9fb0",
+     "bytes": 1736848,
+     "est_pages": 44,
+     "report_date": "2026-03-31"
+    }
+   ],
+   "accession_number": "0001104659-25-005241",
+   "url": "https://www.sec.gov/Archives/edgar/data/1513761/000110465925005241/tm253997d1_ex10-1.htm",
+   "sha256": "dd7a825492232bbc4c3233e69abe6841ecba1735438c7f71842345c66f700688"
+  },
+  {
+   "stack_id": "edgar-v10-blind-stack-02",
+   "issuer": {
+    "ticker": "HLT",
+    "name": "Hilton Worldwide Holdings Inc.",
+    "cik": "0001585689"
+   },
+   "notes": "Credit Agreement dated Oct 25, 2013 as amended by Amendment No. 12 dated Mar 18, 2026 (257pp parsed, Exhibit A blackline/conformed pages; refinancing revolver + increased L/C and swingline sublimits) and Amendment No. 11 dated Jun 14, 2024 (249pp) pinned for the amendment-chain task; senior notes indenture dated Dec 10, 2025 (Hilton Domestic Operating Company Inc. issuer, Wilmington Trust trustee; 118pp) filed Dec 11, 2025. v10 SLICE-5 MINI-BLIND: locked in standalone evals/v10_blind_stacks.json; never opened during v10 Slices 1-4; do not inspect/debug/tune against until qleric/ is frozen.",
+   "documents": [
+    {
+     "role": "credit_agreement",
+     "form": "8-K",
+     "accession_number": "0001193125-26-113998",
+     "primary_document": "d40086dex101.htm",
+     "url": "https://www.sec.gov/Archives/edgar/data/1585689/000119312526113998/d40086dex101.htm",
+     "filed_date": "2026-03-18",
+     "sha256": "777fba2641e1d65c8f524de65d7d8393d95be9c6de0b277b0da8f42d3c4f6515",
+     "bytes": 1436462,
+     "est_pages": 257
+    },
+    {
+     "role": "senior_notes_indenture",
+     "form": "8-K",
+     "accession_number": "0001193125-25-315917",
+     "primary_document": "d82776dex41.htm",
+     "url": "https://www.sec.gov/Archives/edgar/data/1585689/000119312525315917/d82776dex41.htm",
+     "filed_date": "2025-12-11",
+     "sha256": "296bef31f74e45de8bf2f69e100ad60f35974f83928a11a9394c53b358037795",
+     "bytes": 730089,
+     "est_pages": 118
+    },
+    {
+     "role": "amendment",
+     "form": "8-K",
+     "accession_number": "0001193125-24-161665",
+     "primary_document": "d833378dex101.htm",
+     "url": "https://www.sec.gov/Archives/edgar/data/1585689/000119312524161665/d833378dex101.htm",
+     "filed_date": "2024-06-14",
+     "sha256": "40e2cad816666ac6abac49d31f0f1f486799a65eb994803ee83e614bb421e237",
+     "bytes": 1321273,
+     "est_pages": 249
+    },
+    {
+     "role": "annual_report",
+     "form": "10-K",
+     "accession_number": "0001585689-26-000007",
+     "primary_document": "hlt-20251231.htm",
+     "url": "https://www.sec.gov/Archives/edgar/data/1585689/000158568926000007/hlt-20251231.htm",
+     "filed_date": "2026-02-11",
+     "sha256": "c8d441b8b703dbcc7ca75a5bef7f132616f7cb66a59e63e68b80f2a65de244d4",
+     "bytes": 2543868,
+     "est_pages": 108,
+     "report_date": "2025-12-31"
+    },
+    {
+     "role": "quarterly_report",
+     "form": "10-Q",
+     "accession_number": "0001585689-26-000032",
+     "primary_document": "hlt-20260331.htm",
+     "url": "https://www.sec.gov/Archives/edgar/data/1585689/000158568926000032/hlt-20260331.htm",
+     "filed_date": "2026-04-28",
+     "sha256": "420ffdc76a55302c957bf46622b7b7159b88489600d6481321a9e98f74fb4321",
+     "bytes": 846874,
+     "est_pages": 29,
+     "report_date": "2026-03-31"
+    }
+   ],
+   "accession_number": "0001193125-26-113998",
+   "url": "https://www.sec.gov/Archives/edgar/data/1585689/000119312526113998/d40086dex101.htm",
+   "sha256": "777fba2641e1d65c8f524de65d7d8393d95be9c6de0b277b0da8f42d3c4f6515"
+  }
+ ]
+}

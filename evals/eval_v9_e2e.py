@@ -370,13 +370,14 @@ def _tasks() -> list[dict[str, Any]]:
 
 _FORBIDDEN_IR_KEYS = ("programs", "facts", "calls", "rule_program", "program")
 _HELDOUT_JSON = ROOT / "evals" / "heldout_tasks.json"
+_V10_BLIND_TASKS_JSON = ROOT / "evals" / "v10_blind_tasks.json"
+_V10_BLIND_STACKS_JSON = ROOT / "evals" / "v10_blind_stacks.json"
 
 
-def _load_heldout_tasks() -> list[dict[str, Any]]:
-    """Load Slice-4 locked blind held-out tasks from ``evals/heldout_tasks.json``."""
-    if not _HELDOUT_JSON.is_file():
+def _load_json_tasks(path: Path, *, src: str, split_name: str) -> list[dict[str, Any]]:
+    if not path.is_file():
         return []
-    raw = json.loads(_HELDOUT_JSON.read_text(encoding="utf-8"))
+    raw = json.loads(path.read_text(encoding="utf-8"))
     out: list[dict[str, Any]] = []
     for item in raw.get("tasks") or []:
         filings = list(item.get("filings") or [])
@@ -386,7 +387,7 @@ def _load_heldout_tasks() -> list[dict[str, Any]]:
         diff_docs: list[dict[str, Any]] = []
         for f in filings:
             spec = {
-                "src": "blind_stack",
+                "src": src,
                 "stack_id": item["stack_id"],
                 "role": f["role"],
                 "accession_number": f.get("accession_number"),
@@ -423,9 +424,19 @@ def _load_heldout_tasks() -> list[dict[str, Any]]:
             expected=dict(item.get("expected") or {}),
             fallback=str(item.get("derivation") or ""),
             needs_programs=any(sp["role"] in _INSTRUMENT_ROLES for sp in ordered),
-            split="heldout",
+            split=split_name,
         ))
     return out
+
+
+def _load_heldout_tasks() -> list[dict[str, Any]]:
+    """Load v9 held-out (v10 validation) tasks from ``evals/heldout_tasks.json``."""
+    return _load_json_tasks(_HELDOUT_JSON, src="blind_stack", split_name="heldout")
+
+
+def _load_v10_blind_tasks() -> list[dict[str, Any]]:
+    """Load v10 Slice-5 fresh mini-blind tasks from ``evals/v10_blind_tasks.json``."""
+    return _load_json_tasks(_V10_BLIND_TASKS_JSON, src="v10_blind_stack", split_name="v10_blind")
 
 
 def _all_tasks(split: str) -> list[dict[str, Any]]:
@@ -433,6 +444,8 @@ def _all_tasks(split: str) -> list[dict[str, Any]]:
         return _tasks()
     if split == "heldout":
         return _load_heldout_tasks()
+    if split == "v10_blind":
+        return _load_v10_blind_tasks()
     return _tasks() + _load_heldout_tasks()
 
 
@@ -445,8 +458,12 @@ def _cache() -> Path:
 
 
 def _manifest() -> dict[str, Any]:
-    return json.loads((ROOT / "evals" / "edgar_corpus_manifest.json")
-                      .read_text(encoding="utf-8"))
+    man = json.loads((ROOT / "evals" / "edgar_corpus_manifest.json")
+                     .read_text(encoding="utf-8"))
+    if _V10_BLIND_STACKS_JSON.is_file():
+        v10_raw = json.loads(_V10_BLIND_STACKS_JSON.read_text(encoding="utf-8"))
+        man["v10_blind_stacks"] = list(v10_raw.get("v10_blind_stacks") or [])
+    return man
 
 
 def _cache_path(url: str) -> Path:
@@ -455,8 +472,9 @@ def _cache_path(url: str) -> Path:
 
 
 def _resolve_doc(spec: Mapping[str, Any], man: dict[str, Any]) -> Path | None:
-    if spec["src"] in ("stack", "blind_stack"):
-        sec_key = "blind_heldout_stacks" if spec["src"] == "blind_stack" else "debt_stacks"
+    if spec["src"] in ("stack", "blind_stack", "v10_blind_stack"):
+        sec_key = ("v10_blind_stacks" if spec["src"] == "v10_blind_stack"
+                   else ("blind_heldout_stacks" if spec["src"] == "blind_stack" else "debt_stacks"))
         for stack in man.get(sec_key) or []:
             if stack.get("stack_id") != spec["stack_id"]:
                 continue
@@ -478,7 +496,7 @@ def _resolve_doc(spec: Mapping[str, Any], man: dict[str, Any]) -> Path | None:
 
 
 def _doc_label(spec: Mapping[str, Any]) -> str:
-    if spec["src"] in ("stack", "blind_stack"):
+    if spec["src"] in ("stack", "blind_stack", "v10_blind_stack"):
         return f"{spec['stack_id']}/{spec['role']}"
     return f"{spec['pair_id']}/{spec['side']}"
 
@@ -756,7 +774,7 @@ _RAW_SCHEMA = (
 
 def _task_answer_schema(task: Mapping[str, Any]) -> str:
     """Symmetric per-task JSON output schema (keys + types ONLY, zero values)."""
-    if task.get("split") != "heldout":
+    if task.get("split") not in ("heldout", "v10_blind"):
         return _RAW_SCHEMA
     shape: dict[str, Any] = {}
     for k, v in (task.get("expected") or {}).items():
@@ -1344,7 +1362,7 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str, *
     context_chars = 0
 
     # Periodic-only dev flip task (needs_programs=False): extract straight from keyless states.
-    if not task.get("needs_programs", True) and task.get("split") != "heldout":
+    if not task.get("needs_programs", True) and task.get("split") not in ("heldout", "v10_blind"):
         ans = _extract_answer(task, outputs_by_ref, states)
         return {"answer": ans, "compile_ok": compile_ok, "facts_bound": bool(facts_bound),
                 "tool_valid": bool(facts_bound), "fab": 0,
@@ -1366,7 +1384,7 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str, *
     all_paths = list(doc_paths.values())
     all_doc_ids = list(doc_paths.keys())
     ans_schema = _task_answer_schema(task)
-    is_heldout = task.get("split") == "heldout"
+    is_heldout = task.get("split") in ("heldout", "v10_blind")
     summaries = "\n".join(f"[{ref.upper()}]\n{_state_summary(st)}"
                           for ref, st in states.items())
     stmt_rows = _compact_statement_rows(states.get("after") or states["before"],
@@ -1692,7 +1710,7 @@ def _filter_tasks(tasks: list[dict[str, Any]], tier: str, only: set[str],
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="v9/v10 end-to-end raw-HTML benchmark")
-    ap.add_argument("--split", choices=["dev", "heldout", "all"], default="dev")
+    ap.add_argument("--split", choices=["dev", "heldout", "v10_blind", "all"], default="dev")
     ap.add_argument("--tier", choices=["1", "2", "3", "all"], default="all")
     ap.add_argument("--arm", choices=["A", "B", "C", "BC", "all"], default="all",
                     help="live arm(s): A raw flagship, B/C flagship/small + qleric mcp, BC both MCP arms")
