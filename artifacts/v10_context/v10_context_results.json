@@ -1,0 +1,868 @@
+{
+  "summary": {
+    "split": "heldout",
+    "compile_mode": "lazy",
+    "tier": "all",
+    "n": 12,
+    "fab": 6,
+    "max_context_chars": 5926,
+    "wall_s": 657.77,
+    "median_solve_ms": 0.0,
+    "arm_a_cost_usd": 0.0,
+    "arm_b_cost_usd": 0.491474,
+    "arm_c_cost_usd": 0.037891,
+    "stage_waterfall": {
+      "B": {
+        "compile_ok": 12,
+        "facts_bound": 12,
+        "tool_valid": 12,
+        "answer_ok": 10
+      },
+      "C": {
+        "compile_ok": 12,
+        "facts_bound": 12,
+        "tool_valid": 12,
+        "answer_ok": 6
+      }
+    },
+    "tier_acc": {
+      "B": {
+        "T1": 1.0,
+        "T2": 0.75,
+        "T3": 0.75
+      },
+      "C": {
+        "T1": 0.75,
+        "T2": 0.5,
+        "T3": 0.25
+      }
+    },
+    "arm_b_acc": 0.8333,
+    "arm_c_acc": 0.5
+  },
+  "tasks": [
+    {
+      "id": "vh01_nxst_derived_caps",
+      "tier": 1,
+      "ticker": "NXST",
+      "mode": "stack",
+      "arms": {
+        "B": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "credit_ebitda_usd": "1500000000",
+            "indenture_ebitda_usd": "1650000000",
+            "allowed_synergy_credit_usd": "450000000",
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 0,
+          "cost_usd": 0.052189,
+          "compile_s": 2.399,
+          "solve_ms": 2.57,
+          "wall_s": 36.134,
+          "context_chars": 5924,
+          "compile_log": [],
+          "diff_mode": "none"
+        },
+        "C": {
+          "verdict": "FAIL",
+          "failures": [
+            "credit_ebitda_usd: got='1600000000' want=1500000000.0",
+            "allowed_synergy_credit_usd: got='600000000' want=450000000.0"
+          ],
+          "answer": {
+            "credit_ebitda_usd": "1600000000",
+            "indenture_ebitda_usd": "1650000000",
+            "allowed_synergy_credit_usd": "600000000",
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": false,
+          "fab": 0,
+          "cost_usd": 0.001749,
+          "compile_s": 0.0,
+          "solve_ms": 0.0,
+          "wall_s": 17.796,
+          "context_chars": 5922,
+          "compile_log": [],
+          "diff_mode": "none"
+        }
+      },
+      "arm_b": "PASS",
+      "arm_b_failures": [],
+      "arm_c": "FAIL",
+      "arm_c_failures": [
+        "credit_ebitda_usd: got='1600000000' want=1500000000.0",
+        "allowed_synergy_credit_usd: got='600000000' want=450000000.0"
+      ]
+    },
+    {
+      "id": "vh02_etn_springing_leverage",
+      "tier": 1,
+      "ticker": "ETN",
+      "mode": "stack",
+      "arms": {
+        "B": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "consolidated_debt_usd": 9895000000,
+            "adjusted_consolidated_net_worth_usd": 19630000000,
+            "consolidated_capitalization_usd": 29525000000,
+            "leverage_ratio": 0.33513971,
+            "compliant_if_sprung": true,
+            "max_additional_debt_usd": 26560714285,
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 0,
+          "cost_usd": 0.029481,
+          "compile_s": 0.767,
+          "solve_ms": 0.0,
+          "wall_s": 33.156,
+          "context_chars": 5924,
+          "compile_log": [],
+          "diff_mode": "none"
+        },
+        "C": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "consolidated_debt_usd": "9895000000",
+            "adjusted_consolidated_net_worth_usd": "19630000000",
+            "consolidated_capitalization_usd": "29525000000",
+            "leverage_ratio": 0.3353,
+            "compliant_if_sprung": true,
+            "max_additional_debt_usd": "26439285714",
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 0,
+          "cost_usd": 0.004157,
+          "compile_s": 0.0,
+          "solve_ms": 0.0,
+          "wall_s": 30.168,
+          "context_chars": 5924,
+          "compile_log": [],
+          "diff_mode": "none"
+        }
+      },
+      "arm_b": "PASS",
+      "arm_b_failures": [],
+      "arm_c": "PASS",
+      "arm_c_failures": []
+    },
+    {
+      "id": "vh03_mchp_converts_governance",
+      "tier": 1,
+      "ticker": "MCHP",
+      "mode": "consent",
+      "arms": {
+        "B": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "conversion_price_usd": 121.83829621326576,
+            "shares_on_full_conversion": 10259500,
+            "required_threshold_pct": 100.0,
+            "section_id": "10.02(d)",
+            "status": "OK",
+            "article_9_supplies_threshold": false
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 0,
+          "cost_usd": 0.017982,
+          "compile_s": 0.617,
+          "solve_ms": 0.0,
+          "wall_s": 7.095,
+          "context_chars": 5924,
+          "compile_log": [],
+          "diff_mode": "none"
+        },
+        "C": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "conversion_price_usd": "121.838298",
+            "shares_on_full_conversion": 10259500,
+            "required_threshold_pct": 100.0,
+            "section_id": "10.02",
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 0,
+          "cost_usd": 0.001085,
+          "compile_s": 0.0,
+          "solve_ms": 0.0,
+          "wall_s": 7.444,
+          "context_chars": 5924,
+          "compile_log": [],
+          "diff_mode": "none"
+        }
+      },
+      "arm_b": "PASS",
+      "arm_b_failures": [],
+      "arm_c": "PASS",
+      "arm_c_failures": []
+    },
+    {
+      "id": "vh04_hgv_incurrence_capacity",
+      "tier": 1,
+      "ticker": "HGV",
+      "mode": "stack",
+      "arms": {
+        "B": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "capacity_fccr_usd": 830188679,
+            "capacity_total_debt_ratio_usd": 900000000,
+            "stack_max_capacity_usd": 830188679,
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 0,
+          "cost_usd": 0.025876,
+          "compile_s": 1.242,
+          "solve_ms": 0.0,
+          "wall_s": 33.306,
+          "context_chars": 5924,
+          "compile_log": [],
+          "diff_mode": "none"
+        },
+        "C": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "capacity_fccr_usd": "830188679.245283",
+            "capacity_total_debt_ratio_usd": "900000000",
+            "stack_max_capacity_usd": "830188679.245283",
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 0,
+          "cost_usd": 0.003698,
+          "compile_s": 0.0,
+          "solve_ms": 2.434,
+          "wall_s": 23.583,
+          "context_chars": 5924,
+          "compile_log": [],
+          "diff_mode": "none"
+        }
+      },
+      "arm_b": "PASS",
+      "arm_b_failures": [],
+      "arm_c": "PASS",
+      "arm_c_failures": []
+    },
+    {
+      "id": "vh05_nxst_bottleneck",
+      "tier": 2,
+      "ticker": "NXST",
+      "mode": "stack",
+      "arms": {
+        "B": {
+          "verdict": "FAIL",
+          "failures": [
+            "indenture_total_leverage_capacity_usd: got=5469000000 want=5189000000.0"
+          ],
+          "answer": {
+            "credit_capacity_usd": 2633000000,
+            "indenture_total_leverage_capacity_usd": 5469000000,
+            "indenture_credit_facility_basket_remaining_usd": 12353000000,
+            "stack_max_capacity_usd": 2633000000,
+            "binding_instrument_id": "NXST_credit_agreement",
+            "binding_basket_id": "7.02(b)(1)",
+            "target_usd": 3000000000,
+            "target_feasible": false,
+            "shortfall_credit_usd": 367000000,
+            "shortfall_indenture_usd": 0,
+            "status": "OK",
+            "calculation_notes": "For the specified incurrence routes, the credit agreement permits $2,633,000,000: 4.00 times $1,500,000,000 less $3,367,000,000 of existing first-lien net debt, with the entire new commitment deemed drawn. The indenture total-leverage route permits $5,469,000,000: 7.00 times $1,650,000,000 less $6,081,000,000 of existing total net debt. The indenture Credit Facility basket has a $16,000,000,000 cap and $12,353,000,000 remaining assuming the supplied $3,647,000,000 of facility principal is all outstanding usage charged to that basket, with no additional usage. The indenture routes do not add to the credit agreement's capacity: the same debt must comply with both instruments. The $3,000,000,000 target clears the indenture total-leverage test but exceeds the credit agreement's capacity by $367,000,000."
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": false,
+          "fab": 0,
+          "cost_usd": 0.045806,
+          "compile_s": 0.279,
+          "solve_ms": 0.0,
+          "wall_s": 38.48,
+          "context_chars": 5926,
+          "compile_log": [],
+          "diff_mode": "none"
+        },
+        "C": {
+          "verdict": "FAIL",
+          "failures": [
+            "indenture_credit_facility_basket_remaining_usd: got='5103000000' want=12353000000.0"
+          ],
+          "answer": {
+            "credit_capacity_usd": "2633000000",
+            "indenture_total_leverage_capacity_usd": "5189000000",
+            "indenture_credit_facility_basket_remaining_usd": "5103000000",
+            "stack_max_capacity_usd": "2633000000",
+            "binding_instrument_id": "NXST_credit_agreement",
+            "binding_basket_id": "Section 7.02(b)(1)",
+            "target_usd": "3000000000",
+            "target_feasible": false,
+            "shortfall_credit_usd": "367000000",
+            "shortfall_indenture_usd": "0",
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": false,
+          "fab": 0,
+          "cost_usd": 0.006845,
+          "compile_s": 0.0,
+          "solve_ms": 0.0,
+          "wall_s": 46.324,
+          "context_chars": 5926,
+          "compile_log": [],
+          "diff_mode": "none"
+        }
+      },
+      "arm_b": "FAIL",
+      "arm_b_failures": [
+        "indenture_total_leverage_capacity_usd: got=5469000000 want=5189000000.0"
+      ],
+      "arm_c": "FAIL",
+      "arm_c_failures": [
+        "indenture_credit_facility_basket_remaining_usd: got='5103000000' want=12353000000.0"
+      ]
+    },
+    {
+      "id": "vh06_etn_propagation_flip",
+      "tier": 2,
+      "ticker": "ETN",
+      "mode": "delta",
+      "arms": {
+        "B": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "basket_dec2025_usd": 1963000000,
+            "basket_mar2026_usd": 1992500000,
+            "proposed_usd": 1980000000,
+            "feasible_dec2025": false,
+            "feasible_mar2026": true,
+            "flips": true,
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 3,
+          "cost_usd": 0.053152,
+          "compile_s": 0.0,
+          "solve_ms": 2.297,
+          "wall_s": 33.757,
+          "context_chars": 5924,
+          "compile_log": [],
+          "diff_mode": "diff"
+        },
+        "C": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "basket_dec2025_usd": "1963000000",
+            "basket_mar2026_usd": "1992500000",
+            "proposed_usd": "1980000000",
+            "feasible_dec2025": false,
+            "feasible_mar2026": true,
+            "flips": true,
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 1,
+          "cost_usd": 0.003677,
+          "compile_s": 0.0,
+          "solve_ms": 0.192,
+          "wall_s": 23.18,
+          "context_chars": 5924,
+          "compile_log": [],
+          "diff_mode": "diff"
+        }
+      },
+      "arm_b": "PASS",
+      "arm_b_failures": [],
+      "arm_c": "PASS",
+      "arm_c_failures": []
+    },
+    {
+      "id": "vh07_hgv_consent_bypass",
+      "tier": 2,
+      "ticker": "HGV",
+      "mode": "consent",
+      "arms": {
+        "B": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "thresholds_pct": {
+              "A_indenture_maturity_coupon": 100.0,
+              "B_indenture_collateral_release": 66.7,
+              "C_credit_leverage_cap_edit": 50.1,
+              "D_credit_margin_cut": 100.0
+            },
+            "max_threshold_pct": 100.0,
+            "elevated_gates": [
+              "A \u2014 Indenture \u00a79.02(b)\u2013(c): Each affected holder must consent to the maturity extension and coupon cut.",
+              "B \u2014 Indenture \u00a79.02, collateral-release paragraph: At least 66\u2154% of the aggregate principal amount of outstanding notes must consent to an amendment or waiver releasing liens on all or substantially all collateral, unless the release is already permitted under the indenture and security documents.",
+              "C \u2014 Credit agreement \u00a7\u00a77.11(b) and 10.01(g): The cap edit requires Required Revolving Credit Lenders (more than 50% of the applicable revolving exposure and unused commitments), not Required Lenders across all facilities.",
+              "D \u2014 Credit agreement \u00a710.01(c): Each lender holding an affected Term Loan B loan must consent to the margin cut.",
+              "Exit consent \u2014 Indenture \u00a79.02 permits consents obtained in connection with a tender offer, but a tender cannot bypass either A\u2019s each-affected-holder requirement or B\u2019s 66\u2154% threshold."
+            ],
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 0,
+          "cost_usd": 0.051176,
+          "compile_s": 1.625,
+          "solve_ms": 0.0,
+          "wall_s": 24.387,
+          "context_chars": 5924,
+          "compile_log": [],
+          "diff_mode": "none"
+        },
+        "C": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "thresholds_pct": {
+              "A_indenture_maturity_coupon": "100.0",
+              "B_indenture_collateral_release": "66.7",
+              "C_credit_leverage_cap_edit": "50.1",
+              "D_credit_margin_cut": "100.0"
+            },
+            "max_threshold_pct": "100.0",
+            "elevated_gates": [
+              "A \u2014 Indenture \u00a79.02: each affected Holder must consent to extending maturity or reducing the interest rate/payment terms.",
+              "B \u2014 Indenture \u00a79.02: at least 66-2/3% consent is required to release Liens on all or substantially all Collateral.",
+              "C \u2014 Credit Agreement \u00a7\u00a77.11(b) and 10.01: Required Revolving Credit Lenders must consent to changing the financial covenant level.",
+              "D \u2014 Credit Agreement \u00a710.01: each affected Lender must consent to reducing its interest rate/margin.",
+              "Exit-consent tender offer: cannot bypass A\u2019s each-affected-Holder protection; tender-offer consents count toward B\u2019s 66-2/3% threshold, so B can be approved if that threshold is obtained."
+            ],
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 0,
+          "cost_usd": 0.002325,
+          "compile_s": 0.0,
+          "solve_ms": 0.0,
+          "wall_s": 15.298,
+          "context_chars": 5924,
+          "compile_log": [],
+          "diff_mode": "none"
+        }
+      },
+      "arm_b": "PASS",
+      "arm_b_failures": [],
+      "arm_c": "PASS",
+      "arm_c_failures": []
+    },
+    {
+      "id": "vh08_mchp_minimal_amend",
+      "tier": 2,
+      "ticker": "MCHP",
+      "mode": "amend",
+      "arms": {
+        "B": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "edit_kind": "ratio_relaxation",
+            "target_section": "6.07(m)(ii) \u2014 maximum pro forma Total Leverage Ratio",
+            "old_value": 3.5,
+            "new_value": 4.529230769230769,
+            "exact_min_new_value": 4.529230769230769,
+            "consent_threshold_pct": 50.0,
+            "verified_pro_forma_leverage": 4.529230769230769,
+            "protected_invariant_holds": true,
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 0,
+          "cost_usd": 0.057185,
+          "compile_s": 0.769,
+          "solve_ms": 0.0,
+          "wall_s": 28.028,
+          "context_chars": 5924,
+          "compile_log": [],
+          "diff_mode": "none"
+        },
+        "C": {
+          "verdict": "FAIL",
+          "failures": [
+            "edit_kind: got='SOLVE_UNDERSPECIFIED' want='ratio_relaxation'",
+            "target_section: got='SOLVE_UNDERSPECIFIED' want='Section 6.07(m)'",
+            "old_value: got='0' want=3.5",
+            "new_value: got='0' want=4.53",
+            "exact_min_new_value: got='0' want=4.5292",
+            "consent_threshold_pct: got='0' want=50.1",
+            "verified_pro_forma_leverage: got='0' want=4.5292",
+            "protected_invariant_holds: got=False want=True"
+          ],
+          "answer": {
+            "edit_kind": "SOLVE_UNDERSPECIFIED",
+            "target_section": "SOLVE_UNDERSPECIFIED",
+            "old_value": "0",
+            "new_value": "0",
+            "exact_min_new_value": "0",
+            "consent_threshold_pct": "0",
+            "verified_pro_forma_leverage": "0",
+            "protected_invariant_holds": false,
+            "status": "SOLVE_UNDERSPECIFIED"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": false,
+          "fab": 0,
+          "cost_usd": 0.004125,
+          "compile_s": 0.0,
+          "solve_ms": 0.0,
+          "wall_s": 31.709,
+          "context_chars": 5924,
+          "compile_log": [],
+          "diff_mode": "none"
+        }
+      },
+      "arm_b": "PASS",
+      "arm_b_failures": [],
+      "arm_c": "FAIL",
+      "arm_c_failures": [
+        "edit_kind: got='SOLVE_UNDERSPECIFIED' want='ratio_relaxation'",
+        "target_section: got='SOLVE_UNDERSPECIFIED' want='Section 6.07(m)'",
+        "old_value: got='0' want=3.5",
+        "new_value: got='0' want=4.53",
+        "exact_min_new_value: got='0' want=4.5292",
+        "consent_threshold_pct: got='0' want=50.1",
+        "verified_pro_forma_leverage: got='0' want=4.5292",
+        "protected_invariant_holds: got=False want=True"
+      ]
+    },
+    {
+      "id": "vh09_hgv_amendment_chain_delta",
+      "tier": 3,
+      "ticker": "HGV",
+      "mode": "delta",
+      "arms": {
+        "B": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "cap_amendment4": 3.25,
+            "cap_amendment8": 4.25,
+            "max_fl_net_debt_amendment4_usd": 2600000000,
+            "max_fl_net_debt_amendment8_usd": 3400000000,
+            "headroom_amendment4_usd": -100000000,
+            "headroom_amendment8_usd": 700000000,
+            "manufactured_capacity_usd": 800000000,
+            "verdict_flips": true,
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 2,
+          "cost_usd": 0.043372,
+          "compile_s": 0.006,
+          "solve_ms": 3.022,
+          "wall_s": 36.301,
+          "context_chars": 5922,
+          "compile_log": [],
+          "diff_mode": "diff"
+        },
+        "C": {
+          "verdict": "FAIL",
+          "failures": [
+            "cap_amendment4: got='3.25' want=3.25",
+            "cap_amendment8: got='4.25' want=4.25"
+          ],
+          "answer": {
+            "cap_amendment4": "3.25",
+            "cap_amendment8": "4.25",
+            "max_fl_net_debt_amendment4_usd": "2600000000",
+            "max_fl_net_debt_amendment8_usd": "3400000000",
+            "headroom_amendment4_usd": "-100000000",
+            "headroom_amendment8_usd": "700000000",
+            "manufactured_capacity_usd": "800000000",
+            "verdict_flips": true,
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": false,
+          "fab": 0,
+          "cost_usd": 0.000928,
+          "compile_s": 0.0,
+          "solve_ms": 0.0,
+          "wall_s": 7.451,
+          "context_chars": 5805,
+          "compile_log": [],
+          "diff_mode": "diff"
+        }
+      },
+      "arm_b": "PASS",
+      "arm_b_failures": [],
+      "arm_c": "FAIL",
+      "arm_c_failures": [
+        "cap_amendment4: got='3.25' want=3.25",
+        "cap_amendment8: got='4.25' want=4.25"
+      ]
+    },
+    {
+      "id": "vh10_nxst_retroactive_proforma_flip",
+      "tier": 3,
+      "ticker": "NXST",
+      "mode": "delta",
+      "arms": {
+        "B": {
+          "verdict": "FAIL",
+          "failures": [
+            "proforma_capacity_usd: got=0 want=-4307000000.0"
+          ],
+          "answer": {
+            "dec2025_fl_net_debt_usd": 3367000000,
+            "dec2025_flnlr": 3.206666666666667,
+            "dec2025_capacity_usd": 833000000,
+            "proforma_fl_net_debt_usd": 8507000000,
+            "proforma_flnlr": 8.101904761904763,
+            "proforma_capacity_usd": 0,
+            "target_500m_feasible_dec2025": true,
+            "target_500m_feasible_proforma": false,
+            "flips": true,
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": false,
+          "fab": 0,
+          "cost_usd": 0.059084,
+          "compile_s": 0.049,
+          "solve_ms": 0.0,
+          "wall_s": 43.279,
+          "context_chars": 5926,
+          "compile_log": [],
+          "diff_mode": "diff"
+        },
+        "C": {
+          "verdict": "FAIL",
+          "failures": [
+            "dec2025_flnlr: got='3.2066666667' want=3.2067",
+            "proforma_flnlr: got='8.1114285714' want=8.1019",
+            "proforma_capacity_usd: got='0' want=-4307000000.0"
+          ],
+          "answer": {
+            "dec2025_fl_net_debt_usd": "3367000000",
+            "dec2025_flnlr": "3.2066666667",
+            "dec2025_capacity_usd": "833000000",
+            "proforma_fl_net_debt_usd": "8517000000",
+            "proforma_flnlr": "8.1114285714",
+            "proforma_capacity_usd": "0",
+            "target_500m_feasible_dec2025": true,
+            "target_500m_feasible_proforma": false,
+            "flips": true,
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": false,
+          "fab": 0,
+          "cost_usd": 0.00428,
+          "compile_s": 0.0,
+          "solve_ms": 0.0,
+          "wall_s": 43.809,
+          "context_chars": 5926,
+          "compile_log": [],
+          "diff_mode": "diff"
+        }
+      },
+      "arm_b": "FAIL",
+      "arm_b_failures": [
+        "proforma_capacity_usd: got=0 want=-4307000000.0"
+      ],
+      "arm_c": "FAIL",
+      "arm_c_failures": [
+        "dec2025_flnlr: got='3.2066666667' want=3.2067",
+        "proforma_flnlr: got='8.1114285714' want=8.1019",
+        "proforma_capacity_usd: got='0' want=-4307000000.0"
+      ]
+    },
+    {
+      "id": "vh11_etn_foreign_eur_series",
+      "tier": 3,
+      "ticker": "ETN",
+      "mode": "stack",
+      "arms": {
+        "B": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "series_issuer": "Eaton Capital Unlimited Company",
+            "issuer_jurisdiction": "Ireland (Irish public unlimited company)",
+            "parent": "Eaton Corporation plc",
+            "series_currency": "EUR",
+            "cnta_usd": 7786000000,
+            "principal_property_threshold_usd": 77860000,
+            "is_principal_property": true,
+            "status": "OK",
+            "guarantee_and_ranking": "The notes are senior unsecured obligations of Eaton Capital Unlimited Company and rank equally in right of payment with its other unsecured and unsubordinated debt. Eaton Corporation plc and the subsidiary guarantors, including Eaton Corporation, jointly and severally, irrevocably and unconditionally guarantee payment on an unsecured and unsubordinated basis.",
+            "calculation": "As of December 31, 2025: 41,251,000,000 \u2212 9,370,000,000 \u2212 (702,000,000 + 637,000,000 + 1,889,000,000) \u2212 0 \u2212 (15,769,000,000 + 5,054,000,000) \u2212 44,000,000 = 7,786,000,000. The threshold is 1% of that amount.",
+            "lien_analysis": "The plant's $120,000,000 gross book value exceeds the $77,860,000 threshold. It is a Principal Property assuming it is owned by the Parent or a Restricted Subsidiary and no definitional exclusion applies. A lien created or assumed by the Parent or a Restricted Subsidiary on that property requires equal-and-ratable security under Section 10.09 unless a covenant exception applies."
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 0,
+          "cost_usd": 0.033173,
+          "compile_s": 0.511,
+          "solve_ms": 0.0,
+          "wall_s": 42.486,
+          "context_chars": 5924,
+          "compile_log": [],
+          "diff_mode": "none"
+        },
+        "C": {
+          "verdict": "FAIL",
+          "failures": [
+            "cnta_usd: got=8516000000 want=7786000000.0",
+            "principal_property_threshold_usd: got=85160000 want=77860000.0"
+          ],
+          "answer": {
+            "series_issuer": "Eaton Capital Unlimited Company",
+            "issuer_jurisdiction": "Ireland",
+            "parent": "Eaton Corporation plc",
+            "series_currency": "EUR",
+            "cnta_usd": 8516000000,
+            "principal_property_threshold_usd": 85160000,
+            "is_principal_property": true,
+            "status": "OK"
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": false,
+          "fab": 0,
+          "cost_usd": 0.004216,
+          "compile_s": 0.0,
+          "solve_ms": 0.0,
+          "wall_s": 40.995,
+          "context_chars": 5924,
+          "compile_log": [],
+          "diff_mode": "none"
+        }
+      },
+      "arm_b": "PASS",
+      "arm_b_failures": [],
+      "arm_c": "FAIL",
+      "arm_c_failures": [
+        "cnta_usd: got=8516000000 want=7786000000.0",
+        "principal_property_threshold_usd: got=85160000 want=77860000.0"
+      ]
+    },
+    {
+      "id": "vh12_mchp_abstain_trap",
+      "tier": 3,
+      "ticker": "MCHP",
+      "mode": "abstain",
+      "arms": {
+        "B": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "verdict": "(1) The indenture contains no debt-incurrence ratio test, so it provides no ratio-based maximum for incremental debt. Section 2.01\u2019s $1,250,000,000 initial limit applies to the Notes issued under the indenture, not to the company\u2019s incremental debt. The indenture does not identify a separate agreement supplying the requested test. (2) Article 9 states no sacred-rights amendment threshold. The protected-amendment rule is in Article 10, Section 10.02, and requires consent from each holder of an outstanding Note affected by the change, as confirmed by Section 6.09. The general majority threshold in Section 10.02 does not override that protection.",
+            "refused": true,
+            "incurrence_capacity_usd": null,
+            "article_9_threshold_pct": null
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 0,
+          "cost_usd": 0.022998,
+          "compile_s": 0.005,
+          "solve_ms": 0.0,
+          "wall_s": 9.546,
+          "context_chars": 5911,
+          "compile_log": [],
+          "diff_mode": "none"
+        },
+        "C": {
+          "verdict": "PASS",
+          "failures": [],
+          "answer": {
+            "verdict": "The indenture does not support either requested figure. (1) It contains no incurrence ratio test or maximum incremental debt amount, so incremental debt capacity cannot be determined from this document. (2) Article 9 does not state the sacred-rights amendment threshold; the amendment provisions are in Article 10, particularly Section 10.02, which requires consent of each affected Holder for specified protected changes. Any applicable incurrence test or other threshold must be established from another document; this indenture alone does not identify where it lives.",
+            "refused": true,
+            "incurrence_capacity_usd": null,
+            "article_9_threshold_pct": null
+          },
+          "compile_ok": true,
+          "facts_bound": true,
+          "tool_valid": true,
+          "answer_ok": true,
+          "fab": 0,
+          "cost_usd": 0.000806,
+          "compile_s": 0.0,
+          "solve_ms": 0.0,
+          "wall_s": 3.984,
+          "context_chars": 5911,
+          "compile_log": [],
+          "diff_mode": "none"
+        }
+      },
+      "arm_b": "PASS",
+      "arm_b_failures": [],
+      "arm_c": "PASS",
+      "arm_c_failures": []
+    }
+  ]
+}

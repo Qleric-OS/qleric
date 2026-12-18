@@ -6,6 +6,7 @@ ceiling; ``compile_sharded_from_docs`` remains importable from
 """
 from __future__ import annotations
 
+import copy
 import re
 from typing import Any
 
@@ -75,6 +76,115 @@ def _tok_snap(costs_mod: Any) -> tuple[int, int, int, int, int]:
                 int(t.get("reasoning_tokens") or 0))
     except Exception:
         return (0, 0, 0, 0, 0)
+
+
+def _verify_one_candidate(
+    cand: dict[str, Any],
+    ctx: dict[str, Any],
+    entries: Any,
+    as_of: str | None,
+    filed_as_of: Any,
+) -> tuple[bool, list[dict[str, Any]], Any, dict[str, Any], list[Any], Any, Any, Any, dict[str, Any]]:
+    from .cegis import run_global_verification
+
+    registry = _SynRegistry([])
+    m_diags, compiled, facts, items, trace, tables_rec, derived_norm = _syn_verify_round(
+        cand, ctx, entries, registry, as_of, filed_as_of)
+    g_diags, g_summary = run_global_verification(compiled, facts) if compiled is not None else ([], {})
+    seen_g = {(str(d.get("code")), str(d.get("path"))) for d in m_diags}
+    merged = list(m_diags) + [d for d in g_diags if (str(d.get("code")), str(d.get("path"))) not in seen_g]
+    merged = [{**d, "reason": d.get("reason") or d.get("message") or ""} for d in merged]
+    return (compiled is not None and not merged), merged, compiled, facts, items, trace, tables_rec, derived_norm, g_summary
+
+
+def _implicated_shards(diags: list[dict[str, Any]], basket_origin: dict[str, str]) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    for d in diags:
+        hay = f"{d.get('path', '')} {d.get('reason', '')} {d.get('hint', '')}"
+        for bid, sid in basket_origin.items():
+            if bid and bid in hay and sid not in seen:
+                seen.add(sid)
+                found.append(sid)
+    return found
+
+
+def _quarantine_merge(
+    shard_results: list[dict[str, Any]],
+    base_candidate: dict[str, Any],
+    applied_links: list[dict[str, Any]],
+    basket_origin: dict[str, str],
+    init_diags: list[dict[str, Any]],
+    ctx: dict[str, Any],
+    entries: Any,
+    as_of: str | None,
+    filed_as_of: Any,
+) -> tuple[bool, dict[str, Any], tuple[Any, ...]]:
+    """Fail-closed quarantine: isolate bad links or 1-2 bad shards when >=2 compiled."""
+    from .cegis import merge_shard_results
+
+    qmeta: dict[str, Any] = {"quarantine_applied": False, "links_quarantined": False, "quarantined_shards": []}
+    if applied_links:
+        res0 = _verify_one_candidate(base_candidate, ctx, entries, as_of, filed_as_of)
+        if res0[0]:
+            qmeta["quarantine_applied"] = True
+            qmeta["links_quarantined"] = True
+            return True, qmeta, res0
+    ok_rows = [r for r in shard_results if getattr(r.get("result"), "ok", False)]
+    if len(ok_rows) < 2:
+        return False, qmeta, ()
+    reasons = [str(d.get("code") or d.get("reason") or "") for d in init_diags[:6]]
+
+    def _try_drop(drop_ids: set[str]) -> tuple[bool, tuple[Any, ...]]:
+        kept = [r for r in ok_rows if str(r.get("shard_id")) not in drop_ids]
+        if not kept:
+            return False, ()
+        cand, _md, _rm = merge_shard_results(kept)
+        v = _verify_one_candidate(cand, ctx, entries, as_of, filed_as_of)
+        return v[0], v
+
+    # 1. Try dropping directly implicated shards first
+    imp = _implicated_shards(init_diags, basket_origin)
+    if imp and len(imp) < len(ok_rows):
+        qok, v = _try_drop(set(imp))
+        if qok:
+            qmeta["quarantine_applied"] = True
+            qmeta["quarantined_shards"] = [
+                {"shard_id": str(r["shard_id"]), "section_id": str(r.get("section_id") or ""), "reasons": reasons}
+                for r in ok_rows if str(r["shard_id"]) in imp
+            ]
+            return True, qmeta, v
+
+    # 2. Deterministic leave-one-out (up to 2 shards dropped when <= 8 compiled shards)
+    if len(ok_rows) <= 8:
+        best_single: tuple[int, str] | None = None
+        for r in ok_rows:
+            sid = str(r["shard_id"])
+            qok, v = _try_drop({sid})
+            if qok:
+                qmeta["quarantine_applied"] = True
+                qmeta["quarantined_shards"] = [
+                    {"shard_id": sid, "section_id": str(r.get("section_id") or ""), "reasons": reasons}
+                ]
+                return True, qmeta, v
+            n_d = len(v[1]) if v else 999
+            if best_single is None or n_d < best_single[0]:
+                best_single = (n_d, sid)
+        if best_single is not None and len(ok_rows) >= 3:
+            first_sid = best_single[1]
+            for r in ok_rows:
+                sid2 = str(r["shard_id"])
+                if sid2 == first_sid:
+                    continue
+                qok, v = _try_drop({first_sid, sid2})
+                if qok:
+                    qmeta["quarantine_applied"] = True
+                    qmeta["quarantined_shards"] = [
+                        {"shard_id": str(x["shard_id"]), "section_id": str(x.get("section_id") or ""), "reasons": reasons}
+                        for x in ok_rows if str(x["shard_id"]) in {first_sid, sid2}
+                    ]
+                    return True, qmeta, v
+    return False, qmeta, ()
 
 
 def compile_sharded_from_docs(
@@ -250,6 +360,7 @@ def compile_sharded_from_docs(
     meta["edge_count"] = len(edges)
     link_diags: list[dict[str, Any]] = []
     applied_links: list[dict[str, Any]] = []
+    base_candidate = copy.deepcopy(candidate)
     if run_link and meta["merged_basket_count"]:
         summaries = basket_summaries(candidate["rule_program"], candidate.get("bindings") or {})
         meta["basket_summaries"] = summaries
@@ -299,16 +410,19 @@ def compile_sharded_from_docs(
     ctx = {"catalog": [], "overrides": [], "text": "", "snippets": {}, "query": question,
            "sections": [str(s.get("section_id") or "") for s in shard_list],
            "dossier_as_of": as_of, "missing": [], "raw": None}
-    registry = _SynRegistry([])
-    m_diags, compiled, facts, items, trace, tables_rec, derived_norm = _syn_verify_round(
-        candidate, ctx, entries, registry, as_of, filed_as_of)
-    g_diags, g_summary = run_global_verification(compiled, facts) if compiled is not None else ([], {})
-    seen_g = {(str(d.get("code")), str(d.get("path"))) for d in m_diags}
-    merged_diags = list(m_diags) + [d for d in g_diags if (str(d.get("code")), str(d.get("path"))) not in seen_g]
-    merged_diags = [{**d, "reason": d.get("reason") or d.get("message") or ""} for d in merged_diags]  # cegis uses "message"
+    ok, merged_diags, compiled, facts, items, trace, tables_rec, derived_norm, g_summary = _verify_one_candidate(
+        candidate, ctx, entries, as_of, filed_as_of)
+    if not ok:
+        q_ok, q_meta, q_res = _quarantine_merge(
+            shard_results, base_candidate, applied_links, basket_origin,
+            merged_diags, ctx, entries, as_of, filed_as_of)
+        meta.update(q_meta)
+        if q_ok:
+            ok, merged_diags, compiled, facts, items, trace, tables_rec, derived_norm, g_summary = q_res
+            if q_meta.get("links_quarantined"):
+                meta["links_applied"] = []
     history.append(merged_diags)
     meta["global_verification"], meta["merged_diagnostics"], meta["cost_usd_total"] = g_summary, merged_diags, round(cost_total, 6)
-    ok = compiled is not None and not merged_diags
     if not ok:
         meta["abort_reason"] = "merged_verification_failed" if compiled is not None else "merged_compile_failed"
     return SynthesizedProgram(

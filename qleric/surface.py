@@ -30,7 +30,7 @@ from .state import (
 )
 
 __all__ = ["synth_docs", "solve_program", "json_clean",
-           "compile_docs", "diff_state", "stress_state"]
+           "compile_docs", "compile_query_closure", "diff_state", "stress_state"]
 
 
 _JSON_SCALARS = (str, int, float, bool, type(None))
@@ -457,6 +457,8 @@ def compile_docs(docs: Any, query: str = "", *, issuer_id: str = "",
         counts_by_doc[doc_id] = _ingest_doc(state, doc_id, data, doc, path, chat,
                                             tbls_by_doc=tbls_by_doc)
     state.reconciliation_bridges = _bridges_for(doc_map, tbls_by_doc)
+    from .synth.context import build_doc_index
+    state.doc_index = build_doc_index(doc_map, statements=state.statements)
     doc_ids = [e[0] for e in entries]
     ok = True
     program_id: str | None = None
@@ -615,6 +617,8 @@ def diff_state(state: Any, docs: Any, *, query: str = "", no_llm: bool = False,
     kept = [b for b in st.reconciliation_bridges
             if str(b.get("doc_id") or "") not in set(new_ids)]
     st.reconciliation_bridges = kept + new_bridges
+    from .synth.context import build_doc_index, merge_doc_index
+    st.doc_index = merge_doc_index(st.doc_index, build_doc_index(doc_map, statements=st.statements))
     program_id: str | None = None
     errors: list[str] = []
     if program is not None:
@@ -994,3 +998,110 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
                         as_of=as_of, filed_as_of=filed_as_of)
     out["program_id"] = pid
     return _strip_timing(out)
+
+
+def _closure_scope_key(pkt: Mapping[str, Any], section_ids: Sequence[str] | None,
+                       terms: Sequence[str] | None) -> str:
+    secs = sorted({f"{s.get('doc_id', '')}:{s.get('section_id', '')}"
+                   for s in (pkt.get("selected_sections") or ())})
+    defs = sorted({str(t).lower() for t in (pkt.get("resolved_definitions") or ())})
+    ws = sorted({str(s).strip().lower() for s in (section_ids or ()) if str(s).strip()})
+    wt = sorted({str(t).strip().lower() for t in (terms or ()) if str(t).strip()})
+    return "|".join([",".join(secs), ",".join(defs), ",".join(ws), ",".join(wt)])
+
+
+def compile_query_closure(
+    state: IssuerState | Mapping[str, Any] | None,
+    docs: Any,
+    query: str,
+    *,
+    section_ids: Sequence[str] | None = None,
+    terms: Sequence[str] | None = None,
+    max_chars: int = 6000,
+    model: str | None = None,
+    max_rounds: int = 3,
+    max_cost_usd: float = 0.03,
+    proposer_fn: Any = None,
+    as_of: str | None = None,
+) -> dict[str, Any]:
+    """Lazy on-demand compilation over a <= 6,000-char transitive closure (v10 Slice 3)."""
+    from .synth.compile import compile_from_docs
+    from .synth.context import DEFAULT_CONTEXT_MAX_CHARS, build_doc_index, pack_query_context
+    from .synth.dossier import SynthesisDossier
+
+    entries = _doc_entries(docs)
+    if not entries:
+        raise ValueError("compile_query_closure requires at least one document")
+    doc_map = {did: doc for did, _data, doc, _p in entries}
+
+    if state is None:
+        st_res = compile_docs(docs, no_llm=True)
+        st = IssuerState.from_dict(st_res["state"])
+    elif isinstance(state, IssuerState):
+        st = state
+    else:
+        st = IssuerState.from_dict(state)
+
+    if not st.doc_index:
+        st.doc_index = build_doc_index(doc_map, statements=st.statements)
+
+    cap = max(800, int(max_chars or DEFAULT_CONTEXT_MAX_CHARS))
+    pkt = pack_query_context(
+        doc_map, str(query or ""), state=st,
+        section_ids=section_ids, terms=terms, max_chars=cap,
+    )
+    scope_key = _closure_scope_key(pkt, section_ids, terms)
+    scopes = st.doc_index.setdefault("compiled_scopes", {})
+    cached_pid = scopes.get(scope_key) if isinstance(scopes, Mapping) else None
+    if cached_pid and cached_pid in st.programs:
+        return _clean_result({
+            "ok": True, "op": "compile_closure", "cache_hit": True, "compiled": True,
+            "program_id": cached_pid, "scope_key": scope_key, "cost_usd": 0.0,
+            "context_packet": pkt, "state": st.to_dict(copy=False),
+        })
+
+    # Cache miss: compile ONLY the surgical <= max_chars closure (zero full-doc bloat)
+    doss = SynthesisDossier(
+        text=str(pkt.get("text") or "")[:cap],
+        sections=[str(s.get("section_id") or "") for s in (pkt.get("selected_sections") or ())],
+        overrides=list(pkt.get("overrides") or ()),
+        table_catalog=[],
+        query=str(query or ""),
+        as_of=as_of,
+    )
+    res = compile_from_docs(
+        doc_map, str(query or ""), dossier=doss, as_of=as_of,
+        proposer_fn=proposer_fn, max_rounds=max(1, int(max_rounds or 3)),
+        max_cost_usd=max_cost_usd, model=model,
+    )
+    cost = round(float(getattr(res, "cost_usd", 0.0) or 0.0), 6)
+    if res.ok and res.program is not None:
+        raw_prog = res.program.to_dict() if hasattr(res.program, "to_dict") else dict(res.program)
+        base_pid = str(raw_prog.get("program_id") or "closure_1")
+        pid = base_pid
+        if pid in st.programs:
+            n = len(st.programs) + 1
+            pid = f"{base_pid}_c{n}"
+            raw_prog["program_id"] = pid
+        st.programs[pid] = copy.deepcopy(raw_prog)
+        if isinstance(res.facts, Mapping) and res.facts:
+            st.facts.update(copy.deepcopy(dict(res.facts)))
+        if st.statements:
+            _bind_program_statement_facts(st)
+        st.doc_index.setdefault("compiled_scopes", {})[scope_key] = pid
+        record_history(st, "compile_closure", doc_ids=list(doc_map.keys()), program_id=pid)
+        return _clean_result({
+            "ok": True, "op": "compile_closure", "cache_hit": False, "compiled": True,
+            "program_id": pid, "scope_key": scope_key, "cost_usd": cost,
+            "rounds": int(res.rounds or 0), "context_packet": pkt,
+            "state": st.to_dict(copy=False),
+        })
+
+    last_diags = (res.diagnostics_history[-1] if res.diagnostics_history else [])
+    return _clean_result({
+        "ok": True, "op": "compile_closure", "cache_hit": False, "compiled": False,
+        "status": str(getattr(res, "status", "COMPILE_FAILED")),
+        "scope_key": scope_key, "cost_usd": cost, "rounds": int(res.rounds or 0),
+        "diagnostics": json_clean(last_diags), "context_packet": pkt,
+        "state": st.to_dict(copy=False),
+    })

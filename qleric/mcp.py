@@ -6,6 +6,7 @@ Core workflow (identical JSON to the CLI):
   stress(state, ...)                        - counterfactuals at $0, zero re-parsing
 
 Utilities / legacy aliases:
+  pack_context(paths|state, query?, ...)    - $0 <=6,000-char skeleton or transitive closure packet
   read_pages(path, pages?)                  - page text for grounding context
   find_quote(path, verbatim)                - locate a quote -> page + bboxes
   parse_ir(path, format?, pages?)           - structured DocumentIR JSON or grounded Markdown
@@ -31,6 +32,16 @@ def _tool(name: str, desc: str, props: dict, req: list[str] | None = None) -> di
 
 
 TOOLS = [
+    _tool("pack_context",
+          "Build a $0 <=6,000-char surgical filing packet (mode='closure') or <=2,500-char structural map (mode='skeleton') with zero TOC noise. Prefer this over read_pages for covenants, definitions, amendments, and financial statements.",
+          {"paths": {"type": "array", "items": {"type": "string"}},
+           "doc_ids": {"type": "array", "items": {"type": "string"}},
+           "state": {"type": ["object", "string"], "description": "Optional IssuerState object or path (reuses doc_index & statements)"},
+           "query": {"type": "string", "description": "Question or clause focus (required for mode='closure')"},
+           "section_ids": {"type": "array", "items": {"type": "string"}, "description": "Optional explicit section numbers to prioritize (e.g. ['7.10', '9.02'])"},
+           "terms": {"type": "array", "items": {"type": "string"}, "description": "Optional defined terms to expand (e.g. ['Consolidated EBITDA', 'Required Lenders'])"},
+           "mode": {"type": "string", "enum": ["closure", "skeleton"], "description": "skeleton (<=2,500 chars structural map) or closure (<=6,000 chars operative packet; default)"},
+           "max_chars": {"type": "integer", "description": "Character cap (hard-clamped <=6000 for closure, <=2500 for skeleton)"}}, []),
     _tool("read_pages", "Read page text from a PDF/DOCX/HTML/TXT/image. Returns pages with numbers.",
           {"path": {"type": "string"}, "pages": {"type": "array", "items": {"type": "integer"}},
            "extension": {"type": "string", "description": "file extension, guessed from path"}}, ["path"]),
@@ -52,10 +63,15 @@ TOOLS = [
           {"paths": {"type": "array", "items": {"type": "string"}},
            "doc_ids": {"type": "array", "items": {"type": "string"}},
            "roles": {"type": "array", "items": {"type": "string"}}}, ["paths"]),
-    _tool("compile", "Compile filings into a persistent SHA-pinned IssuerState (typed statements, bridges, programs, facts) at $0 keyless. Returns {ok, op, state, ...}. Same core as `qleric compile`.",
+    _tool("compile", "Compile filings into a persistent SHA-pinned IssuerState (typed statements, bridges, doc_index, programs, facts) at $0 keyless. Pass lazy=true with query to compile only the <=6,000-char closure on demand and cache it on state. Same core as `qleric compile`.",
           {"paths": {"type": "array", "items": {"type": "string"}},
            "doc_ids": {"type": "array", "items": {"type": "string"}},
+           "state": {"type": ["object", "string"], "description": "Optional existing IssuerState to reuse/update when lazy=true"},
            "query": {"type": "string"},
+           "section_ids": {"type": "array", "items": {"type": "string"}},
+           "terms": {"type": "array", "items": {"type": "string"}},
+           "lazy": {"type": "boolean", "description": "Compile only the <=6,000-char query closure and cache on state.programs"},
+           "max_chars": {"type": "integer"},
            "issuer_id": {"type": "string"},
            "program": {"type": "object"},
            "no_llm": {"type": "boolean"},
@@ -143,15 +159,88 @@ def _find_bboxes(pdf_data: bytes, page_number: int, text: str) -> list[list[floa
         doc.close()
 
 
+_LOAD_CACHE: dict[tuple[str, int, int, str, bool], tuple[bytes, object]] = {}
+
+
 def _load(path: str, extension: str | None, *, detect_strikethroughs: bool = False):
+    import os as _os
+
     ext = (extension or (path.rsplit(".", 1)[-1] if "." in path else "")).lower()
+    ap = _os.path.abspath(path)
+    try:
+        st = _os.stat(ap)
+        ckey = (ap, int(st.st_mtime_ns), int(st.st_size), ext, bool(detect_strikethroughs))
+    except OSError:
+        ckey = None
+    if ckey is not None and ckey in _LOAD_CACHE:
+        return _LOAD_CACHE[ckey]
     with open(path, "rb") as f:
         data = f.read()
     if ext == "txt":
         from .ingest.types import Document, Page
 
-        return data, Document(format="TXT", pages=[Page(number=1, text=data.decode("utf-8", errors="replace"))])
-    return data, parse(data, ext, detect_strikethroughs=detect_strikethroughs)
+        res = (data, Document(format="TXT", pages=[Page(number=1, text=data.decode("utf-8", errors="replace"))]))
+    else:
+        res = (data, parse(data, ext, detect_strikethroughs=detect_strikethroughs))
+    if ckey is not None:
+        if len(_LOAD_CACHE) >= 32:
+            _LOAD_CACHE.pop(next(iter(_LOAD_CACHE)))
+        _LOAD_CACHE[ckey] = res
+    return res
+
+
+def _call_pack_context(args: dict) -> dict:
+    import os as _os
+
+    from .synth.context import (
+        DEFAULT_CONTEXT_MAX_CHARS,
+        DEFAULT_SKELETON_MAX_CHARS,
+        build_doc_index,
+        pack_query_context,
+        render_skeleton,
+    )
+
+    mode = str(args.get("mode") or "closure").strip().lower()
+    st_raw = args.get("state")
+    st_obj = (st_raw if isinstance(st_raw, dict) else _state_arg(st_raw)) if st_raw is not None else None
+    paths = list(args.get("paths") or [])
+    doc_ids = list(args.get("doc_ids") or [_os.path.basename(p) for p in paths])
+    if paths and len(doc_ids) != len(paths):
+        raise ValueError(f"doc_ids length {len(doc_ids)} != paths {len(paths)}")
+
+    if mode == "skeleton":
+        cap = max(200, min(DEFAULT_SKELETON_MAX_CHARS, int(args.get("max_chars") or DEFAULT_SKELETON_MAX_CHARS)))
+        idx = None
+        if st_obj is not None:
+            idx = st_obj.get("doc_index") if isinstance(st_obj, dict) else getattr(st_obj, "doc_index", None)
+        if not idx:
+            if not paths:
+                raise ValueError("pack_context(mode='skeleton') requires paths or state with doc_index")
+            docs = {did: _load(p, None)[1] for did, p in zip(doc_ids, paths)}
+            stmts = (st_obj.get("statements") if isinstance(st_obj, dict)
+                     else getattr(st_obj, "statements", None)) if st_obj is not None else None
+            idx = build_doc_index(docs, statements=stmts)
+        txt = render_skeleton(idx, max_chars=cap)
+        return {
+            "ok": True, "mode": "skeleton", "text": txt, "char_len": len(txt),
+            "doc_count": len(idx.get("docs") or {}),
+            "section_count": len(idx.get("sections") or []),
+            "definition_count": len(idx.get("definitions") or []),
+            "override_count": len(idx.get("overrides") or []),
+        }
+
+    if not paths:
+        raise ValueError("pack_context(mode='closure') requires paths")
+    cap = max(800, min(DEFAULT_CONTEXT_MAX_CHARS, int(args.get("max_chars") or DEFAULT_CONTEXT_MAX_CHARS)))
+    docs = {did: _load(p, None)[1] for did, p in zip(doc_ids, paths)}
+    pkt = pack_query_context(
+        docs, str(args.get("query") or ""),
+        state=st_obj,
+        section_ids=args.get("section_ids"),
+        terms=args.get("terms"),
+        max_chars=cap,
+    )
+    return {"ok": True, "mode": "closure", **pkt}
 
 
 def _state_arg(v) -> object:
@@ -204,6 +293,8 @@ def _ir_nodes_to_markdown(nodes: list[dict], *, citations: bool) -> str:
 
 
 def call(name: str, args: dict) -> dict:
+    if name == "pack_context":
+        return _call_pack_context(args)
     if name == "read_pages":
         _data, doc = _load(args["path"], args.get("extension"))
         wanted = set(args.get("pages") or [])
@@ -343,6 +434,20 @@ def call(name: str, args: dict) -> dict:
             raise ValueError(f"doc_ids length {len(doc_ids)} != paths {len(paths)}")
         docs = {did: (*_load(p, None), p) for did, p in zip(doc_ids, paths)}
         if name == "compile":
+            if args.get("lazy"):
+                from .surface import compile_query_closure
+                from .synth.context import DEFAULT_CONTEXT_MAX_CHARS
+
+                st_raw = args.get("state")
+                st_in = (st_raw if isinstance(st_raw, dict) else _state_arg(st_raw)) if st_raw is not None else None
+                cap = max(800, min(DEFAULT_CONTEXT_MAX_CHARS, int(args.get("max_chars") or DEFAULT_CONTEXT_MAX_CHARS)))
+                return compile_query_closure(
+                    st_in, docs, str(args.get("query") or ""),
+                    section_ids=args.get("section_ids"),
+                    terms=args.get("terms"),
+                    max_chars=cap,
+                    as_of=args.get("as_of"),
+                )
             return compile_docs(
                 docs, str(args.get("query") or ""),
                 issuer_id=str(args.get("issuer_id") or ""),

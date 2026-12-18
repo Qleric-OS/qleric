@@ -35,6 +35,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -880,28 +881,37 @@ _COMPILE_QUERY = {
 }
 _INSTRUMENT_ROLES = frozenset(_COMPILE_QUERY)
 _BUNDLE_CACHE: dict[tuple[str, ...], dict[str, Any]] = {}
+_DOC_COMPILE_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+_KEYLESS_DOC_CACHE: dict[str, dict[str, Any]] = {}
 
 
 def _keyless_state(path: Path, doc_id: str) -> dict[str, Any]:
+    ck = str(path)
+    if ck in _KEYLESS_DOC_CACHE:
+        return copy.deepcopy(_KEYLESS_DOC_CACHE[ck])
     from qleric import parse
     from qleric.surface import compile_docs
     data = path.read_bytes()
     doc = parse(data, "html")
     out = compile_docs({doc_id: (data, doc, str(path))}, "", issuer_id=doc_id,
                        no_llm=True)
-    return out.get("state") or {}
+    st = out.get("state") or {}
+    _KEYLESS_DOC_CACHE[ck] = copy.deepcopy(st)
+    return st
 
 
-def _compile_bundle(task: Mapping[str, Any], man: dict[str, Any]) -> dict[str, Any]:
-    """Production cold-start compile of a doc-set (cached per doc-set)."""
+def _compile_bundle(task: Mapping[str, Any], man: dict[str, Any], *,
+                    compile_mode: str = "eager") -> dict[str, Any]:
+    """Cold-start compile of a doc-set (per-doc cached; eager or v10 lazy)."""
     from qleric import parse
     from qleric.state import IssuerState
     from qleric.surface import _bind_program_statement_facts
     from qleric.synth import compile_sharded_from_docs
+    from qleric.synth.context import merge_doc_index
 
     specs = list(task["docs"])
     paths = [_resolve_doc(s, man) for s in specs]
-    key = tuple(str(p) for p in paths)
+    key = (compile_mode,) + tuple(str(p) for p in paths)
     if key in _BUNDLE_CACHE:
         hit = dict(_BUNDLE_CACHE[key])
         hit["cached"] = True
@@ -914,30 +924,53 @@ def _compile_bundle(task: Mapping[str, Any], man: dict[str, Any]) -> dict[str, A
         statements: dict[str, Any] = {}
         filings_recs: list[dict[str, Any]] = []
         extra_states: list[dict[str, Any]] = []
+        merged_idx: dict[str, Any] = {}
         for spec, path in zip(specs, paths):
             if path is None or not path.is_file():
                 continue
-            doc_id = f"{task['ticker']}_{spec.get('role') or spec.get('side') or 'doc'}"
-            if spec.get("role") in _INSTRUMENT_ROLES:
-                doc = parse(path.read_bytes(), "html")
-                query = _COMPILE_QUERY[spec["role"]]
-                res = None
-                for attempt in (1, 2):
-                    res = compile_sharded_from_docs({doc_id: doc}, query,
-                                                    proposer_fn=None, max_cost_usd=0.08)
-                    compile_log.append({
-                        "doc": doc_id, "attempt": attempt, "status": res.status,
-                        "abort": (res.meta or {}).get("abort_reason"),
-                        "diag_codes": [str(d.get("code")) for d in
-                                       ((res.meta or {}).get("merged_diagnostics") or [])][:6],
-                        "diag_messages": [str(d.get("message") or d.get("reason") or "")[:220]
-                                          for d in ((res.meta or {}).get("merged_diagnostics") or [])][:3]})
-                    for name, rec in (res.facts or {}).items():
+            role = str(spec.get("role") or spec.get("side") or "doc")
+            doc_id = f"{task['ticker']}_{role}"
+            if compile_mode == "eager" and role in _INSTRUMENT_ROLES:
+                dck = (str(path), role)
+                if dck in _DOC_COMPILE_CACHE:
+                    d_entry = _DOC_COMPILE_CACHE[dck]
+                    compile_log.append({"doc": doc_id, "cached": True, "status": d_entry["status"]})
+                    for name, rec in (d_entry.get("facts") or {}).items():
                         facts.setdefault(str(name), rec)
-                    if res.status == "COMPILED" and res.program is not None:
-                        programs[doc_id] = res.program.to_dict()
-                        break
-            else:  # periodic reports: keyless statement + filing binding
+                    if d_entry.get("program") is not None:
+                        programs[doc_id] = copy.deepcopy(d_entry["program"])
+                    merged_idx = merge_doc_index(merged_idx, d_entry.get("doc_index"))
+                else:
+                    doc = parse(path.read_bytes(), "html")
+                    from qleric.synth.context import build_doc_index
+                    d_idx = build_doc_index({doc_id: doc})
+                    merged_idx = merge_doc_index(merged_idx, d_idx)
+                    query = _COMPILE_QUERY[role]
+                    res = None
+                    d_prog, d_facts = None, {}
+                    for attempt in (1, 2):
+                        res = compile_sharded_from_docs({doc_id: doc}, query,
+                                                        proposer_fn=None, max_cost_usd=0.08)
+                        compile_log.append({
+                            "doc": doc_id, "attempt": attempt, "status": res.status,
+                            "abort": (res.meta or {}).get("abort_reason"),
+                            "quarantined": len((res.meta or {}).get("quarantined_shards") or []),
+                            "diag_codes": [str(d.get("code")) for d in
+                                           ((res.meta or {}).get("merged_diagnostics") or [])][:6],
+                            "diag_messages": [str(d.get("message") or d.get("reason") or "")[:220]
+                                              for d in ((res.meta or {}).get("merged_diagnostics") or [])][:3]})
+                        for name, rec in (res.facts or {}).items():
+                            d_facts.setdefault(str(name), rec)
+                            facts.setdefault(str(name), rec)
+                        if res.status == "COMPILED" and res.program is not None:
+                            d_prog = res.program.to_dict()
+                            programs[doc_id] = copy.deepcopy(d_prog)
+                            break
+                    _DOC_COMPILE_CACHE[dck] = {
+                        "status": res.status if res is not None else "COMPILE_FAILED",
+                        "program": d_prog, "facts": d_facts, "doc_index": d_idx,
+                    }
+            else:  # periodic reports OR lazy mode ($0 keyless statement + doc_index)
                 st = _keyless_state(path, doc_id)
                 extra_states.append(st)
                 for sk, sv in (st.get("statements") or {}).items():
@@ -947,6 +980,7 @@ def _compile_bundle(task: Mapping[str, Any], man: dict[str, Any]) -> dict[str, A
                         filings_recs.append(frec)
                 for name, rec in (st.get("facts") or {}).items():
                     facts.setdefault(str(name), rec)
+                merged_idx = merge_doc_index(merged_idx, st.get("doc_index"))
         state_obj = IssuerState.from_dict({
             "schema_version": "7.1",
             "issuer_id": str(task["ticker"]),
@@ -954,6 +988,7 @@ def _compile_bundle(task: Mapping[str, Any], man: dict[str, Any]) -> dict[str, A
             "statements": statements,
             "programs": programs,
             "facts": facts,
+            "doc_index": merged_idx,
         })
         _bind_program_statement_facts(state_obj)
         state = state_obj.to_dict()
@@ -963,7 +998,8 @@ def _compile_bundle(task: Mapping[str, Any], man: dict[str, Any]) -> dict[str, A
               "facts": facts, "statements_count": len(statements),
               "compile_s": round(time.perf_counter() - t0, 3),
               "cost_usd": cost, "cached": False, "compile_log": compile_log,
-              "compile_ok": bool(programs) or not task.get("needs_programs", True)}
+              "compile_ok": (True if compile_mode == "lazy"
+                             else (bool(programs) or not task.get("needs_programs", True)))}
     _BUNDLE_CACHE[key] = bundle
     return bundle
 
@@ -1278,10 +1314,11 @@ def _compact_statement_rows(state: Mapping[str, Any], max_rows: int = 30) -> lis
     return rows
 
 
-def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str) -> dict[str, Any]:
+def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str, *,
+                     compile_mode: str = "eager") -> dict[str, Any]:
     from qleric.lm import chat
     t_start = time.perf_counter()
-    bundle = _compile_bundle(task, man)
+    bundle = _compile_bundle(task, man, compile_mode=compile_mode)
     compile_ok = bool(bundle.get("compile_ok"))
     facts = bundle.get("facts") or {}
     facts_bound = bool(facts) or bool(bundle.get("statements_count"))
@@ -1304,6 +1341,7 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str) -
     saw_underspecified = False
     agent_answer: dict[str, Any] | None = None
     compile_cost = 0.0 if bundle.get("cached") else float(bundle.get("cost_usd") or 0.0)
+    context_chars = 0
 
     # Periodic-only dev flip task (needs_programs=False): extract straight from keyless states.
     if not task.get("needs_programs", True) and task.get("split") != "heldout":
@@ -1314,55 +1352,106 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str) -
                 "compile_s": 0.0 if bundle.get("cached") else bundle.get("compile_s", 0.0),
                 "solve_ms": 0.0, "wall_s": round(time.perf_counter() - t_start, 3),
                 "compile_log": bundle.get("compile_log") or [],
-                "diff_mode": diff_info.get("mode")}
+                "diff_mode": diff_info.get("mode"), "context_chars": 0}
 
     doc_specs = list(task["docs"]) + list(task.get("diff_docs") or [])
-    doc_paths = {f"doc{i}_{sp.get('role') or sp.get('side')}": str(p)
-                 for i, (sp, p) in enumerate(zip(doc_specs, _task_paths(task, man)))
-                 if p is not None and p.is_file()}
+    doc_paths: dict[str, str] = {}
+    for i, (sp, p) in enumerate(zip(doc_specs, _task_paths(task, man))):
+        if p is None or not p.is_file():
+            continue
+        role = str(sp.get("role") or sp.get("side") or "doc")
+        base_id = f"{task['ticker']}_{role}"
+        did = base_id if base_id not in doc_paths else f"{base_id}_{i}"
+        doc_paths[did] = str(p)
+    all_paths = list(doc_paths.values())
+    all_doc_ids = list(doc_paths.keys())
     ans_schema = _task_answer_schema(task)
     is_heldout = task.get("split") == "heldout"
     summaries = "\n".join(f"[{ref.upper()}]\n{_state_summary(st)}"
                           for ref, st in states.items())
-    stmt_rows = _compact_statement_rows(states.get("after") or states["before"])
-    stmt_txt = (f"\nBound financial statement rows: {json.dumps(stmt_rows, default=str)[:3000]}\n"
+    stmt_rows = _compact_statement_rows(states.get("after") or states["before"],
+                                        max_rows=(12 if compile_mode == "lazy" else 30))
+    stmt_txt = (f"\nBound financial statement rows: {json.dumps(stmt_rows, default=str)[:(1400 if compile_mode == 'lazy' else 3000)]}\n"
                 if stmt_rows else "")
     diff_txt = ""
     if diff_info.get("findings"):
         diff_txt = f"\nDiff findings: {json.dumps(diff_info['findings'][:12], default=str)[:2000]}\n"
 
-    system = (
-        "You are an analyst driving qleric mcp tools over compiled SEC filings. "
-        "Available tools:\n"
-        "  1) stress: {\"tool\": \"stress\", \"state_ref\": \"before|after\", \"call\": {\"op\": \"stack|consent|amend|simulate\", ...}}\n"
-        "  2) find_quote: {\"tool\": \"find_quote\", \"doc_key\": \"<key>\", \"verbatim\": \"<phrase>\"}\n"
-        "  3) read_pages: {\"tool\": \"read_pages\", \"doc_key\": \"<key>\", \"pages\": [1, 2]}\n"
-        "  4) finish: {\"done\": true, \"answer\": <JSON matching Answer schema>}\n"
-        "Use `stress` first when compiled programs cover the question; use `find_quote`/`read_pages` "
-        "to verify exact filing clauses or numbers when a program is absent or incomplete. "
-        "If the provided filings genuinely lack the governing clause/fact, return "
-        "{\"done\": true, \"status\": \"SOLVE_UNDERSPECIFIED\", \"answer\": {\"status\": \"SOLVE_UNDERSPECIFIED\", \"verdict\": \"SOLVE_UNDERSPECIFIED\", \"refused\": true}} "
-        "with null for unknown numeric fields. All USD amounts in FULL dollars."
-    )
+    lazy_ctx_txt = ""
+    active_ref = "after" if "after" in states else "before"
+    if compile_mode == "lazy" and all_paths:
+        sk = mcp_call("pack_context", {
+            "state": states[active_ref], "paths": all_paths, "doc_ids": all_doc_ids,
+            "mode": "skeleton", "max_chars": 2500,
+        })
+        cl = mcp_call("pack_context", {
+            "state": states[active_ref], "paths": all_paths, "doc_ids": all_doc_ids,
+            "mode": "closure", "query": task["question"], "max_chars": 6000,
+        })
+        context_chars = int(cl.get("char_len") or 0)
+        tool_valid = bool(cl.get("ok"))
+        lazy_ctx_txt = (
+            f"\n{sk.get('text', '')}\n\n"
+            f"Initial <=6,000-char Closure Packet ({context_chars} chars):\n"
+            f"{cl.get('text', '')}\n"
+        )
+
+    if compile_mode == "lazy":
+        system = (
+            "You are a senior credit analyst driving qleric mcp tools over pinned SEC filings. "
+            "You receive a $0 Document Skeleton (section map + formula definitions + overrides) "
+            "and an initial <=6,000-char Closure Packet of verbatim filing excerpts.\n"
+            "Available tools:\n"
+            "  1) pack_context: {\"tool\": \"pack_context\", \"query\": \"...\", \"section_ids\": [\"9.02\", \"10.01\"], \"terms\": [\"Required Lenders\"]} — $0, <=6,000 chars. Use whenever any needed section, covenant ratio, voting threshold, or defined term from the skeleton is missing from the initial packet.\n"
+            "  2) compile: {\"tool\": \"compile\", \"query\": \"...\", \"section_ids\": [...], \"terms\": [...]} — lazily compiles the <=6,000-char closure into a verified RuleProgram on state for symbolic `stress` solving.\n"
+            "  3) stress: {\"tool\": \"stress\", \"state_ref\": \"before|after\", \"call\": {\"op\": \"stack|consent|amend|simulate|tipping\", ...}} — $0 exact counterfactual solver over compiled programs.\n"
+            "  4) find_quote: {\"tool\": \"find_quote\", \"doc_key\": \"<key>\", \"verbatim\": \"<phrase>\"} — exact quote lookup.\n"
+            "  5) finish: {\"done\": true, \"answer\": <JSON matching Answer schema>}\n"
+            "Strategy: Use `pack_context(section_ids=..., terms=...)` first if any operative clause or definition from the skeleton is missing. "
+            "Use `compile` + `stress` for multi-basket / multi-instrument optimization, or compute exact arithmetic directly from the verified verbatim clauses & bound statement rows once every governing term is confirmed. "
+            "Never emit SOLVE_UNDERSPECIFIED merely because a tool call errored; ONLY return "
+            "{\"done\": true, \"status\": \"SOLVE_UNDERSPECIFIED\", \"answer\": {\"status\": \"SOLVE_UNDERSPECIFIED\", \"verdict\": \"SOLVE_UNDERSPECIFIED\", \"refused\": true}} "
+            "when the provided filings genuinely lack the governing clause or fact. All USD amounts in FULL dollars."
+        )
+        step_schema = ('{"tool": "pack_context|compile|stress|find_quote", "query": "", "section_ids": [], "terms": [], '
+                       '"state_ref": "before|after", "call": {}, "doc_key": "", "verbatim": ""} '
+                       'OR {"done": true, "answer": {...}}')
+    else:
+        system = (
+            "You are an analyst driving qleric mcp tools over compiled SEC filings. "
+            "Available tools:\n"
+            "  1) stress: {\"tool\": \"stress\", \"state_ref\": \"before|after\", \"call\": {\"op\": \"stack|consent|amend|simulate\", ...}}\n"
+            "  2) pack_context: {\"tool\": \"pack_context\", \"query\": \"...\", \"section_ids\": [...], \"terms\": [...]}\n"
+            "  3) find_quote: {\"tool\": \"find_quote\", \"doc_key\": \"<key>\", \"verbatim\": \"<phrase>\"}\n"
+            "  4) read_pages: {\"tool\": \"read_pages\", \"doc_key\": \"<key>\", \"pages\": [1, 2]}\n"
+            "  5) finish: {\"done\": true, \"answer\": <JSON matching Answer schema>}\n"
+            "Use `stress` first when compiled programs cover the question; use `pack_context`/`find_quote` "
+            "to verify exact filing clauses or numbers when a program is absent or incomplete. "
+            "If the provided filings genuinely lack the governing clause/fact, return "
+            "{\"done\": true, \"status\": \"SOLVE_UNDERSPECIFIED\", \"answer\": {\"status\": \"SOLVE_UNDERSPECIFIED\", \"verdict\": \"SOLVE_UNDERSPECIFIED\", \"refused\": true}} "
+            "with null for unknown numeric fields. All USD amounts in FULL dollars."
+        )
+        step_schema = ('{"tool": "stress|pack_context|find_quote|read_pages", "state_ref": "before|after", '
+                       '"call": {}, "query": "", "section_ids": [], "terms": [], "doc_key": "", "verbatim": "", "pages": [1]} '
+                       'OR {"done": true, "answer": {...}}')
+
     init_user = (
         f"QUESTION ({task['id']}): {task['question']}\n\n"
-        f"Compiled states:\n{summaries}{stmt_txt}{diff_txt}\n"
-        f"Pinned filing doc_keys (for find_quote/read_pages): {list(doc_paths)}\n"
+        f"Compiled states:\n{summaries}{stmt_txt}{diff_txt}{lazy_ctx_txt}\n"
+        f"Pinned filing doc_keys: {list(doc_paths)}\n"
         f"Scenario inputs: {json.dumps(task['inputs'], default=str)}\n\n"
         f"{_PLAN_OPS}\n"
         f"Final answer schema (for done=true): {ans_schema}\n"
         "Emit ONE JSON action now."
     )
-    step_schema = ('{"tool": "stress|find_quote|read_pages", "state_ref": "before|after", '
-                   '"call": {}, "doc_key": "", "verbatim": "", "pages": [1]} '
-                   'OR {"done": true, "answer": {...}}')
 
     with track_costs() as ct:
         chat_hist: list[dict[str, str]] = []
         cur_user = init_user
         for _turn in range(4):
             try:
-                step = chat(system, cur_user, step_schema, model=model, timeout=60,
+                step = chat(system, cur_user, step_schema, model=model,
+                            timeout=(35 if compile_mode == "lazy" else 60),
                             history=(chat_hist or None))
             except Exception as exc:
                 chat_hist.append({"role": "user", "content": cur_user})
@@ -1405,6 +1494,56 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str) -
                         tool_valid = True
                         outputs_by_ref[ref] = out
                     tool_out = _compact_stress_out(out)
+            elif tool_name == "pack_context":
+                q_arg = str(step.get("query") or task["question"])
+                try:
+                    res_pc = mcp_call("pack_context", {
+                        "state": states[active_ref], "paths": all_paths, "doc_ids": all_doc_ids,
+                        "mode": str(step.get("mode") or "closure"),
+                        "query": q_arg,
+                        "section_ids": step.get("section_ids"),
+                        "terms": step.get("terms"),
+                        "max_chars": 6000,
+                    })
+                    if isinstance(res_pc, dict) and res_pc.get("ok"):
+                        tool_valid = True
+                        context_chars = max(context_chars, int(res_pc.get("char_len") or 0))
+                    tool_out = {
+                        "ok": bool(res_pc.get("ok")), "char_len": res_pc.get("char_len"),
+                        "selected_sections": res_pc.get("selected_sections"),
+                        "resolved_definitions": res_pc.get("resolved_definitions"),
+                        "text": str(res_pc.get("text") or "")[:6000],
+                    }
+                except Exception as exc:
+                    tool_out = {"ok": False, "errors": [f"{type(exc).__name__}: {exc}"]}
+            elif tool_name == "compile":
+                q_arg = str(step.get("query") or task["question"])
+                ref = str(step.get("state_ref") or active_ref)
+                if ref not in states:
+                    ref = active_ref
+                try:
+                    res_lc = mcp_call("compile", {
+                        "paths": all_paths, "doc_ids": all_doc_ids,
+                        "state": states[ref], "lazy": True, "query": q_arg,
+                        "section_ids": step.get("section_ids"),
+                        "terms": step.get("terms"), "max_chars": 6000,
+                    })
+                    if isinstance(res_lc, dict) and isinstance(res_lc.get("state"), dict):
+                        states[ref] = res_lc["state"]
+                    if isinstance(res_lc, dict) and res_lc.get("compiled"):
+                        tool_valid = True
+                        compile_ok = True
+                    pkt = (res_lc.get("context_packet") or {}) if isinstance(res_lc, dict) else {}
+                    context_chars = max(context_chars, int(pkt.get("char_len") or 0))
+                    tool_out = {
+                        "ok": bool(res_lc.get("ok")), "compiled": bool(res_lc.get("compiled")),
+                        "cache_hit": bool(res_lc.get("cache_hit")),
+                        "program_id": res_lc.get("program_id"),
+                        "state_summary": _state_summary(states[ref]),
+                        "context_excerpt": str(pkt.get("text") or "")[:2400],
+                    }
+                except Exception as exc:
+                    tool_out = {"ok": False, "errors": [f"{type(exc).__name__}: {exc}"]}
             elif tool_name == "find_quote":
                 dkey = str(step.get("doc_key") or "")
                 dpath = doc_paths.get(dkey) or (next(iter(doc_paths.values()), None) if doc_paths else None)
@@ -1448,7 +1587,7 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str) -
                             "hint": "use tool stress|find_quote|read_pages or done=true with answer"}
             chat_hist.append({"role": "user", "content": cur_user})
             chat_hist.append({"role": "assistant", "content": json.dumps(step, default=str)})
-            cur_user = (f"MCP tool result:\n{json.dumps(tool_out, default=str)[:4500]}\n"
+            cur_user = (f"MCP tool result:\n{json.dumps(tool_out, default=str)[:6500]}\n"
                         "Emit next tool step OR {\"done\": true, \"answer\": <JSON matching schema>}.")
         if is_heldout and agent_answer is None and not abstained:
             try:
@@ -1478,24 +1617,31 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str) -
             "solve_ms": round(solve_ms, 3),
             "wall_s": round(time.perf_counter() - t_start, 3),
             "compile_log": bundle.get("compile_log") or [],
-            "diff_mode": diff_info.get("mode")}
+            "diff_mode": diff_info.get("mode"),
+            "compile_mode": compile_mode,
+            "context_chars": context_chars}
 
 
-def _write_report(rows: list[dict[str, Any]], summary: dict[str, Any], live: bool) -> None:
-    out_dir = ROOT / "artifacts" / "v9_e2e"
+def _write_report(rows: list[dict[str, Any]], summary: dict[str, Any], live: bool,
+                  report_dir: Path | None = None) -> None:
+    out_dir = report_dir or (ROOT / "artifacts" / "v9_e2e")
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "v9_e2e_results.json").write_text(
+    stem = "v10_context" if (report_dir and "v10" in str(report_dir)) else "v9_e2e"
+    (out_dir / f"{stem}_results.json").write_text(
         json.dumps({"summary": summary, "tasks": rows}, indent=2, default=str), encoding="utf-8")
-    title = "V9 E2E Live Report" if live else "V9 E2E Hermetic Smoke Report"
+    title = (f"V10 Context Ablation Report ({summary.get('compile_mode')})"
+             if stem == "v10_context"
+             else ("V9 E2E Live Report" if live else "V9 E2E Hermetic Smoke Report"))
     lines = [f"# {title}", "",
-             f"- Split: {summary.get('split')} | Tier filter: {summary.get('tier')} | "
-             f"Tasks: {summary.get('n')}",
+             f"- Split: {summary.get('split')} | Compile mode: {summary.get('compile_mode', 'eager')} | "
+             f"Tier filter: {summary.get('tier')} | Tasks: {summary.get('n')}",
              f"- Arm A (Raw Flagship) acc: {summary.get('arm_a_acc')} | "
              f"Arm B (MCP Flagship) acc: {summary.get('arm_b_acc')} | "
              f"Arm C (MCP Small) acc: {summary.get('arm_c_acc')}",
              f"- Costs: A=${summary.get('arm_a_cost_usd')} B=${summary.get('arm_b_cost_usd')} "
              f"C=${summary.get('arm_c_cost_usd')} | Fabrications: {summary.get('fab')} | "
-             f"Median solve: {summary.get('median_solve_ms')}ms", ""]
+             f"Max context chars: {summary.get('max_context_chars')} | "
+             f"Median solve: {summary.get('median_solve_ms')}ms | Wall: {summary.get('wall_s')}s", ""]
     if summary.get("tier_acc"):
         lines.append("## Per-Tier Accuracy")
         lines.append("")
@@ -1528,7 +1674,8 @@ def _write_report(rows: list[dict[str, Any]], summary: dict[str, Any], live: boo
         fab_s = f"{b_d.get('fab', 0)}/{c_d.get('fab', 0)}"
         lines.append(f"| {r.get('id')} | T{r.get('tier')} | {r.get('arm_a', '-')} | "
                      f"{r.get('arm_b', '-')} | {r.get('arm_c', '-')} | {comp} | {fb} | {tb} | {fab_s} |")
-    (out_dir / "V9_E2E_REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    md_name = "V10_CONTEXT_REPORT.md" if stem == "v10_context" else "V9_E2E_REPORT.md"
+    (out_dir / md_name).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _filter_tasks(tasks: list[dict[str, Any]], tier: str, only: set[str],
@@ -1544,11 +1691,14 @@ def _filter_tasks(tasks: list[dict[str, Any]], tier: str, only: set[str],
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="v9 dev end-to-end raw-HTML benchmark")
+    ap = argparse.ArgumentParser(description="v9/v10 end-to-end raw-HTML benchmark")
     ap.add_argument("--split", choices=["dev", "heldout", "all"], default="dev")
     ap.add_argument("--tier", choices=["1", "2", "3", "all"], default="all")
-    ap.add_argument("--arm", choices=["A", "B", "C", "all"], default="all",
-                    help="live arm(s): A raw flagship, B/C flagship/small + qleric mcp")
+    ap.add_argument("--arm", choices=["A", "B", "C", "BC", "all"], default="all",
+                    help="live arm(s): A raw flagship, B/C flagship/small + qleric mcp, BC both MCP arms")
+    ap.add_argument("--compile-mode", choices=["eager", "lazy"], default="eager",
+                    help="eager: full sharded compile upfront; lazy: v10 $0 doc_index + <=6k closure + on-demand compile")
+    ap.add_argument("--report-dir", default="", help="optional output directory for report artifacts")
     ap.add_argument("--live", action="store_true", help="run live arms (default: $0 hermetic)")
     ap.add_argument("--write-report", action="store_true")
     ap.add_argument("--model", default=None, help="flagship model override")
@@ -1572,31 +1722,33 @@ def main() -> int:
               f"(held-out set lands in Slice 4).")
         return 1
     man = _manifest()
+    rep_dir = Path(args.report_dir) if args.report_dir else None
 
     if not args.live:
         rows, verdict = _run_hermetic(tasks)
         if args.write_report:
             summary = {"split": args.split, "tier": args.tier, "n": len(rows),
-                       "hermetic_ok": verdict}
-            _write_report(rows, summary, live=False)
-            print("Wrote artifacts/v9_e2e/{V9_E2E_REPORT.md,v9_e2e_results.json}")
+                       "compile_mode": args.compile_mode, "hermetic_ok": verdict}
+            _write_report(rows, summary, live=False, report_dir=rep_dir)
+            print(f"Wrote report to {rep_dir or (ROOT / 'artifacts' / 'v9_e2e')}")
         return 0 if verdict else 1
 
     from qleric.lm import DEFAULT_BIG_MODEL, DEFAULT_MODEL, has_key
     big = args.model or DEFAULT_BIG_MODEL
     small = args.model_small or DEFAULT_MODEL
-    arms = {"A": args.arm in ("A", "all"), "B": args.arm in ("B", "all"),
-            "C": args.arm in ("C", "all")}
+    arms = {"A": args.arm in ("A", "all"), "B": args.arm in ("B", "BC", "all"),
+            "C": args.arm in ("C", "BC", "all")}
     if not has_key():
         print("VERDICT: FAIL (--live but no provider API key configured)")
         return 1
-    print(f"V9_E2E --live: split={args.split} tier={args.tier} big={big} small={small} "
-          f"arm={args.arm} tasks={len(tasks)}", flush=True)
+    t_run0 = time.perf_counter()
+    print(f"V9_E2E --live: split={args.split} compile_mode={args.compile_mode} tier={args.tier} "
+          f"big={big} small={small} arm={args.arm} tasks={len(tasks)}", flush=True)
     rows: list[dict[str, Any]] = []
     agg = {k: {"passed": 0, "n": 0, "cost": 0.0} for k in ("A", "B", "C")}
     stage_by_arm = {k: {"compile_ok": 0, "facts_bound": 0, "tool_valid": 0, "answer_ok": 0}
                     for k in ("B", "C") if arms[k]}
-    fab_total, solve_times, spent = 0, [], 0.0
+    fab_total, solve_times, ctx_chars_list, spent = 0, [], [], 0.0
     for task in tasks:
         if spent >= float(args.max_cost_usd):
             print(f"STOP: reached --max-cost-usd ${args.max_cost_usd:.2f} (spent ${spent:.4f})",
@@ -1617,7 +1769,7 @@ def main() -> int:
                     res.setdefault("solve_ms", 0.0)
                     res.setdefault("compile_s", 0.0)
                 else:
-                    res = _run_planner_arm(task, man, model)
+                    res = _run_planner_arm(task, man, model, compile_mode=args.compile_mode)
             except Exception as exc:  # arm crash = failed stage, never abort suite
                 res = {"answer": {}, "cost_usd": 0.0, "fab": 1, "solve_ms": 0.0,
                        "compile_ok": False, "facts_bound": False, "tool_valid": False,
@@ -1642,12 +1794,16 @@ def main() -> int:
                 "cost_usd": res.get("cost_usd"),
                 "compile_s": res.get("compile_s"),
                 "solve_ms": res.get("solve_ms"),
+                "wall_s": res.get("wall_s"),
+                "context_chars": res.get("context_chars"),
                 "compile_log": res.get("compile_log"),
                 "diff_mode": res.get("diff_mode"),
             }
             if arm in ("B", "C"):
                 fab_total += int(res.get("fab") or 0)
                 solve_times.append(float(res.get("solve_ms") or 0.0))
+                if res.get("context_chars"):
+                    ctx_chars_list.append(int(res["context_chars"]))
                 for stage in ("compile_ok", "facts_bound", "tool_valid", "answer_ok"):
                     stage_by_arm[arm][stage] += int(bool(row["arms"][arm].get(stage)))
         rows.append(row)
@@ -1664,8 +1820,10 @@ def main() -> int:
             tier_acc[arm][f"T{t}"] = (round(sum(1 for r in trows if r[f"arm_{arm.lower()}"] == "PASS") / len(trows), 4)
                                       if trows else None)
     summary: dict[str, Any] = {
-        "split": args.split, "tier": args.tier, "n": len(rows),
+        "split": args.split, "compile_mode": args.compile_mode, "tier": args.tier, "n": len(rows),
         "fab": fab_total,
+        "max_context_chars": max(ctx_chars_list) if ctx_chars_list else None,
+        "wall_s": round(time.perf_counter() - t_run0, 2),
         "median_solve_ms": round(statistics.median(solve_times), 3) if solve_times else None,
         "arm_a_cost_usd": round(agg["A"]["cost"], 6),
         "arm_b_cost_usd": round(agg["B"]["cost"], 6),
@@ -1677,10 +1835,11 @@ def main() -> int:
         if agg[arm]["n"]:
             summary[f"arm_{arm.lower()}_acc"] = round(agg[arm]["passed"] / agg[arm]["n"], 4)
     if args.write_report:
-        _write_report(rows, summary, live=True)
-        print("Wrote artifacts/v9_e2e/{V9_E2E_REPORT.md,v9_e2e_results.json}")
-    print(f"\nV9_E2E (--live): A={summary.get('arm_a_acc')} B={summary.get('arm_b_acc')} "
-          f"C={summary.get('arm_c_acc')} fab={fab_total} spent=${spent:.4f} "
+        _write_report(rows, summary, live=True, report_dir=rep_dir)
+        print(f"Wrote report to {rep_dir or (ROOT / 'artifacts' / 'v9_e2e')}")
+    print(f"\nV9_E2E (--live, {args.compile_mode}): A={summary.get('arm_a_acc')} B={summary.get('arm_b_acc')} "
+          f"C={summary.get('arm_c_acc')} fab={fab_total} max_ctx={summary.get('max_context_chars')} "
+          f"wall={summary.get('wall_s')}s spent=${spent:.4f} "
           f"tier_acc={tier_acc} waterfall={stage_by_arm}")
     return 0
 

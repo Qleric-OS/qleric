@@ -99,6 +99,47 @@ class TestMcpErgonomics(unittest.TestCase):
         self.assertEqual(_grade(task, res["answer"]), [])
         self.assertTrue(seen_hist[1])
 
+    def test_mcp_pack_context_skeleton_and_closure_caps(self):
+        import tempfile
+        from pathlib import Path
+
+        tool_names = [t["name"] for t in mcp.TOOLS]
+        self.assertIn("pack_context", tool_names)
+        comp_props = next(t for t in mcp.TOOLS if t["name"] == "compile")["inputSchema"]["properties"]
+        self.assertIn("lazy", comp_props)
+        self.assertIn("section_ids", comp_props)
+
+        txt = (
+            'Section 1.01. Defined Terms. "Required Lenders" means Lenders holding more than 50% of Loans.\n'
+            "Section 7.10. Financial Covenant. Consolidated First Lien Net Leverage Ratio shall not exceed 4.25:1.00.\n"
+            "Section 9.02. Amendments. Release of all Collateral requires consent of 66-2/3% of Holders.\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "credit.txt"
+            p.write_text(txt, encoding="utf-8")
+            c_res = mcp.call("compile", {"paths": [str(p)], "no_llm": True, "issuer_id": "ACME"})
+            self.assertTrue(c_res["ok"])
+            st = c_res["state"]
+            self.assertIn("doc_index", st)
+
+            # Skeleton mode reuses state.doc_index with <= 2500 cap
+            sk = mcp.call("pack_context", {"state": st, "mode": "skeleton", "max_chars": 99999})
+            self.assertTrue(sk["ok"])
+            self.assertEqual(sk["mode"], "skeleton")
+            self.assertLessEqual(sk["char_len"], 2500)
+            self.assertIn("7.10", sk["text"])
+
+            # Closure mode clamps hard to <= 6000 chars even when caller asks for 50000
+            cl = mcp.call("pack_context", {
+                "paths": [str(p)], "state": st, "mode": "closure",
+                "query": "What is the Section 7.10 leverage cap?",
+                "section_ids": ["7.10"], "max_chars": 50000,
+            })
+            self.assertTrue(cl["ok"])
+            self.assertEqual(cl["mode"], "closure")
+            self.assertLessEqual(cl["char_len"], 6000)
+            self.assertIn("4.25:1.00", cl["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

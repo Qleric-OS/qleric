@@ -186,6 +186,7 @@ class IssuerState:
     assumptions: dict[str, Any] = field(default_factory=dict)
     facts: dict[str, Any] = field(default_factory=dict)
     history: list[dict[str, Any]] = field(default_factory=list)
+    doc_index: dict[str, Any] = field(default_factory=dict)
     _base_dir: str | None = field(default=None, repr=False, compare=False)
 
     def to_dict(self, *, copy: bool = True) -> dict[str, Any]:
@@ -199,7 +200,7 @@ class IssuerState:
         def _c(v: Any) -> Any:
             return _json_clone(v) if copy else v
 
-        return {
+        out = {
             "schema_version": self.schema_version,
             "issuer_id": self.issuer_id,
             "filings": _c(self.filings),
@@ -210,6 +211,9 @@ class IssuerState:
             "facts": _c(self.facts),
             "history": _c(self.history),
         }
+        if self.doc_index:
+            out["doc_index"] = _c(self.doc_index)
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "IssuerState":
@@ -225,11 +229,12 @@ class IssuerState:
         programs = data.get("programs") or {}
         assumptions = data.get("assumptions") or {}
         facts = data.get("facts") or {}
+        doc_index = data.get("doc_index") or {}
         for name, val, want in (
                 ("filings", filings, list), ("reconciliation_bridges", bridges, list),
                 ("history", history, list), ("statements", statements, dict),
                 ("programs", programs, dict), ("assumptions", assumptions, dict),
-                ("facts", facts, dict)):
+                ("facts", facts, dict), ("doc_index", doc_index, dict)):
             if not isinstance(val, want):
                 raise StateError(f"state field {name!r} must be a {want.__name__}")
         # 7.0 and 7.1 both load seamlessly: statements canonicalize to
@@ -245,6 +250,7 @@ class IssuerState:
             assumptions=_json_clone(dict(assumptions)),
             facts=_json_clone(dict(facts)),
             history=_json_clone(list(history)),
+            doc_index=_json_clone(dict(doc_index)),
         )
 
     def clone(self) -> "IssuerState":
@@ -263,6 +269,7 @@ class IssuerState:
             assumptions=_json_clone(self.assumptions),
             facts=_json_clone(self.facts),
             history=_json_clone(self.history),
+            doc_index=_json_clone(self.doc_index),
         )
 
 
