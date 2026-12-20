@@ -96,9 +96,9 @@ class Leg48Base(unittest.TestCase):
         self.dir.cleanup()
 
     def compile_cli(self, *extra):
-        rc, out = _cli(["compile", str(self.is24), str(self.sbc24), "--no-llm",
+        rc, out = _cli(["solve", str(self.is24), str(self.sbc24), "--no-llm",
                         "--program", json.dumps(RAW_PROGRAM), *extra,
-                        "-o", str(self.state)])
+                        "--save-state", str(self.state)])
         self.assertEqual(rc, 0, out)
         return json.loads(self.state.read_text())
 
@@ -337,41 +337,45 @@ class TestIdentity(Leg48Base):
 
 
 class TestCompileDiffStressParity(Leg48Base):
-    def test_compile_parity_stdout_and_file(self):
+    def test_solve_ingest_parity_stdout_and_file(self):
         from qleric.mcp import call
 
-        rc, out = _cli(["compile", str(self.is24), str(self.sbc24), "--no-llm",
+        rc, out = _cli(["solve", str(self.is24), str(self.sbc24), "--no-llm",
                         "--program", json.dumps(RAW_PROGRAM)])
         self.assertEqual(rc, 0)
         cli_result = json.loads(out)
-        mcp_result = call("compile", {"paths": [str(self.is24), str(self.sbc24)],
-                                      "no_llm": True, "program": RAW_PROGRAM})
-        mcp_result.pop("chat", None)
+        mcp_result = call("solve", {"paths": [str(self.is24), str(self.sbc24)],
+                                    "no_llm": True, "program": RAW_PROGRAM})
         self.assertEqual(cli_result, mcp_result)
-        # -o writes the bare state; MCP result carries it under "state".
-        rc, _ = _cli(["compile", str(self.is24), str(self.sbc24), "--no-llm",
-                      "--program", json.dumps(RAW_PROGRAM), "-o", str(self.state)])
+        # --save-state writes the bare state; stdout/MCP payloads omit "state".
+        rc, _ = _cli(["solve", str(self.is24), str(self.sbc24), "--no-llm",
+                      "--program", json.dumps(RAW_PROGRAM), "--save-state", str(self.state)])
         self.assertEqual(rc, 0)
-        self.assertEqual(json.loads(self.state.read_text()), cli_result["state"])
+        self.assertNotIn("state", cli_result)
+        self.assertNotIn("state", mcp_result)
+        self.assertEqual(json.loads(self.state.read_text())["schema_version"], "7.1")
 
     def test_mcp_tools_listed(self):
         from qleric.mcp import TOOLS
 
-        names = {t["name"] for t in TOOLS}
-        self.assertTrue({"compile", "diff", "stress"} <= names)
+        names = [t["name"] for t in TOOLS]
+        self.assertEqual(names, ["solve"])
 
     def test_diff_parity_and_zero_cross_table(self):
         from qleric.mcp import call
 
         self.compile_cli()
-        rc, out = _cli(["diff", str(self.state), str(self.is25), str(self.sbc25), "--no-llm"])
+        rc, out = _cli(["solve", "--state", str(self.state),
+                        "--compare", str(self.is25), str(self.sbc25), "--no-llm"])
         self.assertEqual(rc, 0)
         cli_result = json.loads(out)
-        mcp_result = call("diff", {"state": str(self.state),
-                                   "paths": [str(self.is25), str(self.sbc25)],
-                                   "no_llm": True})
+        mcp_result = call("solve", {"state": str(self.state),
+                                    "compare_paths": [str(self.is25), str(self.sbc25)],
+                                    "no_llm": True})
+        cli_result["diff"].pop("propagation_ms", None)
+        mcp_result["diff"].pop("propagation_ms", None)
         self.assertEqual(cli_result, mcp_result)
-        findings = mcp_result["findings"]
+        findings = mcp_result["diff"]["financial_deltas"]
         # Same-type drift only: revenue/net-income (income) + technology (sbc).
         pairs = {(f["statement_type"], f["row_key"]) for f in findings}
         self.assertIn(("income_statement", "revenue"), pairs)
@@ -393,11 +397,11 @@ class TestCompileDiffStressParity(Leg48Base):
         q.write_bytes(_html(IS, ("Three Months Ended December 31, 2024", "2023"),
                             [("Revenue", "260", "900")]))
         state_f = self.d / "dur_state.json"
-        rc, _ = _cli(["compile", str(fy), "--no-llm", "-o", str(state_f)])
+        rc, _ = _cli(["solve", str(fy), "--no-llm", "--save-state", str(state_f)])
         self.assertEqual(rc, 0)
-        rc, out = _cli(["diff", str(state_f), str(q), "--no-llm"])
+        rc, out = _cli(["solve", "--state", str(state_f), "--compare", str(q), "--no-llm"])
         self.assertEqual(rc, 0)
-        self.assertEqual(json.loads(out)["findings"], [])
+        self.assertEqual(json.loads(out)["diff"]["financial_deltas"], [])
 
         mat1 = self.d / "mat1.html"
         mat1.write_bytes(_html("Maturities of Long-Term Debt", ("December 31, 2024",),
@@ -422,33 +426,34 @@ class TestCompileDiffStressParity(Leg48Base):
         self.compile_cli()
         facts_f = self.d / "facts.json"
         facts_f.write_text(json.dumps(FACTS))
-        for op, extra in (("capacity", []), ("simulate", []), ("path", []), ("spread", [])):
-            rc, out = _cli(["stress", str(self.state), "--op", op,
-                            "--facts", str(facts_f), "-o", str(self.d / f"{op}.json")])
+        for op in ("capacity", "simulate", "path", "spread"):
+            rc, _out = _cli(["solve", "--state", str(self.state), "--op", op,
+                             "--facts", str(facts_f), "-o", str(self.d / f"{op}.json")])
             cli = json.loads((self.d / f"{op}.json").read_text())
-            mcp = call("stress", {"state": str(self.state), "op": op, "facts": FACTS})
+            mcp = call("solve", {"state": str(self.state), "op": op, "facts": FACTS})
             self.assertEqual(cli, mcp, op)
+            sol = cli["solution"]
             if op == "capacity":
-                self.assertEqual(cli["max_capacity"], 117_000_000.0)
+                self.assertEqual(sol["max_capacity"], 117_000_000.0)
                 self.assertEqual(rc, 0)
             if op == "path":
-                self.assertTrue(cli["ok"])
-                self.assertTrue(cli["steps"])
-                self.assertTrue(cli["paths"])
+                self.assertTrue(sol["ok"])
+                self.assertTrue(sol["steps"])
+                self.assertTrue(sol["paths"])
             if op == "spread":
-                self.assertTrue(cli["ok"])
+                self.assertTrue(sol["ok"])
                 self.assertEqual(rc, 0)
-                self.assertEqual(cli["total_spread"], 0.0)
+                self.assertEqual(sol["total_spread"], 0.0)
 
     def test_stress_no_program_fails_closed(self):
         from qleric.mcp import call
 
-        rc, _ = _cli(["compile", str(self.is24), "--no-llm", "-o", str(self.state)])
+        rc, _ = _cli(["solve", str(self.is24), "--no-llm", "--save-state", str(self.state)])
         self.assertEqual(rc, 0)
-        rc, out = _cli(["stress", str(self.state), "--op", "capacity"])
+        rc, out = _cli(["solve", "--state", str(self.state), "--op", "capacity", "--no-llm"])
         self.assertEqual(rc, 1)
         self.assertFalse(json.loads(out)["ok"])
-        mcp = call("stress", {"state": str(self.state), "op": "capacity"})
+        mcp = call("solve", {"state": str(self.state), "op": "capacity", "no_llm": True})
         self.assertEqual(json.loads(out), mcp)
 
     def test_keyless_and_fast(self):
@@ -457,8 +462,8 @@ class TestCompileDiffStressParity(Leg48Base):
         from qleric.surface import stress_state
 
         with mock.patch.dict(os.environ, {}, clear=True):
-            mcp = call("compile", {"paths": [str(self.is24)], "no_llm": True,
-                                   "program": RAW_PROGRAM})
+            mcp = call("solve", {"paths": [str(self.is24)], "no_llm": True,
+                                 "program": RAW_PROGRAM})
         self.assertTrue(mcp["ok"])
         self.assertEqual(mcp["cost_usd"], 0.0)
         self.compile_cli()
@@ -471,18 +476,19 @@ class TestCompileDiffStressParity(Leg48Base):
         self.assertTrue(res["ok"])
         self.assertLess(min(times), 0.005, times)
 
-    def test_query_no_llm_dossier(self):
+    def test_query_no_llm_fast_path(self):
         from qleric.mcp import call
 
-        rc, out = _cli(["compile", str(self.is24), "--no-llm",
-                        "--query", "What restricts debt incurrence?"])
+        rc, out = _cli(["solve", str(self.is24), "--no-llm",
+                        "-q", "What restricts debt incurrence?"])
         self.assertEqual(rc, 0)
         cli = json.loads(out)
-        self.assertEqual(cli["mode"], "no_llm_dossier")
-        self.assertIn("dossier", cli)
-        self.assertEqual(cli["state"]["programs"], {})
-        mcp = call("compile", {"paths": [str(self.is24)], "no_llm": True,
-                               "query": "What restricts debt incurrence?"})
+        self.assertEqual(cli["mode"], "inspect")
+        self.assertIn("evidence", cli)
+        self.assertNotIn("state", cli)
+        self.assertEqual(cli["provenance"]["tier"], "VERIFIED_DETERMINISTIC")
+        mcp = call("solve", {"paths": [str(self.is24)], "no_llm": True,
+                             "question": "What restricts debt incurrence?"})
         self.assertEqual(cli, mcp)
 
 

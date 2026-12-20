@@ -13,6 +13,7 @@ only.
 """
 from __future__ import annotations
 
+import itertools
 import time
 from typing import Any, Mapping
 
@@ -21,10 +22,29 @@ from .common import SOLVE_UNDERSPECIFIED, SOLVE_VERSION, _fail, _round6
 from .spread import _collect_assumptions
 from .stack import _as_program_map
 
-__all__ = ["solve_consent_requirements"]
+__all__ = ["solve_consent_requirements", "solve_lme_path"]
 
 _ELEVATED_PCT = 66.7
 _EPS = 1e-9
+_SACRED_PCT = 100.0
+_TWO_THIRDS_PCT = 200.0 / 3.0
+_MAX_LME_COMBOS = 4096
+
+
+def _is_reserved_rule(rule: GovernanceRuleSpec) -> bool:
+    """True when the cited clause text is a ``[Reserved]`` placeholder."""
+    text = " ".join([rule.verbatim or "", rule.label or ""]).strip().lower()
+    return "[reserved]" in text or text == "reserved"
+
+
+def _classify_threshold(pct: float | None) -> str:
+    if pct is None:
+        return "unknown"
+    if pct >= _SACRED_PCT - _EPS:
+        return "sacred"
+    if pct >= _TWO_THIRDS_PCT - 1e-6:
+        return "supermajority"
+    return "majority"
 
 
 def _parse_change(change: Any, idx: int) -> tuple[str, str | None, str | None, list[str], set[str]]:
@@ -126,6 +146,16 @@ def solve_consent_requirements(
         resolved = _resolved(pid)
         specific = [r for r in prog.governance_rules
                     if not r.is_default and _matches(r, eff_tags, target_id)]
+        # Fail closed on [Reserved]/placeholder clauses: a reserved
+        # covenant grants no consent path and must never surface as a
+        # usable threshold (nor silently fall back to a default).
+        for rule in specific or ([default] if default else []):
+            if _is_reserved_rule(rule):
+                raise _fail(
+                    f"{SOLVE_UNDERSPECIFIED}: proposed_changes[{idx}] on {pid!r} matches "
+                    f"reserved/missing covenant rule {rule.rule_id!r} "
+                    f"({(rule.verbatim or rule.label or rule.section_id)!r}); "
+                    f"no consent path can be derived from a [Reserved] clause")
         scored = [(_round6(_eff_threshold(r, default, resolved)), r) for r in specific]
         scored.sort(key=lambda kv: (-kv[0], -kv[1].threshold_pct, kv[1].rule_id))
         chosen = scored[0][1] if scored else default
@@ -201,5 +231,168 @@ def solve_consent_requirements(
         "elevated_gates": elevated,
         "bypass_sensitivity": sensitivity,
         "unresolved_changes": unresolved,
+        "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+    }
+
+
+def solve_lme_path(
+    programs: Any,
+    proposed_changes: Any,
+    *,
+    state: Any = None,
+    assumptions: Mapping[str, bool] | None = None,
+    strict: bool = True,
+) -> dict[str, Any]:
+    """Minimum voting-threshold path across instruments for an LME.
+
+    Searches bypass-assumption assignments (caller-pinned assumptions
+    stay fixed) minimizing first the maximum required threshold across
+    instruments, then the sum of per-instrument thresholds. Every
+    citation carries the verbatim clause text and section; nominal
+    ``100%`` rules are classified as sacred rights. Fails closed
+    (``SOLVE_UNDERSPECIFIED``) on ``[Reserved]`` clauses and on changes
+    matching no rule where the program declares no default — both via
+    the strict consent solver, never downgraded to a guess.
+    """
+    t0 = time.perf_counter()
+    pmap = _as_program_map(programs)
+    compiled = {pid: compile_rule_program(raw) for pid, raw in pmap.items()}
+    # Validation pass: unknown pids always raise; with ``strict`` (the
+    # LME default) reserved clauses and missing covenants (no matched
+    # rule + no default) raise too. Non-strict callers (amend) report
+    # such changes as unresolved citations instead.
+    solve_consent_requirements(pmap, proposed_changes, state=state,
+                               assumptions=assumptions, strict=strict)
+    user: dict[str, bool] = {str(k): bool(v) for k, v in (assumptions or {}).items()}
+
+    resolved_base: dict[str, dict[str, bool]] = {}
+    branches_by_aid: dict[str, tuple[bool, ...]] = {}
+    for pid, prog in compiled.items():
+        resolved = {s.assumption_id: s.default for s in _collect_assumptions(prog, state)}
+        resolved.update(user)
+        resolved_base[pid] = resolved
+        for spec in _collect_assumptions(prog, state):
+            branches_by_aid.setdefault(spec.assumption_id,
+                                       tuple(bool(b) for b in spec.branches) or (False, True))
+
+    parsed = [_parse_change(c, i) for i, c in enumerate(proposed_changes)]
+    defaults = {pid: _default_rule(prog) for pid, prog in compiled.items()}
+    matched: list[tuple[int, str, GovernanceRuleSpec | None, list[GovernanceRuleSpec]]] = []
+    search_aids: list[str] = []
+    for idx, (pid, _kind, target_id, _tags, eff_tags) in enumerate(parsed):
+        prog = compiled[pid]
+        default = defaults[pid]
+        specific = [r for r in prog.governance_rules
+                    if not r.is_default and _matches(r, eff_tags, target_id)]
+        matched.append((idx, pid, default, specific))
+        if default is not None:
+            for r in specific:
+                aid = r.bypass_assumption
+                if aid and aid not in user and aid not in search_aids:
+                    search_aids.append(aid)
+
+    def _evaluate(assign: Mapping[str, bool]):
+        per_pid: dict[str, float] = {}
+        citations: list[dict[str, Any]] = []
+        for idx, pid, default, specific in matched:
+            resolved = dict(resolved_base[pid])
+            resolved.update(assign)
+            scored = [(_round6(_eff_threshold(r, default, resolved)), r) for r in specific]
+            scored.sort(key=lambda kv: (-kv[0], -kv[1].threshold_pct, kv[1].rule_id))
+            if scored:
+                eff_pct, chosen = scored[0]
+            else:
+                chosen = default
+                eff_pct = _round6(chosen.threshold_pct) if chosen else None
+            if eff_pct is not None and (pid not in per_pid or eff_pct > per_pid[pid]):
+                per_pid[pid] = eff_pct
+            citations.append({
+                "change_index": idx, "program_id": pid,
+                "rule_id": chosen.rule_id if chosen else None,
+                "section_id": chosen.section_id if chosen else "",
+                "verbatim": chosen.verbatim if chosen else "",
+                "label": chosen.label if chosen else "",
+                "threshold_pct": eff_pct,
+                "nominal_threshold_pct": (_round6(chosen.threshold_pct) if chosen else None),
+                "classification": _classify_threshold(eff_pct),
+                "nominal_classification": _classify_threshold(
+                    _round6(chosen.threshold_pct) if chosen else None),
+                "bypass_assumption": chosen.bypass_assumption if chosen else None,
+                "bypass_active": bool(
+                    chosen is not None and eff_pct is not None
+                    and eff_pct < chosen.threshold_pct - _EPS),
+            })
+        max_pct = max(per_pid.values()) if per_pid else None
+        total = _round6(sum(per_pid.values()))
+        key = (0.0 if max_pct is None else max_pct, total,
+               tuple(bool(assign.get(a, resolved_base.get(parsed[0][0], {}).get(a, False)))
+                     for a in search_aids))
+        tie = tuple(bool(assign.get(a, False)) for a in search_aids)
+        return (key[0], key[1], tie), max_pct, per_pid, citations
+
+    branch_lists = [branches_by_aid.get(a, (False, True)) for a in search_aids]
+    space = 1
+    for bl in branch_lists:
+        space *= max(1, len(bl))
+    exhaustive = space <= _MAX_LME_COMBOS
+    if exhaustive:
+        best_assign: dict[str, bool] = {}
+        best = None
+        for combo in itertools.product(*branch_lists) if branch_lists else [()]:
+            assign = dict(zip(search_aids, combo))
+            res = _evaluate(assign)
+            if best is None or res[0] < best[0]:
+                best, best_assign = res, assign
+    else:
+        # Start from the first declaring program's default per aid,
+        # then greedily flip while the objective improves.
+        best_assign = {a: False for a in search_aids}
+        for pid in compiled:
+            for a in search_aids:
+                if a in resolved_base[pid]:
+                    best_assign[a] = bool(resolved_base[pid][a])
+        best = _evaluate(best_assign)
+        improved = True
+        rounds = 0
+        while improved and rounds <= len(search_aids):
+            improved = False
+            rounds += 1
+            for a, branches in zip(search_aids, branch_lists):
+                for val in branches:
+                    if bool(best_assign.get(a)) == bool(val):
+                        continue
+                    trial = dict(best_assign)
+                    trial[a] = bool(val)
+                    res = _evaluate(trial)
+                    if res[0] < best[0]:
+                        best, best_assign, improved = res, trial, True
+                        break
+    assert best is not None
+    _key, max_pct, per_pid, citations = best
+    sacred = [c for c in citations if c["nominal_classification"] == "sacred"]
+    blocking = [c for c in citations if c["classification"] == "sacred"]
+    optimum = solve_consent_requirements(
+        pmap, proposed_changes, state=state,
+        assumptions={**user, **best_assign}, strict=strict)
+    return {
+        "ok": True,
+        "solve_version": SOLVE_VERSION,
+        "op": "lme",
+        "minimum_path": {
+            "assignments": dict(best_assign),
+            "per_program_assignments": {
+                pid: {a: bool(best_assign.get(a, resolved_base[pid].get(a, False)))
+                      for a in search_aids if a in resolved_base[pid] or a in best_assign}
+                for pid in compiled},
+            "max_threshold_pct": max_pct,
+            "per_instrument_thresholds": per_pid,
+            "citations": citations,
+            "sacred_rights": sacred,
+            "blocking_sacred_rights": blocking,
+            "exhaustive": exhaustive,
+            "search_space_size": space,
+            "search_variables": list(search_aids),
+        },
+        "consent": optimum,
         "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3),
     }

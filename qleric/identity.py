@@ -2,7 +2,8 @@
 
 Assigns one canonical ``statement_type`` per table (``income_statement``,
 ``balance_sheet``, ``cash_flow``, ``equity_rollforward``, ``sbc_footnote``,
-``debt_maturity``, ``segment_breakdown``, ``nongaap_reconciliation``,
+``debt_maturity``, ``debt_schedule``, ``segment_breakdown``,
+``nongaap_reconciliation``,
 ``other``) so a shared row label (HOOD income vs SBC footnote) can never
 silently pair cross-table. Keyless ($0): deterministic heading/title/
 section rules, then row fingerprints. Optional LLM path: one batched
@@ -26,7 +27,7 @@ __all__ = [
 
 STATEMENT_TYPES = (
     "income_statement", "balance_sheet", "cash_flow", "equity_rollforward",
-    "sbc_footnote", "debt_maturity", "segment_breakdown",
+    "sbc_footnote", "debt_maturity", "debt_schedule", "segment_breakdown",
     "nongaap_reconciliation", "other",
 )
 _TYPES = frozenset(STATEMENT_TYPES)
@@ -47,7 +48,7 @@ _HEADING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("sbc_footnote", r"(?i)stock[- ]based compensation|share[- ]based (?:compensation|payment)|stock compensation|employee stock (?:purchase|option)|sbc\b"),
         ("debt_maturity", r"(?i)maturit\w* of (?:long[- ]term )?debt|debt maturit|principal maturit|scheduled (?:debt )?maturit|maturities of (?:long[- ]term )?debt"),
         ("nongaap_reconciliation", r"(?i)non[- ]gaap|reconciliation of (?:net income|adjusted|.*ebitda)"),
-        ("equity_rollforward", r"(?i)changes in (?:stockholders|shareholders|members|equity)|statement of changes in .*equity|equity roll[- ]?forward"),
+        ("equity_rollforward", r"(?i)changes in (?:stockholders|shareholders|members|equity)|statement of changes in .*equity|statements? of (?:stockholders|shareholders|members)('|’)? equity|equity roll[- ]?forward"),
         ("income_statement", r"(?i)statements? of profit or loss|profit or loss and other comprehensive income"),
         ("balance_sheet", r"(?i)balance sheets?\b|statements? of financial position|financial position"),
         ("cash_flow", r"(?i)statements? of cash flows?|cash flows?\b.*(?:provided|used)"),
@@ -58,6 +59,120 @@ _HEADING_RULES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
 _FOOTNOTE_OTHER_RE = re.compile(r"(?i)fair value (?:measurements?|hierarchy|at reporting)|(?:operating|finance) leases?\b|\bleases?\b\s*(?:note|information)|\bincome taxes\b|\bdeferred taxes\b")
 _SBC_ROW_RE = re.compile(r"(?i)unrecognized (?:stock|share).*compensation|grant[- ]date fair value|aggregate intrinsic value|options outstanding|rsus?\b|psus?\b|weighted[- ]average exercise|forfeited|vested and expected to vest")
 _YEAR_ROW_RE = re.compile(r"^\s*\(?(?:19|20)\d{2}\)?\s*$")
+
+# Debt-schedule content patterns (shared with qleric/debt_schedule.py).
+# Instrument rows only: meta (conversion terms), lease and adjustment rows
+# are excluded from the >=2-instrument threshold by construction below.
+_INSTRUMENT_RE = re.compile(
+    r"(?i)term loan|revolv\w*\s+(?:credit|facility|loan)|\brevolving\b"
+    r"|senior\s+(?:secured\s+|unsecured\s+)?notes?\b"
+    # Convertible only adjacent to notes/debenture/bond/debt — never bare
+    # ("convertible note hedge" equity rows are not instruments; the
+    # hedge guard in _is_instrument_label enforces this independently).
+    r"|convertible\s+(?:senior\s+|junior\s+)?(?:notes?|debentures?|bonds?|debt)\b"
+    r"|(?:senior|junior)\s+convertible\s+(?:notes?|debentures?|bonds?|debt)\b"
+    r"|\bdebentures?\b|credit\s+(?:facility|facilities|agreement)|commercial paper"
+    r"|\bnotes?\s+due\s+(?:19|20)\d{2}"
+    r"|\d+\.\d+\s*%\s*(?:senior|subordinated|junior|convertible|secured|unsecured)?\s*notes?\b"
+    # Coupon-year note labels: "4.250% 2025 Notes", "0.983% 2024 Notes".
+    r"|\d+\.\d+\s*%[^\n%]{0,30}?\bnotes?\b"
+    r"|subordinated\s+notes?\b|junior subordinated|first lien|second lien"
+    r"|equipment\s+(?:notes?|loan|financing)|\bnotes?\s+payable\b"
+    # Bare year-note labels ("2034 Notes"), series/maturing notes
+    # ("Series R Notes, maturing June 15, 2026"), coupon-due lines inside
+    # a Senior Notes section ("5.25% due July 2025", "1.50%, euro
+    # denominated, due March 2027"), and loan-ending tranche labels.
+    r"|^\s*(?:19|20)\d{2}\s+(?:senior\s+|subordinated\s+|convertible\s+)?notes?\b"
+    r"|\bseries\s+[a-z0-9\-]+\s+notes?\b|\bnotes?,\s*(?:matur|due)\b"
+    r"|\bsenior\s+(?:secured|unsecured)\s+debt\b"
+    r"|\bsecuritization\s+facility\b|\babl\s+facility\b|\bfacility\s+expiring\b"
+    r"|\d+\.\d+\s*%,?(?:\s+[a-z][a-z,\-]*){0,4}\s+due\s+(?:[a-z]+\.?\s+)?(?:\d{1,2},?\s+)?(?:19|20)\d{2}\b"
+    r"|\bloans?\s*(?:\(\d+\))?\s*$")
+_EQUITY_COL_RE = re.compile(
+    r"(?i)common stock|additional paid[- ]in|treasury stock|retained earnings"
+    r"|total (?:stockholders|shareholders|members)(?:\b|')|accumulated other comprehensive")
+_DISCOUNT_COMP_RE = re.compile(
+    r"(?i)unamorti[sz]ed[^.\n]{0,80}consists of|debt issuance costs?[^.\n]{0,60}consists of")
+_NET_OF_RE = re.compile(r"(?i)\bnet\s+of\b[^.\n]{0,60}$")
+_SWAP_COL_RE = re.compile(r"(?i)swap\s+notional|\bnotional\s+amount\b")
+_DEBT_TOTAL_ROW_RE = re.compile(
+    r"(?i)\btotal\s+(?:long[- ]term\s+|short[- ]term\s+)?(?:debt|borrowings|notes\s+payable|indebtedness)\b"
+)
+_TERMS_COL_RE = re.compile(r"(?i)\bmaturit|\brate\b")
+_MONTH_DAY_NO_YEAR_RE = re.compile(
+    r"(?i)\b(?:january|february|march|april|may|june|july|august|september|"
+    r"october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)"
+    r"\.?\s+\d{1,2}\b"
+)
+_BARE_YEAR_CELL_RE = re.compile(r"^\s*\(?\s*((?:19|20)\d{2})\s*\)?\s*$")
+_FIN_INSTR_SUMMARY_RE = re.compile(r"(?i)\bfinancial\s+(?:assets|liabilities)\b")
+_META_ROW_RE = re.compile(r"(?i)conversion\s+(?:rate|price|ratio)|effective interest rate")
+_META_LABEL_RE = re.compile(
+    r"(?i)conversion\s+(?:rate|price|ratio)|^\s*(?:weighted[- ]average\s+)?effective interest rate\b")
+
+
+def _is_discount_comp(text: str) -> bool:
+    """True for unamortized-discount/issuance-cost composition tables,
+    excluding main debt schedules captioned 'Debt, net of unamortized ..., consists of'."""
+    if not text:
+        return False
+    for m in _DISCOUNT_COMP_RE.finditer(text):
+        if _NET_OF_RE.search(text[max(0, m.start() - 60):m.start()]):
+            continue
+        return True
+    return False
+_LEASE_ROW_RE = re.compile(r"(?i)(?:finance|capital)\s+lease")
+_ADJUST_ROW_RE = re.compile(
+    r"(?i)unamorti[sz]ed|\bdiscount\b|\bpremium\b|issuance cost"
+    r"|deferred financing|current (?:portion|maturities)|fair value adjustment"
+    r"|debt issuance|original issue discount")
+_TOTAL_ROW_RE = re.compile(
+    r"(?i)^\s*(?:total|subtotal)\b|\btotal\s+(?:debt|borrowings|notes|principal|carrying)\b")
+_BUCKET_COL_RE = re.compile(
+    r"(?i)^\(?(?:19|20)\d{2}\)?(?:\s*[-–—]\s*\(?(?:19|20)\d{2}\)?)?$"
+    r"|\bthereafter\b|^after\s+(?:19|20)\d{2}$")
+_PRINCIPAL_WORD_RE = re.compile(r"(?i)principal|carrying|amount|balance|outstanding")
+_PRINCIPALISH_RE = re.compile(r"(?i)principal|carrying|amount|balance|outstanding|\btotal\b|\bdebt\b")
+_DATE_PERIOD_RE = re.compile(
+    r"(?i)\b(?:january|february|march|april|may|june|july|august|september|"
+    r"october|november|december)\b.*\b(?:19|20)\d{2}\b"
+    r"|\b(?:fiscal year|year ended|twelve months?|as of|period ended)\b.*\b(?:19|20)\d{2}\b"
+    r"|\bQ[1-4]\s+(?:19|20)\d{2}\b")
+def _is_instrument_label(label: Any) -> bool:
+    """True for a debt-instrument row label (meta/lease/adj/total excluded)."""
+    s = str(label or "")
+    if not s.strip():
+        return False
+    if _TOTAL_ROW_RE.search(s) or _META_LABEL_RE.search(s) \
+            or _LEASE_ROW_RE.search(s) or _ADJUST_ROW_RE.search(s):
+        return False
+    if re.search(r"(?i)\bhedge[sd]?\b", s):
+        return False  # convertible-note-hedge equity/cash-flow rows
+    if re.search(r"(?i)\bdilutive effect\b", s):
+        return False  # EPS computation rows naming convertible debt
+    return bool(_INSTRUMENT_RE.search(s))
+
+
+def _is_period_col(text: str) -> bool:
+    """A comparative-period column (bare year or date header), as opposed
+    to a maturity-bucket column. Bare-year ambiguity is resolved by the
+    waterfall guard (>=3 buckets or Thereafter), not here."""
+    h = str(text or "")
+    return bool(re.fullmatch(r"(?i)\(?\s*(?:19|20)\d{2}\s*\)?", h.strip())
+                or _DATE_PERIOD_RE.search(h))
+
+
+def _cell_numeric(raw: Any) -> bool:
+    s = str(raw or "").strip()
+    if not s or s in ("-", "—", "–", "--"):
+        return False
+    s = s.strip("$€£¥% ").strip()
+    if s.startswith("(") and s.endswith(")"):
+        s = s[1:-1].strip()
+    if s[:1] in "+-":
+        s = s[1:].strip()
+    s = s.replace(",", "").replace(" ", "")
+    return bool(s) and s.replace(".", "", 1).isdigit()
 
 
 def _norm(text: Any) -> str:
@@ -88,11 +203,128 @@ def period_year(period_key: str) -> int | None:
     return int(m.group()) if m else None
 
 
+def _row0_year_headers(tbl: Mapping[str, Any]) -> dict[int, str]:
+    """Return ``{col_idx: year}`` when ``rows[0]`` holds bare-year sub-headers
+    beneath month+day columns lacking a 4-digit year (e.g. ``December 31,``)."""
+    rows = tbl.get("rows") or []
+    if not rows or not isinstance(rows[0], Mapping):
+        return {}
+    r0 = rows[0]
+    if r0.get("kind") in ("section", "total", "subtotal"):
+        return {}
+    vals = r0.get("values") or {}
+    if not isinstance(vals, Mapping):
+        return {}
+    cols = [str(c or "") for c in (tbl.get("columns") or [])]
+    paths = tbl.get("column_paths") or []
+    hits: dict[int, str] = {}
+    for i, leaf in enumerate(cols):
+        p = paths[i] if i < len(paths) else None
+        base = " ".join(str(x or "") for x in p).strip() if p else leaf
+        if re.search(r"\b(?:19|20)\d{2}\b", base) or not _MONTH_DAY_NO_YEAR_RE.search(base):
+            continue
+        raw = vals.get(leaf)
+        m = _BARE_YEAR_CELL_RE.match(str(raw or ""))
+        if m:
+            hits[i] = m.group(1)
+    return hits if len(hits) >= 2 else {}
+
+
+def _tbl_cell_text(tbl: Mapping[str, Any], *, max_rows: int = 60) -> str:
+    """Bounded join of table cell values (ASC 820 level markers may sit
+    in values rather than labels/columns)."""
+    parts: list[str] = []
+    for r in list(tbl.get("rows") or ())[:max_rows]:
+        if not isinstance(r, Mapping):
+            continue
+        vals = r.get("values") or {}
+        if isinstance(vals, Mapping):
+            parts.extend(str(v) for v in vals.values() if v)
+    return " ".join(parts)[:4000]
+
+
+def _joined_columns(tbl: Mapping[str, Any]) -> list[str]:
+    """Full column-path text per column (upper levels carry e.g. a
+    'Principal amount' caption that leaf period headers lack)."""
+    paths = tbl.get("column_paths") or []
+    cols = [str(c or "") for c in (tbl.get("columns") or [])]
+    yr_map = _row0_year_headers(tbl)
+    out: list[str] = []
+    for i, c in enumerate(cols):
+        p = paths[i] if i < len(paths) else None
+        if p:
+            base = " ".join(str(x or "") for x in p).strip() or c
+        else:
+            base = c
+        yr = yr_map.get(i)
+        if yr:
+            base = f"{base} {yr}".strip()
+        out.append(base)
+    return out
+
+
+def _debt_numeric_ok(tbl: Mapping[str, Any], columns: Sequence[str] | None = None) -> bool:
+    """True iff >=2 instrument data rows (or >=2 data rows in a debt-total +
+    terms-column table) carry a numeric cell in some principal-ish (non-bucket)
+    column. ``tbl`` is a tables_to_json dict."""
+    joined = list(columns) if columns is not None else _joined_columns(tbl)
+    leaf = [str(c or "") for c in (tbl.get("columns") or [])]
+    principal_cols = []
+    for i, jt in enumerate(joined):
+        # "Thereafter" is bucket-only; bare-year/date columns are period
+        # columns here (the waterfall guard in classify_evidence, checked
+        # before the schedule rule, still protects maturity shapes).
+        if jt and "thereafter" in jt.lower():
+            continue
+        if _PRINCIPALISH_RE.search(jt or "") or _is_period_col(jt or ""):
+            key = leaf[i] if i < len(leaf) else jt
+            principal_cols.append(key)
+            if jt != key:
+                principal_cols.append(jt)
+    if not principal_cols:
+        return False
+    rows = list(tbl.get("rows") or ())
+    skip_r0 = bool(_row0_year_headers(tbl))
+    n = 0
+    n_data = 0
+    has_debt_total = False
+    for ri, r in enumerate(rows):
+        if skip_r0 and ri == 0:
+            continue
+        if not isinstance(r, Mapping) or r.get("kind") == "section":
+            continue
+        lbl = str(r.get("label") or "")
+        if _DEBT_TOTAL_ROW_RE.search(lbl):
+            has_debt_total = True
+            continue
+        vals = r.get("values") or {}
+        if not (isinstance(vals, Mapping) and any(_cell_numeric(vals.get(c)) for c in principal_cols)):
+            continue
+        if _is_instrument_label(lbl):
+            n += 1
+            if n >= 2:
+                return True
+        elif r.get("kind") not in ("total", "subtotal") and not _META_LABEL_RE.search(lbl):
+            n_data += 1
+    has_terms = any(_TERMS_COL_RE.search(c or "") for c in joined)
+    return has_debt_total and has_terms and n_data >= 2
+
+
 def classify_evidence(*, heading: str = "", title: str = "",
                       columns: Sequence[Any] = (),
                       row_labels: Sequence[Any] = (),
-                      section_labels: Sequence[Any] = ()) -> str:
-    """Keyless $0 classification from heading/title/column/row evidence."""
+                      section_labels: Sequence[Any] = (),
+                      _numeric_ok: bool | None = None,
+                      _cell_text: str = "") -> str:
+    """Keyless $0 classification from heading/title/column/row evidence.
+
+    ``_numeric_ok`` (internal, set by :func:`classify_table` /
+    :func:`table_signatures` from cell values) gates ``debt_schedule``:
+    when None the rule uses header/row-label evidence only, so direct
+    ``classify_evidence`` callers still classify content-shaped tables,
+    while table-level callers additionally require numeric principal
+    cells in >=2 instrument rows.
+    """
     head = _norm(" ".join([heading or "", title or "",
                            " ".join(_labels(section_labels))]))
     rows = _labels(row_labels)
@@ -100,12 +332,53 @@ def classify_evidence(*, heading: str = "", title: str = "",
     for stype, rx in _HEADING_RULES:
         if head and rx.search(head):
             return stype
+    # Debt-content evidence computed up front: strong content outranks
+    # the footnote-other guard below (a debt note merely mentioning
+    # finance leases in passing, e.g. HLT "including obligations for
+    # finance leases", is not a lease footnote).
+    _instr = sum(1 for r in rows if _is_instrument_label(r))
+    _cols = [str(c or "") for c in (columns or ())]
+    _bucket = [c for c in _cols if _BUCKET_COL_RE.search(c)]
+    _has_thereafter = any("thereafter" in c.lower() for c in _cols)
+    _principal_word = any(_PRINCIPAL_WORD_RE.search(c) for c in _cols)
+    _principalish = any(
+        (_PRINCIPALISH_RE.search(c) or _is_period_col(c))
+        and "thereafter" not in c.lower() for c in _cols)
+    # Conversion-terms tables (conversion rate/price columns, no
+    # principal-word column) and settlement-flow tables (settled /
+    # consideration measures with no period column) list instrument
+    # labels but are not outstanding-principal schedules.
+    _conversion_ctx = bool(_principal_word is False and (
+        re.search(r"(?i)conversion (?:price|rate|ratio)|dilutive effect", head)
+        or any(_META_ROW_RE.search(c) for c in _cols)))
+    _flow_ctx = any(re.search(r"(?i)\bsettled\b|\bconsideration\b|repurchas\w+|extinguish\w+|proceeds\b", c)
+                    for c in _cols) \
+        and not any(_is_period_col(c) for c in _cols)
+    _swap_ctx = bool(_principal_word is False and any(_SWAP_COL_RE.search(c) for c in _cols))
+    _struct_debt = (
+        len(rows) >= 3
+        and any(_DEBT_TOTAL_ROW_RE.search(r) for r in rows)
+        and any(_TERMS_COL_RE.search(c) for c in _cols)
+        and any(_is_period_col(c) for c in _cols)
+    )
+    _strong_debt = (_instr >= 2 or _struct_debt) and _principalish and _numeric_ok is not False \
+        and not _conversion_ctx and not _flow_ctx and not _swap_ctx
     # Footnote tables (fair-value hierarchy, leases, taxes) are "other":
     # their rows may contain "total assets" without being a balance sheet.
-    if head and _FOOTNOTE_OTHER_RE.search(head):
+    if head and _FOOTNOTE_OTHER_RE.search(head) and not _strong_debt:
         return "other"
-    if "fair value" in row_text and "level 1" in row_text \
-            and ("level 2" in row_text or "level 3" in row_text):
+    # ASC 820 fair-value hierarchy tables are "other", wherever the
+    # markers sit: "Fair Value Hierarchy" may head a column while
+    # Level 1/2/3 sit in columns, row labels, or cell values, so pool
+    # row + column + cell text. Unconditional (not gated on
+    # _strong_debt): instrument rows with amounts would otherwise
+    # double-count as a debt schedule.
+    _col_text = " | ".join(_norm(c) for c in _cols)
+    _fv_text = row_text + " | " + _col_text + " | " + _norm(_cell_text)
+    if "fair value hierarchy" in _col_text or (
+        "fair value" in _fv_text and "level 1" in _fv_text
+        and ("level 2" in _fv_text or "level 3" in _fv_text)
+    ):
         return "other"
     # Row fingerprints (heading absent or uninformative).
     if sum(1 for r in rows if _SBC_ROW_RE.search(r)) >= 2:
@@ -114,6 +387,31 @@ def classify_evidence(*, heading: str = "", title: str = "",
     if rows and year_rows >= max(2, int(0.6 * len(rows))) and (
             "debt" in head or "principal" in row_text or "maturit" in row_text):
         return "debt_maturity"
+    # Equity-component columns outrank the debt fingerprint: a statement
+    # of stockholders' equity carries "Amount" columns and its rows may
+    # mention convertible instruments (note hedges) without being debt.
+    if sum(1 for c in _cols if _EQUITY_COL_RE.search(c)) >= 2:
+        return "equity_rollforward"
+    # Discount/issuance-cost composition tables list the same instrument
+    # labels with adjustment-sized amounts; they are not schedules.
+    if head and _is_discount_comp(head):
+        return "other"
+    # Fair-value financial-assets/liabilities summary tables are not debt schedules.
+    if _FIN_INSTR_SUMMARY_RE.search(row_text):
+        return "other"
+    if _conversion_ctx or _swap_ctx:
+        return "other"
+    # Debt schedule vs maturity waterfall (content-driven; a heading such
+    # as "Long-term debt" alone never suffices). Maturity buckets are
+    # columns of bare years / "Thereafter" with no principal-word column;
+    # tranche-by-bucket-year hybrids therefore stay debt_maturity.
+    if _bucket and (_has_thereafter or len(_bucket) >= 3) \
+            and not _principal_word and (
+                _instr >= 1 or "debt" in head or "principal" in row_text
+                or "maturit" in row_text):
+        return "debt_maturity"
+    if _strong_debt:
+        return "debt_schedule"
     if "total assets" in rows:
         return "balance_sheet"
     if "net cash" in row_text and "operating activities" in row_text:
@@ -150,13 +448,16 @@ def classify_table(tbl: Mapping[str, Any], *, heading: str = "") -> str:
     rows = list(tbl.get("rows") or [])
     titles = [str(s.get("title") or "") for s in (tbl.get("subtables") or [])
               if isinstance(s, Mapping)]
+    _cols = _joined_columns(tbl)
     return classify_evidence(
         heading=heading,
         title=" ".join(titles) or str(tbl.get("continued_caption") or ""),
-        columns=list(tbl.get("columns") or []),
+        columns=_cols,
         row_labels=[r.get("label") for r in rows if isinstance(r, Mapping)],
         section_labels=[r.get("label") for r in rows
                         if isinstance(r, Mapping) and r.get("kind") == "section"],
+        _numeric_ok=_debt_numeric_ok(tbl, _cols),
+        _cell_text=_tbl_cell_text(tbl),
     )
 
 
@@ -189,10 +490,12 @@ def table_signatures(tables: Sequence[Mapping[str, Any]], doc: Any = None) -> li
                 heading=(headings[i] if i < len(headings) else ""),
                 title=" ".join(str(s.get("title") or "") for s in (tbl.get("subtables") or [])
                                if isinstance(s, Mapping)),
-                columns=list(tbl.get("columns") or []),
+                columns=_joined_columns(tbl) if isinstance(tbl, Mapping) else list(tbl.get("columns") or []),
                 row_labels=[r.get("label") for r in rows if isinstance(r, Mapping)],
                 section_labels=[r.get("label") for r in rows
-                                if isinstance(r, Mapping) and r.get("kind") == "section"]),
+                                if isinstance(r, Mapping) and r.get("kind") == "section"],
+                _numeric_ok=_debt_numeric_ok(tbl) if isinstance(tbl, Mapping) else None,
+                _cell_text=_tbl_cell_text(tbl) if isinstance(tbl, Mapping) else ""),
         })
     return sigs
 

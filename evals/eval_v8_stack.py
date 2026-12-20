@@ -530,7 +530,9 @@ def _state_dict(task):
 
 def _timed_mcp(state, args):
     t0 = time.perf_counter()
-    out = mcp_call("stress", {"state": state, **args})
+    res = mcp_call("solve", {"state": state, **args})
+    sol = res.get("solution") if isinstance(res, dict) else None
+    out = sol if isinstance(sol, dict) else res
     return out, (time.perf_counter() - t0) * 1000.0
 
 
@@ -960,10 +962,10 @@ def _run_planner_arm(task, model, *, max_turns: int = 1):
     from qleric.lm import chat
     from qleric.mcp import TOOLS
 
-    stress_tool = next((t for t in TOOLS if t.get("name") == "stress"), None)
-    mcp_lines = [ln for ln in str((stress_tool or {}).get("description") or "").splitlines()
-                 if any(k in ln for k in ("- stack:", "- consent:", "- amend:"))]
-    mcp_block = ("MCP stress schema:\n" + "\n".join(mcp_lines) + "\n\n") if mcp_lines else ""
+    solve_tool = next((t for t in TOOLS if t.get("name") == "solve"), None)
+    mcp_lines = [ln for ln in str((solve_tool or {}).get("description") or "").splitlines()
+                 if any(k in ln for k in ("stack", "consent", "amend"))]
+    mcp_block = ("MCP solve schema:\n" + "\n".join(mcp_lines) + "\n\n") if mcp_lines else ""
     system = ("You are an agent driving qleric mcp tools. Emit a compact stress call plan as JSON. "
               "Do NOT do arithmetic yourself; qleric computes every number.")
     user = (f"QUESTION ({task['id']}): {task['question']}\n\nPrograms:\n" + _id_glossary(task)

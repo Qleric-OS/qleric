@@ -28,14 +28,15 @@ __all__ = [
     "solve_tipping_point", "solve_drawn_tipping_point", "solve_max_capacity",
     "find_stacking_paths", "solve_pro_forma_capacity", "solve_optimal_path",
     "solve_interpretation_spread", "solve_multi_instrument_stack",
-    "solve_consent_requirements", "solve_minimal_amendment",
+    "solve_consent_requirements", "solve_lme_path", "solve_minimal_amendment",
+    "SAFE_AUTO_BIND_FIELDS", "capital_structure_summary",
     "guard_program_diff", "diff_program_capacity",
     # Persistent state
     "IssuerState", "load_state", "save_state", "verify_state_pins",
     # Table identity
     "classify_table", "classify_tables",
-    # Surface (shared CLI/MCP core)
-    "compile_docs", "diff_state", "stress_state",
+    # Surface (1-verb front door + internal orchestration)
+    "solve_docs", "compile_docs", "diff_state", "stress_state",
 ]
 
 _LAZY: dict[str, str] = {
@@ -81,6 +82,9 @@ _LAZY: dict[str, str] = {
     "solve_interpretation_spread": ".solve",
     "solve_multi_instrument_stack": ".solve",
     "solve_consent_requirements": ".solve",
+    "solve_lme_path": ".solve",
+    "SAFE_AUTO_BIND_FIELDS": ".solve",
+    "capital_structure_summary": ".solve",
     "solve_minimal_amendment": ".solve",
     "guard_program_diff": ".diff",
     "diff_program_capacity": ".diff",
@@ -90,6 +94,7 @@ _LAZY: dict[str, str] = {
     "verify_state_pins": ".state",
     "classify_table": ".identity",
     "classify_tables": ".identity",
+    "solve_docs": ".surface",
     "compile_docs": ".surface",
     "diff_state": ".surface",
     "stress_state": ".surface",

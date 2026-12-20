@@ -13,9 +13,10 @@ import time
 from datetime import date, timedelta
 from typing import Any, Mapping
 from ..algebra import evaluate_compiled
-from ..program import RuleProgram, bind_state_facts, compile_rule_program, materialize_derived_fields
+from ..program import RuleProgram, compile_rule_program, materialize_derived_fields
+from .bind import bind_solver_facts
 from .common import SOLVE_UNDERSPECIFIED, SOLVE_VERSION, _fail, _finite_float, _round6
-from .consent import solve_consent_requirements
+from .consent import solve_consent_requirements, solve_lme_path
 from .paths import _detect_debt_field, _env_for, _matches_objective, _norm_facts
 from .stack import _as_program_map, solve_multi_instrument_stack
 
@@ -30,7 +31,7 @@ _BIND_KEYS = ("target_amount", "required_amount", "amount", "proposed_amount", "
 
 
 def _eff_facts(prog: RuleProgram, facts: Any, state: Any) -> dict[str, Any]:
-    bound = bind_state_facts(prog, state, facts) if state is not None else dict(facts or {})
+    bound = bind_solver_facts(prog, state, facts) if state is not None else dict(facts or {})
     if not prog.derived_fields:
         return bound
     overrides = {d.name for d in prog.derived_fields if facts and d.name in facts}
@@ -340,10 +341,11 @@ def _check_invariants(raws, facts, state, *, target_amount, required, protected)
         if not (val is True or (isinstance(val, (int, float)) and not isinstance(val, bool) and float(val) > 0)):
             failures.append(f"protected invariant {label!r} violated (value={val!r})")
     return not failures, failures
-def _stack_call(raws, facts, state, required, scope, tier, valid_as_of, filed_as_of=None, assumptions=None):
+def _stack_call(raws, facts, state, required, scope, tier, valid_as_of, filed_as_of=None, assumptions=None, stacking_order=None):
     return solve_multi_instrument_stack(raws, facts, state=state, target_amount=required,
                                         objective_scope=scope, objective_tier=tier, valid_as_of=valid_as_of,
-                                        filed_as_of=filed_as_of, assumptions=assumptions)
+                                        filed_as_of=filed_as_of, assumptions=assumptions,
+                                        stacking_order=stacking_order)
 def _capacity_ok(res, required):
     if res.get("unbounded"):
         return True
@@ -387,7 +389,7 @@ def _score_and_trim(cand_by_pid, blocking, raws, state, assumptions=None):
 def solve_minimal_amendment(programs, facts=None, *, target_amount, objective_scope=None,
                             objective_tier=None, min_headroom=0.0, protected_invariants=None,
                             valid_as_of=None, state=None, filed_as_of=None,
-                            assumptions=None) -> dict[str, Any]:
+                            assumptions=None, stacking_order=None) -> dict[str, Any]:
     """Minimal verified edit set clearing ``target_amount`` (+ headroom)."""
     t0 = time.perf_counter()
     target, headroom = _finite_float(target_amount, "target_amount"), _finite_float(min_headroom, "min_headroom")
@@ -407,7 +409,8 @@ def solve_minimal_amendment(programs, facts=None, *, target_amount, objective_sc
     def _eval_stack(raws, edits=()):
         return _stack_call(raws, facts, state, required, objective_scope, objective_tier, valid_as_of,
                            filed_as_of=filed_as_of,
-                           assumptions=_assumptions_for(assumptions, edits))
+                           assumptions=_assumptions_for(assumptions, edits),
+                           stacking_order=stacking_order)
 
     orig = _eval_stack(current)
     orig_per = orig.get("per_instrument") or {}
@@ -420,6 +423,20 @@ def solve_minimal_amendment(programs, facts=None, *, target_amount, objective_sc
     shortfall_target, shortfall_required = _shortfalls(target), _shortfalls(required)
 
     def _finish(*, verified, already, edits, new_cap, consent_res, inv_ok, failures, reason, amended):
+        lme_path = None
+        if verified and edits:
+            # Minimum-threshold path for the winning edit set across
+            # instruments (bypass branches searched, citations kept).
+            # Amend tolerates governance-less programs (non-strict, as
+            # _consent_for); a reserved clause fails closed inside the
+            # LME solver and is reported, not hidden.
+            try:
+                lme_path = solve_lme_path(orig_raws, list(edits), state=state,
+                                          assumptions=_assumptions_for(assumptions, edits),
+                                          strict=False)
+            except Exception as exc:  # SolveError: reserved clause etc.
+                lme_path = {"ok": False, "op": "lme", "error": str(exc),
+                            "minimum_path": None}
         return {"ok": True, "solve_version": SOLVE_VERSION, "op": "amend", "target_amount": target, "min_headroom": headroom,
                 "required_amount": required, "target_plus_headroom": required, "already_feasible": already,
                 "feasible": bool(verified), "verified": bool(verified), "edits": edits if verified else [],
@@ -428,7 +445,10 @@ def solve_minimal_amendment(programs, facts=None, *, target_amount, objective_sc
                 "binding_basket_id": orig.get("binding_basket_id"), "shortfall_by_instrument": shortfall_target,
                 "required_shortfall_by_instrument": shortfall_required, "blocking_program_ids": [p for p in ids if p in shortfall_required],
                 "per_instrument": orig_per, "max_threshold_pct": consent_res.get("max_threshold_pct") if isinstance(consent_res, Mapping) else None,
-                "consent": consent_res, "protected_invariants_ok": bool(inv_ok), "protected_invariant_failures": failures,
+                "consent": consent_res, "lme_path": lme_path,
+                "minimum_threshold_pct": ((lme_path.get("minimum_path") or {}).get("max_threshold_pct")
+                                          if isinstance(lme_path, Mapping) else None),
+                "protected_invariants_ok": bool(inv_ok), "protected_invariant_failures": failures,
                 "amended_programs": amended if verified else {}, "impossibility_reason": reason, "reason": reason, "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
 
     def _inv_on(raws):

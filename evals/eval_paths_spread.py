@@ -112,7 +112,7 @@ def _run_grower_sublimit_group() -> None:
     p3 = solve_optimal_path(sub3, {})
     rec(g, "sublimit_3lvl_plus_side", _close(p3["max_capacity"], 825e6, 1.0) and p3["witness_verified"])
 
-    # 6: Cross-doc IssuerState binding (10-Q drawn & EBITDA -> 8-K revolver + grower)
+    # 6: Cross-doc IssuerState binding (safe primitive from 10-Q + pinned bespoke facts -> 8-K revolver + grower)
     state = {
         "schema_version": "7.0",
         "filings": [{"doc_id": "q3_10q.html"}, {"doc_id": "8k_amend.html"}],
@@ -120,16 +120,19 @@ def _run_grower_sublimit_group() -> None:
             "q3_10q.html": [{
                 "statement_type": "balance_sheet",
                 "claims": [
-                    {"row_key": "drawn revolver", "period_key": "2025-09-30",
+                    {"row_key": "cash and cash equivalents", "period_key": "2025-09-30",
+                     "scaled_value": 150e6, "currency": "USD", "unit_kind": "currency",
+                     "doc_id": "q3_10q.html", "verbatim": "$150M cash", "grounded": True},
+                    {"row_key": "long term debt", "period_key": "2025-09-30",
                      "scaled_value": 250e6, "currency": "USD", "unit_kind": "currency",
-                     "doc_id": "q3_10q.html", "verbatim": "$250M drawn", "grounded": True},
-                    {"row_key": "ltm ebitda", "period_key": "2025-09-30",
-                     "scaled_value": 800e6, "currency": "USD", "unit_kind": "currency",
-                     "doc_id": "q3_10q.html", "verbatim": "$800M EBITDA", "grounded": True},
+                     "doc_id": "q3_10q.html", "verbatim": "$250M debt", "grounded": True},
                 ],
             }],
         },
-        "facts": {"revolver_commit": {"value": "$700M", "grounded": True}},
+        "facts": {
+            "revolver_commit": {"value": "$700M", "grounded": True},
+            "ltm_ebitda": {"value": "$800M", "grounded": True},
+        },
     }
     cd_prog = compile_rule_program({
         "program_id": "cd_bind", "base_rule": "DENY",
@@ -137,7 +140,7 @@ def _run_grower_sublimit_group() -> None:
         "baskets": [
             {"basket_id": "B_AVAIL", "cycle_mode": "pre_cap",
              "aggregate_cap": {"op": "sub", "args": [
-                 {"field": "revolver_commit"}, {"field": "drawn_revolver"}]}},
+                 {"field": "revolver_commit"}, {"field": "long_term_debt"}]}},
             {"basket_id": "B_GROW", "cycle_mode": "pre_cap",
              "aggregate_cap": {"greater_of": [
                  {"const": "$100M"}, {"pct_of": [{"const": "15%"}, {"field": "ltm_ebitda"}]}]}},

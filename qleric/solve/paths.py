@@ -32,12 +32,25 @@ from ..program import (
     _referenced_field_names,
     _sublimit_maps,
     apply_assumptions,
-    bind_state_facts,
     compile_rule_program,
     evaluate_program,
     materialize_derived_fields,
 )
-from .common import SOLVE_UNDERSPECIFIED, SOLVE_VERSION, SolveError, _fail, _round6
+from .bind import bind_solver_facts
+from .common import SOLVE_UNDERSPECIFIED, SOLVE_VERSION, _fail, _round6
+
+STACKING_ORDERS = ("simultaneous", "ratio_first", "fixed_first")
+
+
+def _norm_stacking_order(value: Any) -> str | None:
+    """Normalize/validate ``stacking_order`` (``None`` = legacy max-over-orders)."""
+    if value is None:
+        return None
+    mode = str(value).strip().lower().replace("-", "_").replace(" ", "_")
+    if mode in STACKING_ORDERS:
+        return mode
+    raise _fail(f"{SOLVE_UNDERSPECIFIED}: unknown stacking_order {value!r} "
+                f"(valid: {STACKING_ORDERS}, or None for legacy max-over-orders)")
 
 _MAX_PF_BOUND = 1e13
 _MAX_PATH_DEPTH = 6
@@ -461,7 +474,7 @@ def solve_pro_forma_capacity(
     prog = compile_rule_program(program)
     if prog.assumptions or assumptions:
         prog = apply_assumptions(prog, assumptions)
-    eff_facts = bind_state_facts(prog, state, facts) if state is not None else dict(facts or {})
+    eff_facts = bind_solver_facts(prog, state, facts) if state is not None else dict(facts or {})
     if prog.derived_fields:
         eff_facts = materialize_derived_fields(prog, eff_facts)
     env = _env_for(prog, eff_facts)
@@ -601,6 +614,59 @@ def _verify_path_steps(prog: RuleProgram, facts: Mapping[str, Any],
     return str(tr.get("verdict") or "") != "BREACHED"
 
 
+def _phase_for(mode: str | None, basket: BasketSpec, pf_ids: Mapping[str, Any]) -> int:
+    if mode is None or mode == "simultaneous":
+        return 0
+    is_pf = basket.basket_id in pf_ids
+    if mode == "ratio_first":
+        return 0 if is_pf else 1
+    return 1 if is_pf else 0
+
+
+def _collect_independent(independent: Sequence[BasketSpec],
+                         static_caps: Mapping[str, float | None],
+                         objective_scope: str | None,
+                         objective_tier: int | str | None):
+    """Pre-collect independent additive objective baskets (order-invariant).
+
+    Returns ``(steps, objective, debt)`` or ``None`` when an objective
+    basket is uncapped (unbounded).
+    """
+    steps: list[dict[str, Any]] = []
+    obj = 0.0
+    debt = 0.0
+    for b in independent:
+        if not _matches_objective(b, objective_scope, objective_tier):
+            continue
+        cap = static_caps.get(b.basket_id)
+        if cap is None:
+            return None
+        if cap > 1e-6:
+            obj = _round6(obj + cap)
+            debt = _round6(debt + cap)
+            steps.append({
+                "action": "incur", "basket_id": b.basket_id, "amount": cap,
+                "from_scope": b.from_scope, "to_scope": b.to_scope, "tier": b.tier,
+            })
+    return steps, obj, debt
+
+
+def _coalesce_steps(raw_steps: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for st in raw_steps:
+        if float(st.get("amount") or 0.0) <= 1e-6:
+            continue
+        if (out and st.get("action") == "incur" and out[-1].get("action") == "incur"
+                and out[-1].get("basket_id") == st.get("basket_id")
+                and out[-1].get("from_scope") == st.get("from_scope")
+                and out[-1].get("to_scope") == st.get("to_scope")
+                and out[-1].get("tier") == st.get("tier")):
+            out[-1] = {**out[-1], "amount": _round6(float(out[-1]["amount"]) + float(st["amount"]))}
+            continue
+        out.append(dict(st))
+    return [{"step": i, **st} for i, st in enumerate(out, 1)]
+
+
 def solve_optimal_path(
     program: Any,
     facts: Mapping[str, Any] | None,
@@ -614,15 +680,21 @@ def solve_optimal_path(
     valid_as_of: str | None = None,
     as_of: str | None = None,
     filed_as_of: str | None = None,
+    stacking_order: str | None = None,
 ) -> dict[str, Any]:
-    """Find an optimal verified multi-step legal transaction path at $0 (<25ms)."""
+    """Find an optimal verified multi-step legal transaction path at $0 (<25ms).
+
+    ``stacking_order`` = ``ratio_first`` | ``fixed_first`` | ``simultaneous``
+    constrains phase order (see module ``STACKING_ORDERS``); ``None`` = legacy.
+    """
     t0 = time.perf_counter()
+    mode = _norm_stacking_order(stacking_order)
     depth_cap = max(1, min(int(max_steps), _MAX_PATH_DEPTH))
     eff_valid = valid_as_of or as_of
     prog = compile_rule_program(program)
     if prog.assumptions or assumptions:
         prog = apply_assumptions(prog, assumptions)
-    eff_facts = bind_state_facts(prog, state, facts) if state is not None else dict(facts or {})
+    eff_facts = bind_solver_facts(prog, state, facts) if state is not None else dict(facts or {})
     if prog.derived_fields:
         eff_facts = materialize_derived_fields(prog, eff_facts)
     env = _env_for(prog, eff_facts)
@@ -653,29 +725,16 @@ def solve_optimal_path(
                    if _is_interactive(b, has_children, funded_scopes, has_reclass_target)]
     independent = [b for b in active_baskets if b not in interactive]
 
-    # Pre-collect independent additive objective baskets (order-invariant).
-    indep_steps: list[dict[str, Any]] = []
-    indep_obj = 0.0
-    indep_debt = 0.0
-    for b in independent:
-        if not _matches_objective(b, objective_scope, objective_tier):
-            continue
-        cap = static_caps.get(b.basket_id)
-        if cap is None:
-            return {
-                "ok": True, "solve_version": SOLVE_VERSION, "max_capacity": None,
-                "objective_capacity": None, "unbounded": True, "steps": [],
-                "witness_verified": True, "impossible": False,
-                "impossibility_certificate": None, "states_explored": 1,
-                "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3),
-            }
-        if cap > 1e-6:
-            indep_obj = _round6(indep_obj + cap)
-            indep_debt = _round6(indep_debt + cap)
-            indep_steps.append({
-                "action": "incur", "basket_id": b.basket_id, "amount": cap,
-                "from_scope": b.from_scope, "to_scope": b.to_scope, "tier": b.tier,
-            })
+    collected = _collect_independent(independent, static_caps, objective_scope, objective_tier)
+    if collected is None:
+        return {
+            "ok": True, "solve_version": SOLVE_VERSION, "max_capacity": None,
+            "objective_capacity": None, "unbounded": True, "steps": [],
+            "witness_verified": True, "impossible": False,
+            "impossibility_certificate": None, "states_explored": 1,
+            "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+        }
+    indep_steps, indep_obj, indep_debt = collected
 
     best_obj = 0.0
     best_steps: list[dict[str, Any]] = []
@@ -691,8 +750,17 @@ def solve_optimal_path(
             pf_cache[key] = res["binding_cap"]
         return pf_cache[key]
 
+    # Simultaneous incurrence visits pro-forma ratio baskets before fixed
+    # baskets so the winning witness also satisfies sequential replay.
+    iter_baskets = (
+        [b for b in interactive if b.basket_id in pf_baskets]
+        + [b for b in interactive if b.basket_id not in pf_baskets]
+        if mode == "simultaneous" else interactive
+    )
+
     def _dfs(step_idx: int, used: dict[str, float], pools: dict[str, float],
-             debt_added: float, obj_total: float, steps: list[dict[str, Any]]) -> None:
+             debt_added: float, obj_total: float, steps: list[dict[str, Any]],
+             phase: int = 0, pf_debt_added: float = 0.0) -> None:
         nonlocal best_obj, best_steps, states_explored, budget_hit
         if obj_total > best_obj + 1e-6:
             best_obj = obj_total
@@ -707,17 +775,25 @@ def solve_optimal_path(
             tuple(sorted((k, round(v, 2)) for k, v in used.items() if v > 1e-6)),
             tuple(sorted((k, round(v, 2)) for k, v in pools.items() if v > 1e-6)),
             round(debt_added, 2),
+            round(pf_debt_added, 2),
+            phase,
         )
         if visited.get(sig, -1.0) >= obj_total - 1e-6:
             return
         visited[sig] = obj_total
 
-        for b in interactive:
+        for b in iter_baskets:
+            if _phase_for(mode, b, pf_baskets) < phase:
+                continue
             bid = b.basket_id
             kind = b.action_kind or "incur"
             rem = _remaining_for_basket(bid, static_caps, ancestors, used)
             if bid in pf_baskets:
-                pfc = _pf_cap(bid, debt_added)
+                # Simultaneous: disregard concurrent fixed baskets, but keep
+                # concurrent pro-forma ratio debt in the leverage offset so
+                # multiple ratio baskets can never double-count the same room.
+                pf_offset = pf_debt_added if mode == "simultaneous" else debt_added
+                pfc = _pf_cap(bid, pf_offset)
                 if pfc is not None:
                     rem = pfc if rem is None else min(rem, pfc)
             if kind in ("transfer", "designate"):
@@ -731,13 +807,8 @@ def solve_optimal_path(
                 _dfs(step_idx + 1, n_used, n_pools, debt_added, obj_total, steps + [{
                     "action": kind, "basket_id": bid, "amount": _round6(rem),
                     "from_scope": b.from_scope, "to_scope": b.to_scope, "tier": b.tier,
-                }])
+                }], phase=max(phase, _phase_for(mode, b, pf_baskets)), pf_debt_added=pf_debt_added)
             elif kind == "incur":
-                # A second consecutive incurrence on the same basket can only
-                # spend headroom the first left behind (~0 by construction:
-                # static/pool depleted, pro-forma headroom exhausted) — it
-                # produced bisection-residue witness steps. Skip it; the
-                # post-pass coalesces any remaining consecutive steps.
                 if steps and steps[-1].get("action") == "incur" \
                         and steps[-1].get("basket_id") == bid:
                     continue
@@ -755,22 +826,23 @@ def solve_optimal_path(
                     n_pools[b.requires_scope_capacity] = _round6(
                         max(0.0, n_pools.get(b.requires_scope_capacity, 0.0) - avail))
                 gain = avail if _matches_objective(b, objective_scope, objective_tier) else 0.0
+                n_pf = _round6(pf_debt_added + avail) if bid in pf_baskets else pf_debt_added
                 _dfs(step_idx + 1, n_used, n_pools, _round6(debt_added + avail),
                      _round6(obj_total + gain), steps + [{
                          "action": "incur", "basket_id": bid, "amount": _round6(avail),
                          "from_scope": b.from_scope, "to_scope": b.to_scope, "tier": b.tier,
-                     }])
+                     }], phase=max(phase, _phase_for(mode, b, pf_baskets)), pf_debt_added=n_pf)
 
-        # Reclassification transitions: move used reclassifiable basket into a pro-forma basket.
-        for src in interactive:
+        for src in iter_baskets:
             s_used = used.get(src.basket_id, 0.0)
             if not src.reclassifiable or s_used <= 1e-6:
                 continue
             for dst_id, dst in pf_baskets.items():
                 if dst_id == src.basket_id:
                     continue
-                # Reclassifying existing debt does not increase total debt; check pro-forma at current debt.
-                pf_head = _pf_cap(dst_id, debt_added - s_used)
+                cur_off = pf_debt_added if mode == "simultaneous" else debt_added
+                src_off = s_used if (mode != "simultaneous" or src.basket_id in pf_baskets) else 0.0
+                pf_head = _pf_cap(dst_id, max(0.0, cur_off - src_off))
                 if pf_head is None:
                     continue
                 dst_rem = _remaining_for_basket(dst_id, static_caps, ancestors, used)
@@ -784,35 +856,18 @@ def solve_optimal_path(
                     n_used[x] = _round6(max(0.0, n_used.get(x, 0.0) - move))
                 for x in (dst_id, *ancestors.get(dst_id, ())):
                     n_used[x] = _round6(n_used.get(x, 0.0) + move)
+                n_pf = (pf_debt_added if src.basket_id in pf_baskets
+                        else _round6(pf_debt_added + move))
                 _dfs(step_idx + 1, n_used, pools, debt_added, obj_total, steps + [{
                     "action": "reclassify", "from_basket_id": src.basket_id,
                     "basket_id": dst_id, "amount": _round6(move),
                     "from_scope": src.from_scope, "to_scope": dst.to_scope, "tier": dst.tier,
-                }])
+                }], phase=phase, pf_debt_added=n_pf)
 
     if interactive:
-        _dfs(0, {}, {}, 0.0, 0.0, [])
+        _dfs(0, {}, {}, indep_debt if mode == "fixed_first" else 0.0, 0.0, [])
 
-    # Coalesce consecutive incur steps on the same basket into one exact
-    # step (summed amount); drop residue steps at/below rounding noise.
-    _coalesced: list[dict[str, Any]] = []
-    for _st in best_steps + indep_steps:
-        if float(_st.get("amount") or 0.0) <= 1e-6:
-            continue
-        if _coalesced and _st.get("action") == "incur" \
-                and _coalesced[-1].get("action") == "incur" \
-                and _coalesced[-1].get("basket_id") == _st.get("basket_id") \
-                and _coalesced[-1].get("from_scope") == _st.get("from_scope") \
-                and _coalesced[-1].get("to_scope") == _st.get("to_scope") \
-                and _coalesced[-1].get("tier") == _st.get("tier"):
-            _coalesced[-1] = {**_coalesced[-1],
-                              "amount": _round6(float(_coalesced[-1]["amount"]) + float(_st["amount"]))}
-            continue
-        _coalesced.append(dict(_st))
-    all_steps = [
-        {"step": i, **st}
-        for i, st in enumerate(_coalesced, 1)
-    ]
+    all_steps = _coalesce_steps(best_steps + indep_steps)
     total_obj = _round6(best_obj + indep_obj)
     verified = (
         _verify_path_steps(prog, eff_facts, all_steps, eff_valid, filed_as_of)
@@ -843,5 +898,6 @@ def solve_optimal_path(
         "impossible": impossible,
         "impossibility_certificate": cert,
         "states_explored": states_explored,
+        "stacking_order": mode,
         "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3),
     }

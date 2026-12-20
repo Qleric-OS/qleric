@@ -21,16 +21,18 @@ from __future__ import annotations
 
 import copy
 import re
+import time
 from typing import Any, Mapping, Sequence
 
 from .identity import classify_tables, duration_of, pair_blocked_by_identity, period_year
 from .state import (
-    IssuerState, filing_record, flatten_claims, new_state, record_history,
-    statements_from_claims, upsert_filing,
+    IssuerState, compact_capital_schedule, filing_record, flatten_claims,
+    new_state, record_history, statements_from_claims, upsert_filing,
 )
 
 __all__ = ["synth_docs", "solve_program", "json_clean",
-           "compile_docs", "compile_query_closure", "diff_state", "stress_state"]
+           "compile_docs", "compile_query_closure", "diff_state", "stress_state",
+           "solve_docs"]
 
 
 _JSON_SCALARS = (str, int, float, bool, type(None))
@@ -354,6 +356,57 @@ def _bridges_for(doc_map: dict[str, Any],
     return out
 
 
+def _ingest_capital_structure(state: IssuerState, doc_id: str, tbls: list,
+                              claims: list, types: list) -> None:
+    """Extract + reconcile + compact a doc's debt schedule into state ($0).
+
+    Failure policy: the extractor contract returns ``no_table_detected``
+    rather than raising on non-debt docs, so a raise is surfaced when a
+    ``debt_schedule`` table was actually classified (tests must see it);
+    on docs without that classification a raise leaves compile
+    unaffected.  A missing recon sibling degrades to no reconciliations.
+    """
+    has_debt_type = "debt_schedule" in (types or [])
+    try:
+        from .debt_schedule import extract_capital_structure
+
+        result = extract_capital_structure(tbls, claims, types=types)
+        if not isinstance(result, Mapping) or result.get("source") != "debt_schedule":
+            state.capital_structure.pop(doc_id, None)
+            return
+        rows = [r for r in (result.get("rows") or result.get("tranches") or [])
+                if isinstance(r, Mapping)]
+        printed = [r for r in (result.get("printed_totals") or [])
+                   if isinstance(r, Mapping)]
+        periods = [str(p) for p in (result.get("periods") or [])]
+        if not periods:
+            periods = sorted({str(r.get("period") or "") for r in rows + printed})
+        recs: list[dict[str, Any]] = []
+        try:
+            from .debt_recon import reconcile_capital_structure
+        except Exception:
+            reconcile_capital_structure = None  # type: ignore[assignment]
+        if reconcile_capital_structure is not None:
+            for period in periods:
+                rp = [r for r in rows if str(r.get("period") or "") == period]
+                pp = [r for r in printed if str(r.get("period") or "") == period]
+                rec = reconcile_capital_structure(rp, pp)
+                if isinstance(rec, Mapping):
+                    recs.append({**dict(rec), "period": period})
+        schedule = {
+            "source": "debt_schedule",
+            "rows": [dict(r) for r in rows],
+            "printed_totals": [dict(r) for r in printed],
+            "periods": periods,
+            "reconciliations": recs,
+        }
+    except Exception:
+        if has_debt_type:
+            raise
+        return
+    state.capital_structure[doc_id] = compact_capital_schedule(schedule)
+
+
 def _ingest_doc(state: IssuerState, doc_id: str, data: bytes | None,
                 doc: Any, path: str, chat_fn: Any,
                 tbls_by_doc: dict[str, Any] | None = None) -> dict[str, int]:
@@ -367,6 +420,7 @@ def _ingest_doc(state: IssuerState, doc_id: str, data: bytes | None,
     filed = _filed_of(doc, path or doc_id)
     claims = _claims_for(doc_id, doc, tbls, types, filed=filed)
     state.statements[doc_id] = statements_from_claims(doc_id, claims)
+    _ingest_capital_structure(state, doc_id, tbls, claims, types)
     upsert_filing(state, filing_record(
         doc_id, data, path=path or None,
         fmt=str(getattr(doc, "format", "") or ""), filed_as_of=filed))
@@ -385,10 +439,17 @@ def _fact_has_value(rec: Any) -> bool:
 
 
 def _bind_program_statement_facts(state: IssuerState) -> int:
-    """Auto-bind missing/placeholder program fields from state.statements ($0)."""
-    if not state.programs or not state.statements:
+    """Auto-bind missing/placeholder program fields from state.statements ($0).
+
+    Safe boundary (v2 Slice 2): statement auto-binding is restricted to
+    unambiguous accounting primitives; bespoke program-defined metrics
+    (``CSND``/``CNTA``/``EBITDA``-family) are never taken from statement
+    rows. ``capital_structure`` may supply a safe ``total_debt``.
+    """
+    if not state.programs or not (state.statements or state.capital_structure):
         return 0
     from .program import bind_state_facts, compile_rule_program
+    from .solve.bind import capital_structure_safe_facts, is_safe_auto_bind_field
 
     bound_n = 0
     derived_union: set[str] = set()
@@ -397,9 +458,12 @@ def _bind_program_statement_facts(state: IssuerState) -> int:
             derived_union.update(d.name for d in compile_rule_program(prog).derived_fields)
         except Exception:
             continue
+    cs_facts = capital_structure_safe_facts(state)
     for prog in state.programs.values():
         needed = _program_referenced_fields(prog)
-        missing = {k for k in needed if k not in derived_union and not _fact_has_value(state.facts.get(k))}
+        missing = {k for k in needed
+                   if k not in derived_union and is_safe_auto_bind_field(k)
+                   and not _fact_has_value(state.facts.get(k))}
         if not missing:
             continue
         try:
@@ -409,6 +473,9 @@ def _bind_program_statement_facts(state: IssuerState) -> int:
         for key in missing:
             if key in bound and _fact_has_value(bound[key]):
                 state.facts[key] = bound[key]
+                bound_n += 1
+            elif key in cs_facts and _fact_has_value(cs_facts[key]):
+                state.facts[key] = cs_facts[key]
                 bound_n += 1
     return bound_n
 
@@ -527,10 +594,41 @@ def _latest_by_key(claims_by_doc: Mapping[str, Any],
     return out
 
 
+def _diff_lens_view(st: IssuerState, new_ids: Sequence[str],
+                    findings: Sequence[Mapping[str, Any]],
+                    bridge_deltas: Sequence[Mapping[str, Any]],
+                    norm_lens: str) -> dict[str, Any]:
+    id_set = set(new_ids)
+    if norm_lens == "finance":
+        cs_new = {k: v for k, v in (st.capital_structure or {}).items() if k in id_set}
+        return {
+            "lens": "finance",
+            "numeric_findings": list(findings),
+            "bridge_deltas": list(bridge_deltas),
+            "capital_structure": cs_new,
+            "capital_structure_docs": sorted((st.capital_structure or {}).keys()),
+        }
+    idx = st.doc_index or {}
+    new_ovs = [o for o in (idx.get("overrides") or []) if o.get("source_doc") in id_set]
+    targets = sorted({
+        f"{o.get('target_doc', '')} §{o.get('target_section', '')}".strip()
+        for o in new_ovs if o.get("target_section")
+    })
+    new_secs = [s for s in (idx.get("sections") or []) if s.get("doc_id") in id_set]
+    new_defs = [d for d in (idx.get("definitions") or []) if d.get("doc_id") in id_set]
+    return {
+        "lens": "legal",
+        "overrides": new_ovs,
+        "amendment_targets": targets,
+        "sections_indexed": len(new_secs),
+        "definitions_indexed": len(new_defs),
+    }
+
+
 def diff_state(state: Any, docs: Any, *, query: str = "", no_llm: bool = False,
                program: Any = None, as_of: str | None = None,
                max_rounds: int | None = None, max_cost_usd: float | None = None,
-               chat_fn: Any = None) -> dict[str, Any]:
+               chat_fn: Any = None, lens: str | None = None) -> dict[str, Any]:
     """Diff new filings against a persistent state (Leg 48.3).
 
     Only same-``statement_type``, strict-duration, non-future-period
@@ -538,6 +636,9 @@ def diff_state(state: Any, docs: Any, *, query: str = "", no_llm: bool = False,
     ``SILENT_DRIFT`` findings. Programs/facts carry over unless a new
     ``query``/``program`` recompiles them from the new filings only.
     """
+    from .synth.context import normalize_lens
+
+    norm_lens = normalize_lens(lens)
     # Exactly one defensive copy of the caller's state: a dict input is
     # already detached by from_dict; an IssuerState input is cloned.
     st = state.clone() if isinstance(state, IssuerState) else IssuerState.from_dict(state)
@@ -641,6 +742,9 @@ def diff_state(state: Any, docs: Any, *, query: str = "", no_llm: bool = False,
         "counts": {"findings": len(findings), "bridge_deltas": len(bridge_deltas)},
         "program_id": program_id, "state": st.to_dict(copy=False),
     }
+    if norm_lens is not None:
+        out["lens"] = norm_lens
+        out["lens_view"] = _diff_lens_view(st, new_ids, findings, bridge_deltas, norm_lens)
     if errors:
         out["errors"] = errors
     return _clean_result(out)
@@ -666,7 +770,7 @@ def _program_referenced_fields(program: Any) -> set[str]:
 
 
 _VALID_STRESS_OPS = ("simulate", "tipping", "capacity", "cliffs", "sweep",
-                     "path", "spread", "stack", "consent", "amend")
+                     "path", "spread", "stack", "consent", "amend", "lme")
 
 
 def _stress_err(op: str, errors: list[str], *, hint: str = "", **extra: Any) -> dict[str, Any]:
@@ -677,20 +781,53 @@ def _stress_err(op: str, errors: list[str], *, hint: str = "", **extra: Any) -> 
     return out
 
 
+def _safe_statement_bind(programs_map: Mapping[str, Any], selected: list[str],
+                         state_ref: Any, bound_facts: dict[str, Any],
+                         derived_union: set[str], explicit_keys: set[str]) -> dict[str, Any]:
+    """Fill missing SAFE fields from statements/capital_structure only.
+
+    Bespoke fields are left missing here; the solver's safe-bind wrapper
+    then fails closed with ``SOLVE_UNDERSPECIFIED`` instead of silently
+    substituting a statement row for a program definition.
+    """
+    from .program import bind_state_facts
+    from .solve.bind import capital_structure_safe_facts, is_safe_auto_bind_field
+
+    cs_facts = capital_structure_safe_facts(state_ref)
+    for pid in selected:
+        prog = programs_map[pid]
+        needed = _program_referenced_fields(prog)
+        missing = [k for k in needed
+                   if is_safe_auto_bind_field(k)
+                   and not _fact_has_value(bound_facts.get(k))
+                   and not (k in derived_union and k not in explicit_keys)]
+        if not missing:
+            continue
+        bound = bind_state_facts(prog, state_ref, only_fields=set(missing))
+        for key in missing:
+            if key in bound and _fact_has_value(bound[key]):
+                bound_facts[key] = bound[key]
+            elif key in cs_facts and _fact_has_value(cs_facts[key]):
+                bound_facts[key] = cs_facts[key]
+    return bound_facts
+
+
 def _stress_consent(programs_map: Mapping[str, Any], state_ref: Any, *,
                     program_id: str | None, program_ids: Any,
-                    proposed_changes: Any, assumptions: Any) -> dict[str, Any]:
-    from .solve import solve_consent_requirements
+                    proposed_changes: Any, assumptions: Any,
+                    lme: bool = False) -> dict[str, Any]:
+    from .solve import solve_consent_requirements, solve_lme_path
 
+    op_name = "lme" if lme else "consent"
     if not programs_map:
-        return _stress_err("consent", [
+        return _stress_err(op_name, [
             "no compiled program in state; run compile with --query or --program first"],
             hint="compile at least one document with a query or program (or compile(..., lazy=True, query=..., section_ids=...)) before calling stress")
     if proposed_changes is None:
-        return _stress_err("consent", ["proposed_changes is required for op=consent"],
+        return _stress_err(op_name, [f"proposed_changes is required for op={op_name}"],
                            hint="pass proposed_changes=[{'program_id': '<pid>', 'kind': 'payment_terms|cap_edit|tier_subordination|maturity_extension|lien_release', 'tags': [...]}]")
     if program_id is not None and str(program_id) not in programs_map:
-        return _stress_err("consent", [f"unknown program_id {program_id!r}"],
+        return _stress_err(op_name, [f"unknown program_id {program_id!r}"],
                            hint=f"available program_ids: {sorted(programs_map)}")
     if program_ids:
         selected = [str(p) for p in program_ids]
@@ -700,17 +837,18 @@ def _stress_consent(programs_map: Mapping[str, Any], state_ref: Any, *,
         selected = [str(pid) for pid in programs_map]
     unknown = [pid for pid in selected if pid not in programs_map]
     if unknown:
-        return _stress_err("consent", [f"unknown program_ids {unknown!r}"],
+        return _stress_err(op_name, [f"unknown program_ids {unknown!r}"],
                            hint=f"available program_ids: {sorted(programs_map)}")
     try:
-        res = solve_consent_requirements(
+        solver = solve_lme_path if lme else solve_consent_requirements
+        res = solver(
             {pid: programs_map[pid] for pid in selected}, proposed_changes,
             state=state_ref, assumptions=assumptions)
     except Exception as e:
-        return _stress_err("consent", [f"{type(e).__name__}: {e}"], program_ids=selected,
+        return _stress_err(op_name, [f"{type(e).__name__}: {e}"], program_ids=selected,
                            hint=f"check proposed_changes program_id in {sorted(programs_map)} and valid governance_rules / tags")
     out = json_clean(res)
-    out.update({"op": "consent", "program_ids": selected})
+    out.update({"op": op_name, "program_ids": selected})
     return _strip_timing(out)
 
 
@@ -719,8 +857,9 @@ def _stress_stack(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any
                   facts: Any, items: Any, objective_scope: str | None,
                   objective_tier: int | str | None, target_amount: float | None,
                   include_spread: bool, valid_as_of: str | None, as_of: str | None,
-                  filed_as_of: str | None, assumptions: Any = None) -> dict[str, Any]:
-    from .program import bind_state_facts, compile_rule_program
+                  filed_as_of: str | None, assumptions: Any = None,
+                  stacking_order: Any = None) -> dict[str, Any]:
+    from .program import compile_rule_program
     from .solve import solve_multi_instrument_stack
 
     if not programs_map:
@@ -753,28 +892,19 @@ def _stress_stack(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any
                              compile_rule_program(programs_map[pid]).derived_fields)
     for name in derived_union - explicit_keys:
         bound_facts.pop(name, None)
-    for pid in selected:
-        prog = programs_map[pid]
-        needed = _program_referenced_fields(prog)
-        missing = [k for k in needed
-                   if not _fact_has_value(bound_facts.get(k))
-                   and not (k in derived_union and k not in explicit_keys)]
-        if not missing:
-            continue
-        bound = bind_state_facts(prog, state_ref, only_fields=set(missing))
-        for key in missing:
-            if key in bound:
-                bound_facts[key] = bound[key]
-    _assumps = (state_ref.get("assumptions") if (type(state_ref) is dict or isinstance(state_ref, Mapping))
-                else getattr(state_ref, "assumptions", None))
+    bound_facts = _safe_statement_bind(
+        programs_map, selected, state_ref, bound_facts, derived_union, explicit_keys)
     try:
+        # Full state (not assumptions-only) so capital_structure and
+        # safe statement primitives reach the stack solver.
         res = solve_multi_instrument_stack(
             {pid: programs_map[pid] for pid in selected}, bound_facts,
-            state=({"assumptions": _assumps} if _assumps else None),
+            state=state_ref,
             items=items, objective_scope=objective_scope,
             objective_tier=objective_tier, target_amount=target_amount,
             valid_as_of=valid_as_of, as_of=as_of, filed_as_of=filed_as_of,
-            assumptions=assumptions, include_spread=include_spread)
+            assumptions=assumptions, include_spread=include_spread,
+            stacking_order=stacking_order)
     except Exception as e:
         return _stress_err("stack", [f"{type(e).__name__}: {e}"], program_ids=selected,
                            hint=f"check program_ids in {sorted(programs_map)}, full-USD amounts, and required facts/items")
@@ -790,8 +920,8 @@ def _stress_amend(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any
                   min_headroom: float, protected_invariants: Any,
                   valid_as_of: str | None, as_of: str | None,
                   filed_as_of: str | None = None,
-                  assumptions: Any = None) -> dict[str, Any]:
-    from .program import bind_state_facts, compile_rule_program
+                  assumptions: Any = None, stacking_order: Any = None) -> dict[str, Any]:
+    from .program import compile_rule_program
     from .solve import solve_minimal_amendment
 
     if not programs_map:
@@ -824,20 +954,8 @@ def _stress_amend(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any
                              compile_rule_program(programs_map[pid]).derived_fields)
     for name in derived_union - explicit_keys:
         bound_facts.pop(name, None)
-    for pid in selected:
-        prog = programs_map[pid]
-        needed = _program_referenced_fields(prog)
-        missing = [k for k in needed
-                   if not _fact_has_value(bound_facts.get(k))
-                   and not (k in derived_union and k not in explicit_keys)]
-        if not missing:
-            continue
-        bound = bind_state_facts(prog, state_ref, only_fields=set(missing))
-        for key in missing:
-            if key in bound:
-                bound_facts[key] = bound[key]
-    _assumps = (state_ref.get("assumptions") if (type(state_ref) is dict or isinstance(state_ref, Mapping))
-                else getattr(state_ref, "assumptions", None))
+    bound_facts = _safe_statement_bind(
+        programs_map, selected, state_ref, bound_facts, derived_union, explicit_keys)
     try:
         res = solve_minimal_amendment(
             {pid: programs_map[pid] for pid in selected}, bound_facts,
@@ -845,14 +963,47 @@ def _stress_amend(programs_map: Mapping[str, Any], state_facts: Mapping[str, Any
             objective_tier=objective_tier, min_headroom=min_headroom,
             protected_invariants=protected_invariants,
             valid_as_of=valid_as_of or as_of, filed_as_of=filed_as_of,
-            assumptions=assumptions,
-            state=({"assumptions": _assumps} if _assumps else None))
+            assumptions=assumptions, stacking_order=stacking_order,
+            state=state_ref)
     except Exception as e:
         return _stress_err("amend", [f"{type(e).__name__}: {e}"], program_ids=selected,
                            hint=f"pass target_amount>=0 (full USD), min_headroom>=0, and program_ids in {sorted(programs_map)}")
     out = json_clean(res)
     out.update({"op": "amend", "program_ids": selected})
     return _strip_timing(out)
+
+
+_FINANCE_STRESS_KEYS = (
+    "feasible", "verdict", "effective_capacity", "total_capacity", "capacity",
+    "max_capacity", "min_capacity", "stack_max_capacity", "headroom", "shortfall",
+    "target_amount", "binding_instrument", "binding_program_id", "binding_constraint",
+    "tipping_point", "threshold", "spread", "cliffs", "points", "per_instrument",
+    "stacking_sensitivity", "capital_structure",
+)
+_LEGAL_STRESS_KEYS = (
+    "verdict", "max_threshold_pct", "elevated_gates", "per_instrument_thresholds",
+    "thresholds", "edits", "amendments", "assumptions", "sensitivity",
+    "impossibility", "certificate", "blocking_rules", "violations", "citations",
+    "steps", "paths", "minimum_path", "lme_path",
+)
+
+
+def _attach_stress_lens(out: dict[str, Any], state_ref: Any, norm_lens: str | None) -> dict[str, Any]:
+    if norm_lens is None or not out.get("ok"):
+        return out
+    keys = _FINANCE_STRESS_KEYS if norm_lens == "finance" else _LEGAL_STRESS_KEYS
+    view: dict[str, Any] = {"lens": norm_lens, "op": out.get("op")}
+    for k in keys:
+        if k in out and out[k] is not None:
+            view[k] = out[k]
+    if norm_lens == "finance":
+        cs = (state_ref.get("capital_structure") if isinstance(state_ref, Mapping)
+              else getattr(state_ref, "capital_structure", None))
+        if isinstance(cs, Mapping) and cs:
+            view["capital_structure_docs"] = sorted(cs.keys())
+    out["lens"] = norm_lens
+    out["lens_view"] = view
+    return out
 
 
 def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = None,
@@ -867,10 +1018,14 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
                  program_ids: Any = None, target_amount: float | None = None,
                  include_spread: bool = False, proposed_changes: Any = None,
                  min_headroom: float = 0.0, protected_invariants: Any = None,
-                 assumptions: Any = None) -> dict[str, Any]:
+                 assumptions: Any = None, lens: str | None = None,
+                 stacking_order: Any = None) -> dict[str, Any]:
     """Stress a loaded state's program at $0 (Leg 48.3): zero re-parsing.
 
-    ``op`` is one of simulate|tipping|capacity|cliffs|sweep|path|spread|stack|consent|amend.
+    ``op`` is one of simulate|tipping|capacity|cliffs|sweep|path|spread|stack|consent|amend|lme.
+    ``lme`` delegates to :func:`solve_lme_path` (minimum voting-threshold
+    path across instruments); ``stacking_order`` (``simultaneous`` /
+    ``ratio_first`` / ``fixed_first``) applies to ``path``/``stack``/``amend``.
     ``path`` delegates to :func:`solve_optimal_path` (multi-step legal
     paths + impossibility certificates); ``spread`` delegates to
     :func:`solve_interpretation_spread` (assumption hypercube spread);
@@ -879,10 +1034,16 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
     delegates to :func:`solve_minimal_amendment` (minimal verified edits
     clearing ``target_amount`` + ``min_headroom``).
     """
+    from .synth.context import normalize_lens
+
     op = str(op or "simulate").strip().lower()
     if op not in _VALID_STRESS_OPS:
         return _stress_err(op, [f"unknown stress op {op!r}"],
                            hint=f"valid ops: {', '.join(_VALID_STRESS_OPS)}")
+    try:
+        norm_lens = normalize_lens(lens)
+    except ValueError as e:
+        return _stress_err(op, [str(e)], hint="valid lenses: finance, legal")
     if isinstance(state, IssuerState):
         programs_map = state.programs or {}
         state_facts = state.facts or {}
@@ -896,28 +1057,28 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
         programs_map = st.programs or {}
         state_facts = st.facts or {}
         state_ref = st
-    if op == "consent":
-        return _stress_consent(
+    if op == "consent" or op == "lme":
+        return _attach_stress_lens(_stress_consent(
             programs_map, state_ref, program_id=program_id,
             program_ids=program_ids, proposed_changes=proposed_changes,
-            assumptions=assumptions)
+            assumptions=assumptions, lme=(op == "lme")), state_ref, norm_lens)
     if op == "stack":
-        return _stress_stack(
+        return _attach_stress_lens(_stress_stack(
             programs_map, state_facts, state_ref, program_id=program_id,
             program_ids=program_ids, facts=facts, items=items,
             objective_scope=objective_scope, objective_tier=objective_tier,
             target_amount=target_amount, include_spread=include_spread,
             valid_as_of=valid_as_of, as_of=as_of, filed_as_of=filed_as_of,
-            assumptions=assumptions)
+            assumptions=assumptions, stacking_order=stacking_order), state_ref, norm_lens)
     if op == "amend":
-        return _stress_amend(
+        return _attach_stress_lens(_stress_amend(
             programs_map, state_facts, state_ref, program_id=program_id,
             program_ids=program_ids, facts=facts,
             objective_scope=objective_scope, objective_tier=objective_tier,
             target_amount=target_amount, min_headroom=min_headroom,
             protected_invariants=protected_invariants,
             valid_as_of=valid_as_of, as_of=as_of, filed_as_of=filed_as_of,
-            assumptions=assumptions)
+            assumptions=assumptions, stacking_order=stacking_order), state_ref, norm_lens)
     if program_id is not None and str(program_id) not in programs_map:
         return _stress_err(op, [f"unknown program_id {program_id!r}"],
                            hint=f"available program_ids: {sorted(programs_map)}")
@@ -937,26 +1098,32 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
     }
     if isinstance(facts, Mapping):
         merged_facts.update(dict(facts))
-    bound: dict[str, Any] = {}
-    if needed and any(k not in merged_facts for k in needed):
-        from .program import bind_state_facts
-        bound = bind_state_facts(program, state_ref, only_fields=needed)
-        for k in needed:
-            if k not in merged_facts and k in bound:
-                merged_facts[k] = bound[k]
-    # path/spread solvers re-bind from state when given one, rescanning
-    # claims even though every needed field is bound above. Hand them
-    # the bound facts directly (all state facts + bound claim values +
-    # explicit overrides); spread keeps the state only when it carries
-    # assumption overrides, which it reads from the state itself.
+    if needed:
+        from .program import compile_rule_program
+        from .solve.bind import is_bespoke_field
+        from .solve.common import SOLVE_UNDERSPECIFIED
+
+        explicit_keys = set(facts) if isinstance(facts, Mapping) else set()
+        try:
+            derived = {d.name for d in compile_rule_program(program).derived_fields}
+        except Exception:
+            derived = set()
+        if any(not _fact_has_value(merged_facts.get(k)) for k in needed):
+            _safe_statement_bind(
+                {pid: program}, [pid], state_ref, merged_facts, derived, explicit_keys)
+        for f in sorted(needed):
+            if f in derived:
+                continue
+            if is_bespoke_field(f) and not _fact_has_value(merged_facts.get(f)):
+                return _stress_err(
+                    op, [f"{SOLVE_UNDERSPECIFIED}: bespoke field {f!r} is not auto-bound from "
+                         f"statements/capital_structure; supply it explicitly or define it via derived_fields"],
+                    program_id=pid,
+                    hint=f"pass facts={{{f!r}: <value>}} or define {f!r} in program.derived_fields")
     bound_facts: dict[str, Any] = {}
     if op in ("path", "spread"):
         bound_facts = dict(state_facts)
-        for k in needed:
-            if k not in bound_facts and k in bound:
-                bound_facts[k] = bound[k]
-        if isinstance(facts, Mapping):
-            bound_facts.update(dict(facts))
+        bound_facts.update(merged_facts)
     if op == "spread":
         try:
             from .solve import solve_interpretation_spread
@@ -973,7 +1140,7 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
                     "errors": [f"{type(e).__name__}: {e}"]}
         out = json_clean(res)
         out.update({"op": "spread", "program_id": pid})
-        return _strip_timing(out)
+        return _attach_stress_lens(_strip_timing(out), state_ref, norm_lens)
     if op == "path":
         try:
             from .solve import solve_optimal_path
@@ -981,7 +1148,8 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
             res = solve_optimal_path(
                 program, bound_facts, state=None,
                 objective_scope=objective_scope, objective_tier=objective_tier,
-                valid_as_of=valid_as_of, as_of=as_of, filed_as_of=filed_as_of)
+                valid_as_of=valid_as_of, as_of=as_of, filed_as_of=filed_as_of,
+                stacking_order=stacking_order)
         except Exception as e:
             return {"ok": False, "op": op, "program_id": pid,
                     "errors": [f"{type(e).__name__}: {e}"]}
@@ -990,24 +1158,162 @@ def stress_state(state: Any, *, op: str = "simulate", program_id: str | None = N
             "op": "path", "program_id": pid,
             "paths": [out["steps"]] if out.get("steps") else [],
         })
-        return _strip_timing(out)
+        return _attach_stress_lens(_strip_timing(out), state_ref, norm_lens)
     out = solve_program(program, merged_facts, op=op, overrides=overrides,
                         deltas=deltas, item_overrides=item_overrides,
                         item_deltas=item_deltas, items=items, target=target,
                         lo=lo, hi=hi, grid=grid, valid_as_of=valid_as_of,
                         as_of=as_of, filed_as_of=filed_as_of)
     out["program_id"] = pid
-    return _strip_timing(out)
+    return _attach_stress_lens(_strip_timing(out), state_ref, norm_lens)
+
+
+def _legal_instrument_doc_ids(st: IssuerState, doc_map: Mapping[str, Any]) -> list[str]:
+    """Legal instrument docs ($0 doc_index): sections present, no tabular
+    financial statements. Falls back to section-bearing docs."""
+    idx = st.doc_index or {}
+    section_docs = {str(s.get("doc_id") or "") for s in (idx.get("sections") or [])
+                    if isinstance(s, Mapping)}
+    stmt_docs = set((st.statements or {}).keys()) | {
+        str(t.get("doc_id") or "") for t in (idx.get("debt_tables") or [])
+        if isinstance(t, Mapping)}
+    legal = [d for d in doc_map if d in section_docs and d not in stmt_docs]
+    if len(legal) >= 2:
+        return legal
+    return [d for d in doc_map if d in section_docs]
+
+
+def _doc_instrument_label(doc: Any, doc_id: str) -> str:
+    """Cover/title tranche label for instrument_meta (linker input)."""
+    pages = getattr(doc, "pages", ()) or ()
+    text = "\n".join(str(getattr(p, "text", "") or "") for p in pages[:8])[:60000]
+    m = re.search(r"([\d.]+\s*%\s+[^\n]{0,80}?(?:Notes|notes)[^\n]{0,50})", text)
+    if m:
+        return " ".join(m.group(1).split()).strip(" .,:;")[:120]
+    if re.search(r"(?i)credit\s+agreement", text):
+        tl = re.search(r"(?i)(Term Loan[^\n]{0,40})", text)
+        return ("Credit Agreement " + " ".join(tl.group(1).split()))[:120] if tl \
+            else "Credit Agreement"
+    if re.search(r"(?i)indenture", text):
+        return "Indenture"
+    for line in text.splitlines():
+        s = " ".join(str(line).split()).strip()
+        if len(s) >= 10:
+            return s[:120]
+    return str(doc_id)[:120]
+
+
+def _cold_compile_step(st: IssuerState, doc_map: Mapping[str, Any], question: str, *,
+                       section_ids: Any, terms: Any, cap: int, model: Any,
+                       max_rounds: int, max_cost_usd: float, proposer_fn: Any,
+                       as_of: Any, lens: Any):
+    """Lazy closure compile step: per-legal-doc cold dispatch for
+    multi-instrument stacks, else one whole-map closure. Returns
+    ``(state, cost_add, compiled_any, errors)``."""
+    legal_ids = _legal_instrument_doc_ids(st, doc_map) if len(doc_map) >= 2 else []
+    multi = len(legal_ids) >= 2
+    targets = [{did: doc_map[did]} for did in legal_ids] if multi else [dict(doc_map)]
+    cost_add = 0.0
+    compiled_any = False
+    errors: list[str] = []
+    for target in targets:
+        doc_terms = terms
+        doc_lens = lens
+        if multi:
+            did0 = next(iter(target))
+            # Legal lens drops the tabular/CS slot (its generated figures
+            # cannot ground in this doc's passages); defined-term names
+            # from the $0 doc_index pull formula definitions into the pack.
+            doc_lens = lens or "legal"
+            idx_defs = [str(d.get("term") or "")
+                        for d in ((st.doc_index or {}).get("definitions") or [])
+                        if isinstance(d, Mapping) and str(d.get("doc_id") or "") == did0
+                        and d.get("has_formula")]
+            if idx_defs:
+                doc_terms = list(dict.fromkeys(
+                    [str(t) for t in (terms or ())] + idx_defs[:8]))
+        cl = compile_query_closure(
+            st, target, question, section_ids=section_ids, terms=doc_terms,
+            max_chars=cap, model=model, max_rounds=max_rounds,
+            max_cost_usd=max_cost_usd, proposer_fn=proposer_fn, as_of=as_of,
+            lens=doc_lens,
+        )
+        st = IssuerState.from_dict(cl["state"])
+        cost_add += float(cl.get("cost_usd") or 0.0)
+        if multi and cl.get("compiled") and not cl.get("cache_hit"):
+            _pid = str(cl.get("program_id") or "")
+            _prog = (st.programs or {}).get(_pid) or {}
+            if _pid and not (_prog.get("baskets") or []):
+                # Hollow governance-only compile: try once more with a
+                # covenant-focused packet; restore the original valid program
+                # if the retry fails so we never downgrade compiled -> failed.
+                _saved_prog = copy.deepcopy(_prog)
+                _scopes = (st.doc_index or {}).get("compiled_scopes") or {}
+                _saved_keys = [k for k, v in _scopes.items() if v == _pid]
+                st.programs.pop(_pid, None)
+                for _k in _saved_keys:
+                    _scopes.pop(_k, None)
+                _aug = ("Limitation on Indebtedness Liens Restricted Payments "
+                        "Financial Covenant Sale and Leaseback "
+                        "Consolidated Net Tangible Assets Consolidated EBITDA")
+                cl_retry = compile_query_closure(
+                    st, target, _aug, section_ids=section_ids, terms=doc_terms,
+                    max_chars=cap, model=model, max_rounds=max_rounds,
+                    max_cost_usd=max_cost_usd, proposer_fn=proposer_fn, as_of=as_of,
+                    lens=lens,
+                )
+                cost_add += float(cl_retry.get("cost_usd") or 0.0)
+                if cl_retry.get("compiled"):
+                    cl = cl_retry
+                    st = IssuerState.from_dict(cl["state"])
+                else:
+                    st.programs[_pid] = _saved_prog
+                    for _k in _saved_keys:
+                        st.doc_index.setdefault("compiled_scopes", {})[_k] = _pid
+        if cl.get("compiled"):
+            compiled_any = True
+            if legal_ids:
+                did = next(iter(target)) if len(target) == 1 else legal_ids[0]
+                if did in doc_map:
+                    _stamp_instrument_meta(st, str(cl.get("program_id") or ""), did, doc_map[did])
+        elif cl.get("diagnostics"):
+            errors.append(str(cl.get("status") or "COMPILE_FAILED"))
+    return st, cost_add, compiled_any, errors
+
+
+def _stamp_instrument_meta(st: IssuerState, pid: str, doc_id: str, doc: Any) -> None:
+    prog = (st.programs or {}).get(pid)
+    if not isinstance(prog, dict):
+        return
+    meta = dict(prog.get("instrument_meta") or {})
+    meta.setdefault("doc_id", str(doc_id))
+    derived_label = _doc_instrument_label(doc, str(doc_id))
+    current = str(meta.get("label") or "")
+    if not current:
+        meta["label"] = derived_label
+    else:
+        try:
+            from .solve.stack import _fuzzy_key
+
+            cur_key = _fuzzy_key(current)
+            der_key = _fuzzy_key(derived_label)
+            if (cur_key[0] is None or cur_key[1] is None) \
+                    and der_key[0] is not None and der_key[1] is not None:
+                meta["label"] = derived_label
+        except Exception:
+            pass
+    prog["instrument_meta"] = meta
 
 
 def _closure_scope_key(pkt: Mapping[str, Any], section_ids: Sequence[str] | None,
-                       terms: Sequence[str] | None) -> str:
+                       terms: Sequence[str] | None, *, lens: str | None = None) -> str:
     secs = sorted({f"{s.get('doc_id', '')}:{s.get('section_id', '')}"
                    for s in (pkt.get("selected_sections") or ())})
     defs = sorted({str(t).lower() for t in (pkt.get("resolved_definitions") or ())})
     ws = sorted({str(s).strip().lower() for s in (section_ids or ()) if str(s).strip()})
     wt = sorted({str(t).strip().lower() for t in (terms or ()) if str(t).strip()})
-    return "|".join([",".join(secs), ",".join(defs), ",".join(ws), ",".join(wt)])
+    base = "|".join([",".join(secs), ",".join(defs), ",".join(ws), ",".join(wt)])
+    return f"{base}|lens={lens}" if lens else base
 
 
 def compile_query_closure(
@@ -1023,12 +1329,16 @@ def compile_query_closure(
     max_cost_usd: float = 0.03,
     proposer_fn: Any = None,
     as_of: str | None = None,
+    lens: str | None = None,
 ) -> dict[str, Any]:
     """Lazy on-demand compilation over a <= 6,000-char transitive closure (v10 Slice 3)."""
     from .synth.compile import compile_from_docs
-    from .synth.context import DEFAULT_CONTEXT_MAX_CHARS, build_doc_index, pack_query_context
+    from .synth.context import (
+        DEFAULT_CONTEXT_MAX_CHARS, build_doc_index, normalize_lens, pack_query_context,
+    )
     from .synth.dossier import SynthesisDossier
 
+    norm_lens = normalize_lens(lens)
     entries = _doc_entries(docs)
     if not entries:
         raise ValueError("compile_query_closure requires at least one document")
@@ -1048,9 +1358,14 @@ def compile_query_closure(
     cap = max(800, int(max_chars or DEFAULT_CONTEXT_MAX_CHARS))
     pkt = pack_query_context(
         doc_map, str(query or ""), state=st,
-        section_ids=section_ids, terms=terms, max_chars=cap,
+        section_ids=section_ids, terms=terms, max_chars=cap, lens=norm_lens,
     )
-    scope_key = _closure_scope_key(pkt, section_ids, terms)
+    scope_key = _closure_scope_key(pkt, section_ids, terms, lens=norm_lens)
+    _pins = {str(f.get("doc_id") or ""): str(f.get("sha256") or "")
+             for f in (st.filings or ()) if isinstance(f, Mapping) and f.get("doc_id")}
+    _sha = ",".join(sorted(_pins.get(str(d), "") for d in doc_map))
+    if _sha.strip(","):
+        scope_key = f"{scope_key}|sha={_sha}"
     scopes = st.doc_index.setdefault("compiled_scopes", {})
     cached_pid = scopes.get(scope_key) if isinstance(scopes, Mapping) else None
     if cached_pid and cached_pid in st.programs:
@@ -1105,3 +1420,567 @@ def compile_query_closure(
         "diagnostics": json_clean(last_diags), "context_packet": pkt,
         "state": st.to_dict(copy=False),
     })
+
+
+# Solver intent is computation, not vocabulary. Bare finance/legal nouns
+# (threshold, consent, sacred, minimum, maximum, basket, coverage ratio,
+# incur, amend, ...) in a question are verbatim-retrieval requests answered
+# at $0 from the packed evidence; cold-start LLM compilation must only
+# fire on compute phrasing: quantified capacity/headroom, hypothetical
+# breach/compliance, modal + transaction verb + amount, or an explicit
+# calculate/simulate/tipping-point ask.
+_SOLVER_STRONG_PAT = (
+    r"\bhow\s+much\b[^?]{0,80}?\b(?:headroom|capacity|can|could|would|borrow\w*|incur\w*|draw\w*)\b"
+    r"|\b(?:maximum|max|total|available|remaining|incremental)\s+(?:\w+\s+){0,3}?(?:capacity|headroom)\b"
+    r"|\b(?:calculate|compute|solve|simulate|stress[-\s]?test)\b"
+    r"|\btipping\s+point\b|\bbreak[-\s]?even\b"
+    r"|\bwould\b[^?]{0,80}?\b(?:breach|violat\w*|exceed|default)\b"
+    r"|\bhow\s+far\b[^?]{0,60}?\b(?:breach|headroom|capacity|cushion)\b"
+    r"|\b(?:can|could|would|may)\s+(?:the\s+)?(?:borrower|issuer|company|guarantor|parent|they|it)\s+"
+    r"(?:borrow|incur|draw|add|assume|pay|redeem|raise|issue)\b[^?]{0,60}?\$"
+)
+_SOLVER_MEDIUM_PAT = (
+    r"\b(?:capacity|headroom)\b[^?]{0,60}?\b(?:across|given|under|if|after)\b"
+    r"|\bheadroom\b"
+    r"|\bpro\s+forma\b"
+    r"|\bstack(?:ed|ing)?\b"
+    r"|\b(?:incur\w*|borrow\w*|draw\w*)\b[^?]{0,50}?\$[\d,.]"
+    r"|\bwhat\s+if\b[^?]{0,80}?\b(?:borrow|incur|draw|ebitda|leverage|breach|capacity|headroom|compli\w*)\b"
+    r"|\b(?:breach|compliant|noncompliant|non[- ]compliant)\b[^?]{0,50}?\bif\b"
+)
+_SOLVER_INTENT_STRONG_RE = re.compile(rf"(?i)(?:{_SOLVER_STRONG_PAT})")
+_SOLVER_INTENT_RE = re.compile(rf"(?i)(?:{_SOLVER_STRONG_PAT}|{_SOLVER_MEDIUM_PAT})")
+_EXPLICIT_SECTION_CITE_RE = re.compile(r"(?i)\b(?:section|sec\.?|§)\s*\d+\.\d+")
+_VERBATIM_RETRIEVAL_RE = re.compile(
+    r"(?i)\b(?:in\s+section|under\s+section|text\s+of\s+section|quote|verbatim|"
+    r"what\s+does\s+(?:section|§)[^?]{0,40}?\b(?:say|provide|state|require))\b"
+)
+
+
+def _has_solver_intent(question: Any) -> bool:
+    """True only for compute phrasing; bare-noun retrieval stays at $0."""
+    q = str(question or "")
+    if not q.strip():
+        return False
+    if _SOLVER_INTENT_STRONG_RE.search(q):
+        return True
+    # Explicit-section verbatim retrieval (a threshold question citing
+    # a specific section) never cold-compiles on medium signals alone.
+    if _EXPLICIT_SECTION_CITE_RE.search(q) and _VERBATIM_RETRIEVAL_RE.search(q):
+        return False
+    return bool(_SOLVER_INTENT_RE.search(q))
+
+
+def _lean_solve_payload(result: Mapping[str, Any]) -> dict[str, Any]:
+    """MCP/CLI-facing payload: compact wire form of ``solve_docs``.
+
+    - Omits raw ``state`` (kept in Python API and ``--save-state``).
+    - Places compact ``capital_structure_summary`` ahead of ``evidence`` so
+      reconciled totals & tranches never clip under wire budgets.
+    - Strips duplicated ``capital_structure`` / ``statement_rows`` arrays
+      from wire ``evidence`` (already rendered in ``evidence.text`` and
+      structured in ``capital_structure_summary``).
+    """
+    out: dict[str, Any] = {}
+    lead_keys = ("ok", "op", "mode", "solver_op", "capital_structure_summary", "evidence")
+    for k in lead_keys:
+        if k not in result:
+            continue
+        v = result[k]
+        if k == "evidence" and isinstance(v, Mapping):
+            v = {ek: ev for ek, ev in v.items() if ek not in ("capital_structure", "statement_rows")}
+        out[k] = v
+    for k, v in result.items():
+        if k == "state" or k in out:
+            continue
+        out[k] = v
+    return out
+
+
+def _state_provenance(st: IssuerState, *, used_proposer: bool) -> dict[str, Any]:
+    import hashlib
+    import json as _json
+
+    pins = {
+        str(f.get("doc_id") or ""): str(f.get("sha256") or "")
+        for f in (st.filings or ()) if isinstance(f, Mapping) and f.get("doc_id")
+    }
+    payload = _json.dumps(
+        {"filings": sorted(pins.items()), "programs": sorted((st.programs or {}).keys())},
+        sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+    return {
+        "tier": "PROPOSER_COMPILED" if used_proposer else "VERIFIED_DETERMINISTIC",
+        "state_sha256": hashlib.sha256(payload).hexdigest(),
+        "filing_pins": pins,
+    }
+
+
+def _capital_structure_deltas(
+    before_cs: Mapping[str, Any], after_cs: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Summarize added/removed/changed Note 10 tranche rows between two states."""
+    if not before_cs and not after_cs:
+        return []
+
+    def _index(cs_map: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for did in sorted(cs_map, key=str):
+            sched = cs_map[did]
+            if not isinstance(sched, Mapping):
+                continue
+            for r in (sched.get("rows") or sched.get("tranches") or ()):
+                if not isinstance(r, Mapping):
+                    continue
+                lbl = str(r.get("label") or "").strip()
+                if not lbl:
+                    continue
+                key = f"{str(r.get('entity_group') or '').strip().lower()}|{lbl.lower()}"
+                out[key] = {**dict(r), "doc_id": str(did)}
+        return out
+
+    b_idx, a_idx = _index(before_cs), _index(after_cs)
+    deltas: list[dict[str, Any]] = []
+    for k in sorted(set(b_idx) | set(a_idx)):
+        br, ar = b_idx.get(k), a_idx.get(k)
+        if br is None and ar is not None:
+            deltas.append({"kind": "ADDED", "label": ar.get("label"),
+                           "amount_after": ar.get("amount"), "currency": ar.get("currency")})
+        elif ar is None and br is not None:
+            deltas.append({"kind": "REMOVED", "label": br.get("label"),
+                           "amount_before": br.get("amount"), "currency": br.get("currency")})
+        elif br is not None and ar is not None:
+            ba, aa = br.get("amount"), ar.get("amount")
+            if isinstance(ba, (int, float)) and isinstance(aa, (int, float)) and abs(aa - ba) > 0.01:
+                deltas.append({
+                    "kind": "CHANGED", "label": ar.get("label"),
+                    "amount_before": ba, "amount_after": aa,
+                    "delta": round(float(aa) - float(ba), 4),
+                    "currency": ar.get("currency") or br.get("currency"),
+                })
+    return deltas
+
+
+def _capital_structure_summary(cs: Any) -> dict[str, Any]:
+    """Compact per-doc tranche/total view for wire payloads.
+
+    Slim allowlisted fields only (label/kind/amount/currency/period),
+    rows capped per doc — the full schedule stays in ``state`` (Python
+    API / ``--save-state``) and in the packed evidence packet.
+    """
+    if not isinstance(cs, Mapping) or not cs:
+        return {}
+
+    def _slim(row: Mapping[str, Any], keys: Sequence[str]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k in keys:
+            v = row.get(k)
+            if v is None:
+                continue
+            if k == "label":
+                v = str(v)[:80]
+            elif isinstance(v, float) and v.is_integer():
+                v = int(v)
+            out[k] = v
+        return out
+
+    from .solve.bind import capital_structure_summary as _cs_agg
+
+    out: dict[str, Any] = {}
+    for did in sorted(cs, key=str):
+        sched = cs[did]
+        if not isinstance(sched, Mapping):
+            continue
+        rows = [r for r in (sched.get("rows") or sched.get("tranches") or ())
+                if isinstance(r, Mapping)]
+        entry: dict[str, Any] = {}
+        periods = [str(p) for p in (sched.get("periods") or ()) if str(p)]
+        if periods:
+            entry["periods"] = periods
+        agg = _cs_agg({"capital_structure": {str(did): sched}})
+        if isinstance(agg, Mapping) and agg:
+            entry["summary"] = {
+                k: v for k, v in agg.items()
+                if k in (
+                    "period", "tranche_count", "currency", "mixed_currency",
+                    "unconverted_currencies", "total_gross_usd", "printed_total_usd",
+                    "secured_usd", "unsecured_usd", "unspecified_count",
+                    "maturity_wall_year", "maturity_wall_usd",
+                ) and v is not None
+            }
+        if rows:
+            # Place latest-period rows first so multi-period schedules never
+            # drop current-period tranches under the 24-row cap.
+            latest_p = str((agg or {}).get("period") or (max(periods) if periods else ""))
+            ordered_rows = (
+                [r for r in rows if str(r.get("period") or "") == latest_p]
+                + [r for r in rows if str(r.get("period") or "") != latest_p]
+                if latest_p else rows
+            )
+            entry["tranches"] = [
+                _slim(r, ("label", "kind", "amount", "currency", "period", "due_year", "secured_hint"))
+                for r in ordered_rows[:24]
+            ]
+        totals = [r for r in (sched.get("printed_totals") or ()) if isinstance(r, Mapping)]
+        if totals:
+            entry["printed_totals"] = [
+                _slim(r, ("label", "amount", "currency", "period")) for r in totals[:6]
+            ]
+        recs = [r for r in (sched.get("reconciliations") or ()) if isinstance(r, Mapping)]
+        if recs:
+            entry["reconciliations"] = [
+                {k: r.get(k) for k in ("period", "status") if r.get(k) is not None}
+                for r in recs
+            ]
+        if entry:
+            out[str(did)] = entry
+    return out
+
+
+def _build_solve_evidence(
+    doc_map: Mapping[str, Any], st: IssuerState, question: str, *,
+    section_ids: Sequence[str] | None, terms: Sequence[str] | None,
+    cap: int, norm_lens: str | None,
+) -> dict[str, Any]:
+    from .synth.context import DEFAULT_SKELETON_MAX_CHARS, pack_query_context, render_skeleton
+
+    if doc_map and str(question or "").strip():
+        return pack_query_context(
+            doc_map, str(question), state=st,
+            section_ids=section_ids, terms=terms, max_chars=cap, lens=norm_lens,
+        )
+    if st.doc_index:
+        skel = render_skeleton(
+            st.doc_index, max_chars=min(DEFAULT_SKELETON_MAX_CHARS, cap),
+            lens=norm_lens, capital_structure=st.capital_structure,
+        )
+        return {
+            "mode": "skeleton", "text": skel, "char_len": len(skel),
+            "capital_structure": st.capital_structure,
+        }
+    if st.capital_structure:
+        return {"capital_structure": st.capital_structure}
+    return {}
+
+
+def _infer_solver_op(
+    st: IssuerState, question: str, *, op: str | None, items: Any,
+    proposed_changes: Any, target_amount: float | None, min_headroom: float,
+    protected_invariants: Any, target: str | None, program_ids: Any,
+) -> str:
+    if op:
+        return str(op).strip().lower()
+    ql = (question or "").lower()
+    if proposed_changes is not None:
+        if any(w in ql for w in ("lme", "uptier", "exit consent", "bypass", "coercive")):
+            return "lme"
+        return "consent"
+    if target_amount is not None and (
+        min_headroom > 0.0 or protected_invariants is not None
+        or any(w in ql for w in ("amend", "modify", "edit", "waiv"))
+    ):
+        return "amend"
+    if target is not None:
+        return "tipping"
+    if program_ids or len(st.programs) > 1 or target_amount is not None:
+        return "stack"
+    if any(w in ql for w in ("cliff", "step-down", "stepdown")):
+        return "cliffs"
+    if any(w in ql for w in ("spread", "ambigu", "interpret")):
+        return "spread"
+    if any(w in ql for w in ("path", "stacking", "order")):
+        return "path"
+    if items is not None:
+        return "simulate"
+    return "capacity"
+
+
+def _solve_state_fast(
+    state: Any, op: str, norm_lens: str | None, **stress_kw: Any,
+) -> dict[str, Any]:
+    """Zero-copy read-only fast path for explicit symbolic solve over loaded state."""
+    import hashlib
+    import json as _json
+
+    chosen_op = str(op).strip().lower()
+    solution = stress_state(state, op=chosen_op, lens=norm_lens, **stress_kw)
+    ok_fast = bool(solution.get("ok", True))
+    filings_f = (state.get("filings") if isinstance(state, Mapping) else getattr(state, "filings", ())) or ()
+    progs_f = (state.get("programs") if isinstance(state, Mapping) else getattr(state, "programs", {})) or {}
+    pins_f = {
+        str(f.get("doc_id") or ""): str(f.get("sha256") or "")
+        for f in filings_f if isinstance(f, Mapping) and f.get("doc_id")
+    }
+    st_sha = hashlib.sha256(_json.dumps(
+        {"filings": sorted(pins_f.items()), "programs": sorted(progs_f.keys())},
+        sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+    _cs_fast = (state.get("capital_structure") if isinstance(state, Mapping)
+                else getattr(state, "capital_structure", None))
+    out: dict[str, Any] = {
+        "ok": ok_fast, "op": "solve", "mode": "solve", "solver_op": chosen_op,
+        "evidence": {}, "capital_structure_summary": _capital_structure_summary(_cs_fast),
+        "diff": None, "solution": solution,
+        "provenance": {"tier": "VERIFIED_DETERMINISTIC", "state_sha256": st_sha, "filing_pins": pins_f},
+        "cost_usd": 0.0,
+        "state": (state if type(state) is dict else state.to_dict(copy=False)),
+    }
+    if norm_lens is not None:
+        out["lens"] = norm_lens
+        if isinstance(solution, Mapping) and solution.get("lens_view"):
+            out["lens_view"] = solution["lens_view"]
+    if not ok_fast:
+        out["errors"] = list(solution.get("errors") or ["solve failed"])
+        if solution.get("hint"):
+            out["hint"] = solution["hint"]
+    return out
+
+
+def solve_docs(
+    docs: Any = None,
+    question: str = "",
+    *,
+    state: Any = None,
+    compare_docs: Any = None,
+    issuer_id: str = "",
+    facts: Any = None,
+    op: str | None = None,
+    items: Any = None,
+    overrides: Any = None,
+    deltas: Any = None,
+    item_overrides: Any = None,
+    item_deltas: Any = None,
+    lo: Any = None,
+    hi: Any = None,
+    grid: Any = None,
+    proposed_changes: Any = None,
+    target_amount: float | None = None,
+    min_headroom: float = 0.0,
+    protected_invariants: Any = None,
+    target: str | None = None,
+    section_ids: Sequence[str] | None = None,
+    terms: Sequence[str] | None = None,
+    assumptions: Any = None,
+    include_spread: bool = False,
+    stacking_order: Any = None,
+    objective_scope: str | None = None,
+    objective_tier: int | str | None = None,
+    valid_as_of: str | None = None,
+    as_of: str | None = None,
+    filed_as_of: str | None = None,
+    program: Any = None,
+    program_id: str | None = None,
+    program_ids: Sequence[str] | None = None,
+    lens: str | None = None,
+    no_llm: bool = False,
+    max_chars: int = 6000,
+    max_rounds: int = 3,
+    max_cost_usd: float = 0.03,
+    model: str | None = None,
+    proposer_fn: Any = None,
+) -> dict[str, Any]:
+    """Unified 1-verb front door (v2.0): ingest, compare, pack, compile, and solve.
+
+    Accepts raw filings, an existing ``IssuerState``, or both.
+    - Pure ``$0`` fast path when ``no_llm=True`` or no symbolic solve applies:
+      returns grounded ``<= 6,000``-char evidence + reconciled ``capital_structure``
+      + optional ``compare_docs`` deltas.
+    - When ``compare_docs`` is supplied, runs Seam-1 financial diff + Note 10
+      tranche deltas + causal before/after program propagation.
+    - When constraints/math/amendments apply (explicit ``op`` / scenario
+      arguments, a supplied ``program``, or a quantitative question — see
+      ``_has_solver_intent``), lazily compiles the ``<= 6k`` closure if
+      needed and runs exact symbolic solving, stamping 2-tier provenance
+      + ``state_sha256``. Loaded ``state.programs`` alone do not trigger
+      solving: read-only questions stay on the $0 evidence path.
+    Output is evidence-first (``evidence`` + compact
+    ``capital_structure_summary`` before ``solution``); MCP/CLI
+    responses additionally omit the raw ``state`` dict (see
+    ``_lean_solve_payload``) so verbatim clauses survive tool-output caps.
+    Question-only solver routing is computation phrasing, not bare nouns:
+    see ``_has_solver_intent``.
+    """
+    from .synth.context import DEFAULT_CONTEXT_MAX_CHARS, build_doc_index, normalize_lens
+
+    norm_lens = normalize_lens(lens)
+    if docs is None and state is None and compare_docs is None:
+        raise ValueError("solve requires docs, state, or compare_docs")
+
+    # Fast path: pure read-only symbolic solve over an already-loaded state (no new docs/compare/program)
+    if (docs is None and compare_docs is None and program is None
+            and state is not None and op is not None and not str(question or "").strip()):
+        return _solve_state_fast(
+            state, op, norm_lens,
+            program_id=program_id, program_ids=program_ids, facts=facts,
+            items=items, overrides=overrides, deltas=deltas,
+            item_overrides=item_overrides, item_deltas=item_deltas,
+            target=target, lo=lo, hi=hi, grid=grid,
+            objective_scope=objective_scope, objective_tier=objective_tier,
+            valid_as_of=valid_as_of, as_of=as_of, filed_as_of=filed_as_of,
+            target_amount=target_amount, include_spread=include_spread,
+            proposed_changes=proposed_changes, min_headroom=min_headroom,
+            protected_invariants=protected_invariants, assumptions=assumptions,
+            stacking_order=stacking_order,
+        )
+
+    entries = _doc_entries(docs) if docs is not None else []
+    doc_map = {did: doc for did, _data, doc, _p in entries}
+    cost_usd = 0.0
+    used_proposer = False
+    compile_errors: list[str] = []
+
+    # 1. Resolve or initialize persistent IssuerState at $0
+    if state is None:
+        seed_docs = docs if docs is not None else compare_docs
+        comp = compile_docs(
+            seed_docs, "", issuer_id=issuer_id, program=program,
+            no_llm=True, as_of=as_of,
+        )
+        st = IssuerState.from_dict(comp["state"])
+        if not comp.get("ok"):
+            compile_errors.extend(str(e) for e in (comp.get("errors") or ()))
+        if docs is None:
+            compare_docs = None
+            entries = _doc_entries(seed_docs)
+            doc_map = {did: doc for did, _data, doc, _p in entries}
+    else:
+        st = state.clone() if isinstance(state, IssuerState) else IssuerState.from_dict(state)
+        if program is not None:
+            s_res = synth_docs(program=program)
+            if s_res.get("ok"):
+                _apply_synth(st, s_res)
+            else:
+                compile_errors.extend(str(e) for e in (s_res.get("errors") or ()))
+        if doc_map and not st.doc_index:
+            st.doc_index = build_doc_index(doc_map, statements=st.statements)
+
+    # 2. Optional before/after comparison & causal propagation
+    diff_block: dict[str, Any] | None = None
+    if compare_docs is not None:
+        from .diff import propagate_filing
+
+        before_cs = copy.deepcopy(st.capital_structure or {})
+        prop = propagate_filing(
+            st, compare_docs, prior_docs=docs,
+            items=items, fact_updates=facts,
+            target_field=target, objective_scope=objective_scope,
+            objective_tier=objective_tier, query="",
+            no_llm=no_llm, as_of=as_of or valid_as_of, filed_as_of=filed_as_of,
+        )
+        st = IssuerState.from_dict(prop["state"])
+        cost_usd += float(prop.get("cost_usd") or 0.0)
+        cs_deltas = _capital_structure_deltas(before_cs, st.capital_structure or {})
+        diff_block = {
+            "doc_ids": prop.get("doc_ids") or [],
+            "financial_deltas": prop.get("financial_deltas") or [],
+            "formula_deltas": prop.get("formula_deltas") or [],
+            "capital_structure_deltas": cs_deltas,
+            "updated_facts": prop.get("updated_facts") or {},
+            "term_deltas": prop.get("term_deltas") or [],
+            "covenant_delta": prop.get("covenant_delta"),
+            "program_transitions": prop.get("program_transitions") or [],
+            "any_breach_flip": bool(prop.get("any_breach_flip")),
+            "propagation_ms": prop.get("propagation_ms"),
+        }
+        cmp_entries = _doc_entries(compare_docs)
+        for did, _d, doc, _p in cmp_entries:
+            doc_map[did] = doc
+
+    # 3. Always build $0 grounded evidence packet (<= 6k closure or <= 2.5k skeleton)
+    cap = max(800, min(DEFAULT_CONTEXT_MAX_CHARS, int(max_chars or DEFAULT_CONTEXT_MAX_CHARS)))
+    evidence = _build_solve_evidence(
+        doc_map, st, str(question or ""),
+        section_ids=section_ids, terms=terms, cap=cap, norm_lens=norm_lens,
+    )
+
+    # 4. Lazy <=6k closure compile ONLY when symbolic solve is needed & not no_llm
+    wants_solve = bool(
+        op is not None or proposed_changes is not None
+        or target_amount is not None or target is not None or items is not None
+        or facts is not None or overrides is not None or deltas is not None
+        or item_overrides is not None or item_deltas is not None
+        or _has_solver_intent(question)
+    )
+    if wants_solve and not st.programs and not no_llm and doc_map and str(question or "").strip():
+        # Zero-ceremony multi-instrument cold dispatch when >=2 legal
+        # instrument docs are present (see _cold_compile_step).
+        st, _add, _compiled_any, _errs = _cold_compile_step(
+            st, doc_map, str(question), section_ids=section_ids, terms=terms,
+            cap=cap, model=model, max_rounds=max_rounds, max_cost_usd=max_cost_usd,
+            proposer_fn=proposer_fn, as_of=as_of, lens=norm_lens)
+        cost_usd += _add
+        used_proposer = used_proposer or _compiled_any
+        compile_errors.extend(_errs)
+
+    # 5. Execute exact symbolic solver when programs exist and caller asked to solve
+    solution: dict[str, Any] | None = None
+    chosen_op: str | None = None
+    solve_ms: float | None = None
+    run_solver = bool(st.programs and (
+        op is not None or proposed_changes is not None or target_amount is not None
+        or target is not None or items is not None or facts is not None
+        or overrides is not None or deltas is not None or (compare_docs is None and wants_solve)
+    ))
+    if run_solver:
+        chosen_op = _infer_solver_op(
+            st, str(question or ""), op=op, items=items,
+            proposed_changes=proposed_changes, target_amount=target_amount,
+            min_headroom=min_headroom, protected_invariants=protected_invariants,
+            target=target, program_ids=program_ids,
+        )
+        _solve_t0 = time.perf_counter()
+        solution = stress_state(
+            st, op=chosen_op, program_id=program_id, program_ids=program_ids,
+            facts=facts, items=items, overrides=overrides, deltas=deltas,
+            item_overrides=item_overrides, item_deltas=item_deltas,
+            target=target, lo=lo, hi=hi, grid=grid,
+            objective_scope=objective_scope, objective_tier=objective_tier,
+            valid_as_of=valid_as_of, as_of=as_of, filed_as_of=filed_as_of,
+            target_amount=target_amount, include_spread=include_spread,
+            proposed_changes=proposed_changes, min_headroom=min_headroom,
+            protected_invariants=protected_invariants, assumptions=assumptions,
+            stacking_order=stacking_order, lens=norm_lens,
+        )
+        solve_ms = round((time.perf_counter() - _solve_t0) * 1000.0, 3)
+    elif op is not None and not st.programs:
+        solution = _stress_err(
+            str(op).strip().lower(),
+            ["no compiled program available; provide question (without no_llm=True) or program"],
+            hint="omit no_llm=True with a question to lazy-compile, or pass program={...}",
+        )
+
+    mode = "compare" if diff_block is not None else ("solve" if solution is not None else "inspect")
+    ok = (not compile_errors) and (solution is None or bool(solution.get("ok", True)))
+    out: dict[str, Any] = {
+        "ok": ok,
+        "op": "solve",
+        "mode": mode,
+        "solver_op": chosen_op,
+        "evidence": evidence,
+        "capital_structure_summary": _capital_structure_summary(st.capital_structure),
+        "diff": diff_block,
+        "solution": solution,
+        "provenance": _state_provenance(st, used_proposer=used_proposer),
+        "cost_usd": round(cost_usd, 6),
+        "state": st.to_dict(copy=False),
+    }
+    if solve_ms is not None and used_proposer:
+        out["median_solve_ms"] = solve_ms
+    if norm_lens is not None:
+        out["lens"] = norm_lens
+        if isinstance(solution, Mapping) and solution.get("lens_view"):
+            out["lens_view"] = solution["lens_view"]
+        elif diff_block is not None:
+            out["lens_view"] = _diff_lens_view(
+                st, diff_block.get("doc_ids") or [],
+                diff_block.get("financial_deltas") or [],
+                diff_block.get("formula_deltas") or [],
+                norm_lens,
+            )
+    if compile_errors:
+        out["errors"] = compile_errors
+    elif isinstance(solution, Mapping) and not solution.get("ok", True):
+        out["errors"] = list(solution.get("errors") or ["solve failed"])
+        if solution.get("hint"):
+            out["hint"] = solution["hint"]
+    return _clean_result(out)

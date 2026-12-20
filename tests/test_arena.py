@@ -19,10 +19,12 @@ from qleric.mcp import TOOLS, call as mcp_call
 class TestLeg51MCPMultiTurn(unittest.TestCase):
     def test_mcp_tool_schemas_support_propagate_and_scope_tier(self):
         by_name = {t["name"]: t["inputSchema"]["properties"] for t in TOOLS}
-        self.assertIn("propagate", by_name["diff"])
-        self.assertIn("prior_paths", by_name["diff"])
-        self.assertIn("objective_scope", by_name["stress"])
-        self.assertIn("objective_tier", by_name["stress"])
+        self.assertEqual(set(by_name), {"solve"})
+        props = by_name["solve"]
+        self.assertIn("compare_paths", props)
+        self.assertIn("objective_scope", props)
+        self.assertIn("objective_tier", props)
+        self.assertIn("lens", props)
 
     def test_mcp_compile_diff_propagate_stress_end_to_end(self):
         with tempfile.TemporaryDirectory() as td:
@@ -70,15 +72,20 @@ class TestLeg51MCPMultiTurn(unittest.TestCase):
             _mp, path_p, _dr, _db, oscope, otier, _pr, xfacts = _build_programs_and_prose(
                 "T02", "BETA", "ebitda", "EBITDA", 100e6, 100e6, variant=1,  # unrestricted scope
             )
-            comp = mcp_call("compile", {
-                "paths": [str(p0)], "issuer_id": "BETA", "program": path_p, "no_llm": True,
-            })
+            from qleric.mcp import _load as _mcp_load
+            from qleric.surface import solve_docs as _direct_solve
+
+            _raw, _doc0 = _mcp_load(str(p0))
+            comp = _direct_solve({p0.name: (_raw, _doc0, str(p0))}, "",
+                                  issuer_id="BETA", program=path_p, no_llm=True)
             st = comp["state"]
             st["facts"].update(xfacts)
-            out = mcp_call("stress", {
+            st["facts"].setdefault("ebitda", "$100,000,000")
+            out_full = mcp_call("solve", {
                 "state": st, "op": "path", "program_id": path_p["program_id"],
                 "objective_scope": oscope, "objective_tier": otier,
             })
+            out = out_full["solution"]
             self.assertTrue(out["ok"])
             self.assertTrue(out["witness_verified"])
             self.assertGreater(out["objective_capacity"], 0.0)

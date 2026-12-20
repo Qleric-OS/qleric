@@ -940,6 +940,7 @@ def _compile_bundle(task: Mapping[str, Any], man: dict[str, Any], *,
         programs: dict[str, Any] = {}
         facts: dict[str, Any] = {}
         statements: dict[str, Any] = {}
+        capital_structure: dict[str, Any] = {}
         filings_recs: list[dict[str, Any]] = []
         extra_states: list[dict[str, Any]] = []
         merged_idx: dict[str, Any] = {}
@@ -993,6 +994,8 @@ def _compile_bundle(task: Mapping[str, Any], man: dict[str, Any], *,
                 extra_states.append(st)
                 for sk, sv in (st.get("statements") or {}).items():
                     statements[str(sk)] = sv
+                for ck, cv in (st.get("capital_structure") or {}).items():
+                    capital_structure[str(ck)] = cv
                 for frec in (st.get("filings") or []):
                     if isinstance(frec, dict):
                         filings_recs.append(frec)
@@ -1004,6 +1007,7 @@ def _compile_bundle(task: Mapping[str, Any], man: dict[str, Any], *,
             "issuer_id": str(task["ticker"]),
             "filings": filings_recs,
             "statements": statements,
+            "capital_structure": capital_structure,
             "programs": programs,
             "facts": facts,
             "doc_index": merged_idx,
@@ -1037,12 +1041,14 @@ def _apply_diff(bundle: dict[str, Any], task: Mapping[str, Any],
             doc_ids.append(f"{task['ticker']}_{spec.get('role') or 'diff'}")
     t0 = time.perf_counter()
     try:
-        out = mcp_call("diff", {"state": bundle["state"],
-                                "paths": [str(p) for p in paths], "doc_ids": doc_ids})
+        out = mcp_call("solve", {"state": bundle["state"], "no_llm": True,
+                                 "compare_paths": [str(p) for p in paths],
+                                 "compare_doc_ids": doc_ids})
         new_state = out.get("state") if isinstance(out, dict) else None
+        diff_b = (out.get("diff") or {}) if isinstance(out, dict) else {}
         if isinstance(new_state, dict) and new_state.get("programs") is not None:
             return {"state": new_state, "ok": bool(out.get("ok", True)), "mode": "diff",
-                    "findings": out.get("findings") or out.get("deltas") or [],
+                    "findings": diff_b.get("financial_deltas") or [],
                     "diff_s": round(time.perf_counter() - t0, 3)}
     except Exception:
         pass
@@ -1398,16 +1404,18 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str, *
     lazy_ctx_txt = ""
     active_ref = "after" if "after" in states else "before"
     if compile_mode == "lazy" and all_paths:
-        sk = mcp_call("pack_context", {
+        sk_res = mcp_call("solve", {
             "state": states[active_ref], "paths": all_paths, "doc_ids": all_doc_ids,
-            "mode": "skeleton", "max_chars": 2500,
+            "no_llm": True, "max_chars": 2500,
         })
-        cl = mcp_call("pack_context", {
+        cl_res = mcp_call("solve", {
             "state": states[active_ref], "paths": all_paths, "doc_ids": all_doc_ids,
-            "mode": "closure", "query": task["question"], "max_chars": 6000,
+            "question": task["question"], "no_llm": True, "max_chars": 6000,
         })
+        sk = (sk_res.get("evidence") or {}) if isinstance(sk_res, dict) else {}
+        cl = (cl_res.get("evidence") or {}) if isinstance(cl_res, dict) else {}
         context_chars = int(cl.get("char_len") or 0)
-        tool_valid = bool(cl.get("ok"))
+        tool_valid = bool(cl_res.get("ok"))
         lazy_ctx_txt = (
             f"\n{sk.get('text', '')}\n\n"
             f"Initial <=6,000-char Closure Packet ({context_chars} chars):\n"
@@ -1510,7 +1518,9 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str, *
                 else:
                     fab += _planner_fabrications(task, states[ref], call, None)
                     try:
-                        out = mcp_call("stress", {"state": states[ref], **call})
+                        res_s = mcp_call("solve", {"state": states[ref], **call})
+                        out = (res_s.get("solution") if isinstance(res_s, dict) and isinstance(res_s.get("solution"), dict)
+                               else res_s)
                     except Exception as exc:
                         out = {"ok": False, "errors": [f"{type(exc).__name__}: {exc}"]}
                     solve_ms += (time.perf_counter() - t0) * 1000.0
@@ -1524,19 +1534,20 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str, *
             elif tool_name == "pack_context":
                 q_arg = str(step.get("query") or task["question"])
                 try:
-                    res_pc = mcp_call("pack_context", {
+                    res_pc_full = mcp_call("solve", {
                         "state": states[active_ref], "paths": all_paths, "doc_ids": all_doc_ids,
-                        "mode": str(step.get("mode") or "closure"),
-                        "query": q_arg,
+                        "question": ("" if str(step.get("mode") or "closure").lower() == "skeleton" else q_arg),
                         "section_ids": step.get("section_ids"),
                         "terms": step.get("terms"),
+                        "no_llm": True,
                         "max_chars": 4500 if compile_mode == "lazy" else 6000,
                     })
-                    if isinstance(res_pc, dict) and res_pc.get("ok"):
+                    res_pc = (res_pc_full.get("evidence") or {}) if isinstance(res_pc_full, dict) else {}
+                    if isinstance(res_pc_full, dict) and res_pc_full.get("ok"):
                         tool_valid = True
                         context_chars = max(context_chars, int(res_pc.get("char_len") or 0))
                     tool_out = {
-                        "ok": bool(res_pc.get("ok")), "char_len": res_pc.get("char_len"),
+                        "ok": bool(res_pc_full.get("ok")), "char_len": res_pc.get("char_len"),
                         "selected_sections": res_pc.get("selected_sections"),
                         "resolved_definitions": res_pc.get("resolved_definitions"),
                         "text": str(res_pc.get("text") or "")[:(4500 if compile_mode == "lazy" else 6000)],
@@ -1549,60 +1560,67 @@ def _run_planner_arm(task: Mapping[str, Any], man: dict[str, Any], model: str, *
                 if ref not in states:
                     ref = active_ref
                 try:
-                    res_lc = mcp_call("compile", {
+                    res_lc = mcp_call("solve", {
                         "paths": all_paths, "doc_ids": all_doc_ids,
-                        "state": states[ref], "lazy": True, "query": q_arg,
+                        "state": states[ref], "question": q_arg,
                         "section_ids": step.get("section_ids"),
                         "terms": step.get("terms"), "max_chars": 6000,
                     })
                     if isinstance(res_lc, dict) and isinstance(res_lc.get("state"), dict):
                         states[ref] = res_lc["state"]
-                    if isinstance(res_lc, dict) and res_lc.get("compiled"):
+                    compiled_now = bool(isinstance(states[ref].get("programs"), dict) and states[ref]["programs"])
+                    if isinstance(res_lc, dict) and compiled_now:
                         tool_valid = True
                         compile_ok = True
-                    pkt = (res_lc.get("context_packet") or {}) if isinstance(res_lc, dict) else {}
+                    pkt = (res_lc.get("evidence") or {}) if isinstance(res_lc, dict) else {}
                     context_chars = max(context_chars, int(pkt.get("char_len") or 0))
                     tool_out = {
-                        "ok": bool(res_lc.get("ok")), "compiled": bool(res_lc.get("compiled")),
-                        "cache_hit": bool(res_lc.get("cache_hit")),
-                        "program_id": res_lc.get("program_id"),
+                        "ok": bool(res_lc.get("ok")), "compiled": compiled_now,
+                        "cache_hit": False,
+                        "program_id": next(iter((states[ref].get("programs") or {}).keys()), None),
                         "state_summary": _state_summary(states[ref]),
                         "context_excerpt": str(pkt.get("text") or "")[:2400],
                     }
                 except Exception as exc:
                     tool_out = {"ok": False, "errors": [f"{type(exc).__name__}: {exc}"]}
             elif tool_name == "find_quote":
+                from qleric.grounding import locate
+                from qleric.mcp import _load as _mcp_load
+
                 dkey = str(step.get("doc_key") or "")
                 dpath = doc_paths.get(dkey) or (next(iter(doc_paths.values()), None) if doc_paths else None)
                 verb = str(step.get("verbatim") or "")
                 if dpath and verb:
                     try:
-                        res_q = mcp_call("find_quote", {"path": dpath, "verbatim": verb})
-                        if isinstance(res_q, dict) and res_q.get("found"):
+                        _raw, d_obj = _mcp_load(dpath, None)
+                        hit = locate(verb, d_obj.pages)
+                        if hit:
                             tool_valid = True
-                            pg = res_q.get("page_number")
-                            pg_txt = mcp_call("read_pages", {"path": dpath, "pages": [pg]}) if pg else {}
-                            pages_list = (pg_txt.get("pages") or []) if isinstance(pg_txt, dict) else []
-                            snippet = (pages_list[0].get("text") or "")[:3200] if pages_list else ""
+                            pg = hit.get("page_number")
+                            p_obj = next((p for p in d_obj.pages if p.number == pg), None)
+                            snippet = (p_obj.text or "")[:3200] if p_obj else ""
                             tool_out = {"found": True, "page_number": pg, "page_text": snippet}
                         else:
-                            tool_out = {"found": False, "hint": "try a shorter exact phrase from the filing or use read_pages"}
+                            tool_out = {"found": False, "hint": "try a shorter exact phrase from the filing or use pack_context"}
                     except Exception as exc:
                         tool_out = {"ok": False, "errors": [f"{type(exc).__name__}: {exc}"]}
                 else:
                     tool_out = {"ok": False, "errors": ["missing doc_key or verbatim"],
                                 "hint": f"valid doc_keys: {list(doc_paths)}"}
             elif tool_name == "read_pages":
+                from qleric.mcp import _load as _mcp_load
+
                 dkey = str(step.get("doc_key") or "")
                 dpath = doc_paths.get(dkey) or (next(iter(doc_paths.values()), None) if doc_paths else None)
                 pgs = [int(p) for p in (step.get("pages") or [1]) if isinstance(p, (int, float))][:3]
                 if dpath and pgs:
                     try:
-                        res_p = mcp_call("read_pages", {"path": dpath, "pages": pgs})
-                        pages_list = (res_p.get("pages") or []) if isinstance(res_p, dict) else []
+                        _raw, d_obj = _mcp_load(dpath, None)
+                        wanted = set(pgs)
+                        pages_list = [p for p in d_obj.pages if p.number in wanted]
                         if pages_list:
                             tool_valid = True
-                        tool_out = {"pages": [{"number": p.get("number"), "text": str(p.get("text") or "")[:2400]}
+                        tool_out = {"pages": [{"number": p.number, "text": str(p.text or "")[:2400]}
                                               for p in pages_list]}
                     except Exception as exc:
                         tool_out = {"ok": False, "errors": [f"{type(exc).__name__}: {exc}"]}

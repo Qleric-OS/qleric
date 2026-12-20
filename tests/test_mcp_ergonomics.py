@@ -31,26 +31,29 @@ def _sample_state() -> dict:
 
 
 class TestMcpErgonomics(unittest.TestCase):
-    def test_stress_schema_properties_have_descriptions_and_proposed_changes(self):
-        stress_tool = next(t for t in mcp.TOOLS if t["name"] == "stress")
-        props = stress_tool["inputSchema"]["properties"]
+    def test_solve_schema_properties_have_descriptions_and_proposed_changes(self):
+        self.assertEqual([t["name"] for t in mcp.TOOLS], ["solve"])
+        solve_tool = mcp.TOOLS[0]
+        props = solve_tool["inputSchema"]["properties"]
         self.assertIn("proposed_changes", props)
         self.assertIn("changes", props)
         self.assertIn("filed_as_of", props)
+        self.assertIn("compare_paths", props)
+        self.assertIn("lens", props)
         for name, spec in props.items():
             self.assertTrue(str(spec.get("description") or "").strip(),
-                            f"MCP stress property {name!r} missing description")
-        desc = stress_tool["description"]
+                            f"MCP solve property {name!r} missing description")
+        desc = solve_tool["description"]
         for op in ("stack", "consent", "amend"):
             self.assertIn(op, desc)
 
     def test_mcp_consent_accepts_both_proposed_changes_and_changes(self):
         st = _sample_state()
         ch = [{"program_id": "notes", "kind": "payment_terms", "tags": ["payment_terms"]}]
-        r1 = mcp.call("stress", {"state": st, "op": "consent", "proposed_changes": ch})
-        r2 = mcp.call("stress", {"state": st, "op": "consent", "changes": ch})
+        r1 = mcp.call("solve", {"state": st, "op": "consent", "proposed_changes": ch})
+        r2 = mcp.call("solve", {"state": st, "op": "consent", "changes": ch})
         self.assertTrue(r1["ok"])
-        self.assertEqual(r1["max_threshold_pct"], 100.0)
+        self.assertEqual(r1["solution"]["max_threshold_pct"], 100.0)
         self.assertEqual(r1, r2)
 
     def test_validation_errors_include_actionable_hints(self):
@@ -99,15 +102,15 @@ class TestMcpErgonomics(unittest.TestCase):
         self.assertEqual(_grade(task, res["answer"]), [])
         self.assertTrue(seen_hist[1])
 
-    def test_mcp_pack_context_skeleton_and_closure_caps(self):
+    def test_mcp_solve_skeleton_and_closure_caps(self):
         import tempfile
         from pathlib import Path
 
         tool_names = [t["name"] for t in mcp.TOOLS]
-        self.assertIn("pack_context", tool_names)
-        comp_props = next(t for t in mcp.TOOLS if t["name"] == "compile")["inputSchema"]["properties"]
-        self.assertIn("lazy", comp_props)
-        self.assertIn("section_ids", comp_props)
+        self.assertEqual(tool_names, ["solve"])
+        solve_props = mcp.TOOLS[0]["inputSchema"]["properties"]
+        self.assertIn("section_ids", solve_props)
+        self.assertIn("no_llm", solve_props)
 
         txt = (
             'Section 1.01. Defined Terms. "Required Lenders" means Lenders holding more than 50% of Loans.\n'
@@ -117,28 +120,32 @@ class TestMcpErgonomics(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "credit.txt"
             p.write_text(txt, encoding="utf-8")
-            c_res = mcp.call("compile", {"paths": [str(p)], "no_llm": True, "issuer_id": "ACME"})
+            c_res = mcp.call("solve", {"paths": [str(p)], "no_llm": True, "issuer_id": "ACME"})
             self.assertTrue(c_res["ok"])
-            st = c_res["state"]
+            self.assertNotIn("state", c_res)
+            from qleric.mcp import _load as _mcp_load
+            from qleric.surface import solve_docs as _direct_solve
+
+            _data, _doc = _mcp_load(str(p))
+            st = _direct_solve({p.name: (_data, _doc)}, no_llm=True, issuer_id="ACME")["state"]
             self.assertIn("doc_index", st)
 
-            # Skeleton mode reuses state.doc_index with <= 2500 cap
-            sk = mcp.call("pack_context", {"state": st, "mode": "skeleton", "max_chars": 99999})
+            # Skeleton mode (empty question) reuses state.doc_index with <= 2500 cap
+            sk = mcp.call("solve", {"state": st, "no_llm": True, "max_chars": 99999})
             self.assertTrue(sk["ok"])
-            self.assertEqual(sk["mode"], "skeleton")
-            self.assertLessEqual(sk["char_len"], 2500)
-            self.assertIn("7.10", sk["text"])
+            self.assertEqual(sk["evidence"]["mode"], "skeleton")
+            self.assertLessEqual(sk["evidence"]["char_len"], 2500)
+            self.assertIn("7.10", sk["evidence"]["text"])
 
             # Closure mode clamps hard to <= 6000 chars even when caller asks for 50000
-            cl = mcp.call("pack_context", {
-                "paths": [str(p)], "state": st, "mode": "closure",
-                "query": "What is the Section 7.10 leverage cap?",
+            cl = mcp.call("solve", {
+                "paths": [str(p)], "state": st, "no_llm": True,
+                "question": "What is the Section 7.10 leverage cap?",
                 "section_ids": ["7.10"], "max_chars": 50000,
             })
             self.assertTrue(cl["ok"])
-            self.assertEqual(cl["mode"], "closure")
-            self.assertLessEqual(cl["char_len"], 6000)
-            self.assertIn("4.25:1.00", cl["text"])
+            self.assertLessEqual(cl["evidence"]["char_len"], 6000)
+            self.assertIn("4.25:1.00", cl["evidence"]["text"])
 
 
 if __name__ == "__main__":

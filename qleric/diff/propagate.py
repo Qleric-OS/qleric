@@ -257,14 +257,20 @@ def _propagate_one_program(
     hr_a = _extract_headroom(tr_a, facts_a, items=eff_items)
     hr_delta = _round6(hr_a - hr_b) if (hr_b is not None and hr_a is not None) else None
 
-    path_b = solve_optimal_path(
-        prog_b, facts_b, objective_scope=objective_scope,
-        objective_tier=objective_tier, valid_as_of=valid_as_of,
-        filed_as_of=filed_as_of)
-    path_a = solve_optimal_path(
-        prog_a, facts_a, objective_scope=objective_scope,
-        objective_tier=objective_tier, valid_as_of=valid_as_of,
-        filed_as_of=filed_as_of)
+    try:
+        path_b = solve_optimal_path(
+            prog_b, facts_b, objective_scope=objective_scope,
+            objective_tier=objective_tier, valid_as_of=valid_as_of,
+            filed_as_of=filed_as_of)
+    except Exception:
+        path_b = {}
+    try:
+        path_a = solve_optimal_path(
+            prog_a, facts_a, objective_scope=objective_scope,
+            objective_tier=objective_tier, valid_as_of=valid_as_of,
+            filed_as_of=filed_as_of)
+    except Exception:
+        path_a = {}
     cap_b = path_b.get("objective_capacity")
     cap_a = path_a.get("objective_capacity")
     cap_delta = (_round6(float(cap_a) - float(cap_b))
@@ -277,17 +283,20 @@ def _propagate_one_program(
     )
     sp_b = sp_a = sp_delta = None
     if has_assumptions:
-        sp_b = solve_interpretation_spread(
-            prog_b, facts_b, objective_scope=objective_scope,
-            objective_tier=objective_tier, state=state_before,
-            valid_as_of=valid_as_of, filed_as_of=filed_as_of)
-        sp_a = solve_interpretation_spread(
-            prog_a, facts_a, objective_scope=objective_scope,
-            objective_tier=objective_tier, state=state_after,
-            valid_as_of=valid_as_of, filed_as_of=filed_as_of)
-        if isinstance(sp_b.get("total_spread"), (int, float)) \
-                and isinstance(sp_a.get("total_spread"), (int, float)):
-            sp_delta = _round6(float(sp_a["total_spread"]) - float(sp_b["total_spread"]))
+        try:
+            sp_b = solve_interpretation_spread(
+                prog_b, facts_b, objective_scope=objective_scope,
+                objective_tier=objective_tier, state=state_before,
+                valid_as_of=valid_as_of, filed_as_of=filed_as_of)
+            sp_a = solve_interpretation_spread(
+                prog_a, facts_a, objective_scope=objective_scope,
+                objective_tier=objective_tier, state=state_after,
+                valid_as_of=valid_as_of, filed_as_of=filed_as_of)
+            if isinstance(sp_b.get("total_spread"), (int, float)) \
+                    and isinstance(sp_a.get("total_spread"), (int, float)):
+                sp_delta = _round6(float(sp_a["total_spread"]) - float(sp_b["total_spread"]))
+        except Exception:
+            sp_b = sp_a = sp_delta = None
 
     tip_b = _safe_tipping(prog_b, facts_b, target_field, items, valid_as_of, filed_as_of)
     tip_a = _safe_tipping(prog_a, facts_a, target_field, items, valid_as_of, filed_as_of)

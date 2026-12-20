@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import heapq
 import itertools
+import re
 import time
 from typing import Any, Mapping, Sequence
 
@@ -17,13 +18,14 @@ from ..program import (
     AssumptionSpec,
     RuleProgram,
     apply_assumptions,
-    bind_state_facts,
     compile_rule_program,
     evaluate_program,
     materialize_derived_fields,
 )
+from ..program_ir import _referenced_field_names
+from .bind import bind_solver_facts, capital_structure_summary
 from .common import SOLVE_UNDERSPECIFIED, SOLVE_VERSION, _fail, _round6
-from .paths import _env_for, solve_optimal_path
+from .paths import STACKING_ORDERS, _env_for, _matches_objective, _norm_stacking_order, solve_optimal_path
 
 __all__ = ["solve_multi_instrument_stack"]
 
@@ -82,11 +84,12 @@ def _binding_basket(steps: Sequence[Mapping[str, Any]]) -> str | None:
 
 def _capacity_entry(prog: RuleProgram, eff_facts: Mapping[str, Any], *,
                     objective_scope: str | None, objective_tier: int | str | None,
-                    valid_as_of: str | None, filed_as_of: str | None) -> dict[str, Any]:
+                    valid_as_of: str | None, filed_as_of: str | None,
+                    stacking_order: str | None = None) -> dict[str, Any]:
     res = solve_optimal_path(
         prog, eff_facts, state=None, objective_scope=objective_scope,
         objective_tier=objective_tier, valid_as_of=valid_as_of,
-        filed_as_of=filed_as_of)
+        filed_as_of=filed_as_of, stacking_order=stacking_order)
     unbounded = bool(res.get("unbounded"))
     raw_cap = res.get("objective_capacity")
     capacity = None if unbounded or raw_cap is None else _round6(float(raw_cap))
@@ -104,7 +107,8 @@ def _stack_once(compiled: dict[str, RuleProgram], eff_by_pid: dict[str, Any],
                 assignments_by_pid: Mapping[str, Mapping[str, bool] | None], *,
                 ids: list[str], objective_scope: str | None,
                 objective_tier: int | str | None, valid_as_of: str | None,
-                filed_as_of: str | None, target_amount: float | None) -> dict[str, Any]:
+                filed_as_of: str | None, target_amount: float | None,
+                stacking_order: str | None = None) -> dict[str, Any]:
     per_instrument: dict[str, Any] = {}
     caps: dict[str, float | None] = {}
     for pid in ids:
@@ -115,7 +119,7 @@ def _stack_once(compiled: dict[str, RuleProgram], eff_by_pid: dict[str, Any],
         entry = _capacity_entry(
             prog, eff_by_pid[pid], objective_scope=objective_scope,
             objective_tier=objective_tier, valid_as_of=valid_as_of,
-            filed_as_of=filed_as_of)
+            filed_as_of=filed_as_of, stacking_order=stacking_order)
         derived_values: dict[str, Any] = {}
         for spec in compiled[pid].derived_fields:
             rec = eff_by_pid[pid].get(spec.name)
@@ -437,6 +441,188 @@ def _joint_spread(pairs: list[tuple[str, Any]], compiled: dict[str, RuleProgram]
     }
 
 
+_SECURED_CS_FIELDS = frozenset({
+    "capital_structure_secured_debt", "capital_structure_unsecured_debt",
+    "capital_structure_unspecified_debt",
+})
+
+
+def _norm_label(s: Any) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", str(s or "").lower()).split())
+
+
+_COUPON_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+_DUE_YEAR_RE = re.compile(
+    r"(?i)\bdue\s+(?:(?:[a-z]+\.?\s+)?(?:\d{1,2},?\s+)?)?((?:19|20)\d{2})\b"
+)
+_BARE_YEAR_NOTES_RE = re.compile(
+    r"(?i)^\s*((?:19|20)\d{2})\s+(?:\S+\s+){0,3}?(?:notes?|debentures?|bonds?)\b"
+)
+
+
+def _coupon_bps(label: Any) -> int | None:
+    m = _COUPON_RE.search(str(label or ""))
+    return int(round(float(m.group(1)) * 100.0)) if m else None
+
+
+def _instrument_family(label: Any) -> str:
+    s = str(label or "").lower()
+    if "term loan" in s:
+        return "term_loan"
+    if "revolv" in s:
+        return "revolving"
+    if "convertible" in s:
+        return "convertible"
+    if "credit agreement" in s or "credit facility" in s:
+        return "credit_facility"
+    if re.search(r"\b(notes?|debentures?|bonds?)\b", s):
+        return "notes"
+    return "other"
+
+
+def _fuzzy_key(label: Any, due_year: Any = None):
+    s = str(label or "")
+    if isinstance(due_year, int) and not isinstance(due_year, bool):
+        year = due_year
+    else:
+        m = _DUE_YEAR_RE.search(s) or _BARE_YEAR_NOTES_RE.search(s)
+        year = int(m.group(1)) if m else None
+    return (_coupon_bps(s), year, _instrument_family(s))
+
+
+def _cs_match_summary(label: str, rows: list[Mapping[str, Any]], how: str) -> dict[str, Any]:
+    total = 0.0
+    buckets: dict[str, float] = {}
+    groups: set[str] = set()
+    years: set[int] = set()
+    for r in rows:
+        amt = r.get("amount")
+        if not isinstance(amt, (int, float)) or isinstance(amt, bool):
+            amt = r.get("carrying_usd")
+        if isinstance(amt, (int, float)) and not isinstance(amt, bool):
+            total += float(amt)
+            hint = str(r.get("secured_hint") or "unspecified")
+            buckets[hint] = buckets.get(hint, 0.0) + float(amt)
+        if r.get("entity_group"):
+            groups.add(str(r["entity_group"]))
+        if isinstance(r.get("due_year"), int):
+            years.add(int(r["due_year"]))
+    return {
+        "matched": True, "match": how, "label": label,
+        "matched_labels": sorted({str(r.get("label") or "") for r in rows}),
+        "outstanding_usd": _round6(total),
+        "by_secured_hint_usd": {k: _round6(v) for k, v in sorted(buckets.items())},
+        "entity_groups": sorted(groups), "due_years": sorted(years),
+        "ambiguous_candidates": [],
+    }
+
+
+def _cs_program_match(prog: RuleProgram, summary: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Match a program to capital-structure tranches.
+
+    Exact normalized-label match first; otherwise a fuzzy
+    ``(coupon_bps, due_year, instrument_family)`` match over the
+    program label. Two distinct tranches tying on the fuzzy key fail
+    closed (``matched=False`` + ``ambiguous_candidates``) rather than
+    guessing an outstanding balance.
+    """
+    if summary is None:
+        return None
+    label = str(prog.instrument_meta.get("label") or "")
+    if not label:
+        return None
+    all_rows = summary.get("rows") or ()
+    want = _norm_label(label)
+    rows = [r for r in all_rows
+            if isinstance(r, Mapping) and _norm_label(r.get("label")) == want]
+    if rows:
+        return _cs_match_summary(label, rows, "exact_label")
+    key = _fuzzy_key(label)
+    if key[0] is None or key[1] is None or key[2] == "other":
+        return {"matched": False, "label": label, "outstanding_usd": None,
+                "entity_groups": [], "due_years": [], "ambiguous_candidates": []}
+
+    def _fuzzy_ok(r: Mapping[str, Any]) -> bool:
+        # Tranche coupon/due are often unprinted in Note 10 labels
+        # ("2034 Notes"); unknown tranche-side values wildcard, known
+        # values must equal the program key exactly — and at least one
+        # of (coupon_bps, due_year) must be present so bare "Senior Notes"
+        # never matches a specific coupon/maturity indenture.
+        t_key = _fuzzy_key(r.get("label"), r.get("due_year"))
+        if t_key[2] != key[2]:
+            return False
+        if t_key[0] is None and t_key[1] is None:
+            return False
+        if t_key[0] is not None and t_key[0] != key[0]:
+            return False
+        if t_key[1] is not None and t_key[1] != key[1]:
+            return False
+        return True
+
+    cands = [r for r in all_rows if isinstance(r, Mapping) and _fuzzy_ok(r)]
+    distinct = sorted({str(r.get("label") or "") for r in cands})
+    if not cands:
+        return {"matched": False, "label": label, "outstanding_usd": None,
+                "entity_groups": [], "due_years": [], "ambiguous_candidates": []}
+    if len(distinct) > 1:
+        return {"matched": False, "label": label, "outstanding_usd": None,
+                "entity_groups": [], "due_years": [],
+                "ambiguous_candidates": distinct,
+                "fuzzy_key": {"coupon_bps": key[0], "due_year": key[1],
+                              "instrument_family": key[2]}}
+    return _cs_match_summary(label, cands, "fuzzy_coupon_due_family")
+
+
+def _has_mixed_baskets(prog: RuleProgram, scope: str | None, tier: Any) -> bool:
+    has_pf = has_fixed = False
+    for b in prog.baskets:
+        if not _matches_objective(b, scope, tier):
+            continue
+        if b.pro_forma is not None:
+            has_pf = True
+        else:
+            has_fixed = True
+    return has_pf and has_fixed
+
+
+def _stacking_sensitivity(compiled: dict[str, RuleProgram], eff_by_pid: dict[str, Any],
+                          assignments_by_pid: Mapping[str, Mapping[str, bool] | None], *,
+                          ids: list[str], objective_scope: str | None,
+                          objective_tier: int | str | None,
+                          valid_as_of: str | None, filed_as_of: str | None,
+                          default_capacity: float | None,
+                          default_unbounded: bool) -> dict[str, Any]:
+    orders: dict[str, Any] = {}
+    caps: dict[str, float] = {}
+    unbounded_any = False
+    for mode in STACKING_ORDERS:
+        once = _stack_once(
+            compiled, eff_by_pid, assignments_by_pid, ids=ids,
+            objective_scope=objective_scope, objective_tier=objective_tier,
+            valid_as_of=valid_as_of, filed_as_of=filed_as_of,
+            target_amount=None, stacking_order=mode)
+        unbounded_any = unbounded_any or bool(once["unbounded"])
+        orders[mode] = {
+            "stack_max_capacity": once["stack_max_capacity"],
+            "binding_instrument_id": once["binding_instrument_id"],
+            "per_instrument_capacity": {
+                pid: once["per_instrument"][pid]["capacity"] for pid in ids},
+        }
+        if once["stack_max_capacity"] is not None:
+            caps[mode] = float(once["stack_max_capacity"])
+    lo = min(caps.values()) if caps and not unbounded_any else None
+    hi = max(caps.values()) if caps and not unbounded_any else None
+    return {
+        "orders": orders,
+        "default_capacity": default_capacity,
+        "default_unbounded": default_unbounded,
+        "min_capacity": lo, "max_capacity": hi,
+        "spread": (None if lo is None or hi is None else _round6(hi - lo)),
+        "order_sensitive": bool(lo is not None and hi is not None and hi - lo > _EPS),
+        "unbounded_any": unbounded_any,
+    }
+
+
 def solve_multi_instrument_stack(
     programs: Any,
     facts: Mapping[str, Any] | None = None,
@@ -452,6 +638,8 @@ def solve_multi_instrument_stack(
     filed_as_of: str | None = None,
     assumptions: Mapping[str, bool] | None = None,
     include_spread: bool = False,
+    stacking_order: str | None = None,
+    include_stacking_sensitivity: bool = False,
 ) -> dict[str, Any]:
     """Solve a multi-program stack at $0: tightest capacity + event cascade.
 
@@ -461,17 +649,50 @@ def solve_multi_instrument_stack(
     ``items`` feed only cascade baseline verdicts (capacities are gross
     incremental maxima). ``stack_spread`` is computed when
     ``include_spread`` or any selected program declares assumptions.
+    ``stacking_order`` is ``simultaneous`` / ``ratio_first`` /
+    ``fixed_first`` (see ``solve_optimal_path``); ``stacking_sensitivity``
+    reports all three when any program mixes pro-forma and fixed
+    baskets. When ``state`` carries ``capital_structure``, its summary
+    and derived ``capital_structure_*`` facts are wired in (trigger
+    ``threshold_expr`` fields, per-instrument tranche matches, cascade
+    gating) and a secured/unsecured classification need over
+    ``"unspecified"`` tranches fails closed.
     """
     t0 = time.perf_counter()
+    mode = _norm_stacking_order(stacking_order)
     eff_valid = valid_as_of or as_of
     pmap = _as_program_map(programs)
     ids = _select_ids(list(pmap), program_ids)
     compiled = {pid: compile_rule_program(pmap[pid]) for pid in ids}
+    if mode is None:
+        # Grounded instrument_meta stacking hint (all selected programs
+        # must agree); silence leaves mode None so sensitivity surfaces.
+        hints = {str(compiled[pid].instrument_meta.get("stacking_order"))
+                 for pid in ids if compiled[pid].instrument_meta.get("stacking_order")}
+        if len(hints) == 1:
+            mode = _norm_stacking_order(next(iter(hints)))
+
+    cs_summary = capital_structure_summary(state) if state is not None else None
+    if cs_summary is not None and (
+        cs_summary.get("has_unspecified_tranches")
+        or float(cs_summary.get("unspecified_usd") or 0.0) > _EPS
+    ):
+        referenced: set[str] = set()
+        for pid in ids:
+            referenced.update(_referenced_field_names(compiled[pid]))
+        if referenced & _SECURED_CS_FIELDS:
+            unspec = cs_summary.get("unspecified_usd")
+            detail = (f"totaling {unspec!r}" if unspec is not None
+                      else f"({cs_summary.get('unspecified_count', 0)} tranche(s), mixed currency)")
+            raise _fail(
+                f"{SOLVE_UNDERSPECIFIED}: capital-structure tranches {detail} "
+                f"have secured_hint='unspecified'; secured/unsecured classification "
+                f"is required and cannot be guessed")
 
     eff_by_pid: dict[str, Any] = {}
     for pid in ids:
         if state is not None:
-            bound = bind_state_facts(compiled[pid], state, facts)
+            bound = bind_solver_facts(compiled[pid], state, facts)
         else:
             bound = dict(facts or {})
         # Only explicit caller facts override derived definitions; any
@@ -488,10 +709,24 @@ def solve_multi_instrument_stack(
         compiled, eff_by_pid, assignments_by_pid, ids=ids,
         objective_scope=objective_scope, objective_tier=objective_tier,
         valid_as_of=eff_valid, filed_as_of=filed_as_of,
-        target_amount=target_amount)
+        target_amount=target_amount, stacking_order=mode)
+    for pid in ids:
+        main["per_instrument"][pid]["capital_structure"] = _cs_program_match(
+            compiled[pid], cs_summary)
     cascade = _run_cascade(
         ids, compiled, eff_by_pid, assignments_by_pid, items=items,
         valid_as_of=eff_valid, filed_as_of=filed_as_of)
+
+    stacking_sensitivity = None
+    if include_stacking_sensitivity or (
+            mode is None and any(_has_mixed_baskets(compiled[pid], objective_scope, objective_tier)
+                                 for pid in ids)):
+        stacking_sensitivity = _stacking_sensitivity(
+            compiled, eff_by_pid, assignments_by_pid, ids=ids,
+            objective_scope=objective_scope, objective_tier=objective_tier,
+            valid_as_of=eff_valid, filed_as_of=filed_as_of,
+            default_capacity=main["stack_max_capacity"],
+            default_unbounded=bool(main["unbounded"]))
 
     pairs = _spread_pairs(ids, compiled, state)
     spread = None
@@ -518,5 +753,10 @@ def solve_multi_instrument_stack(
         "shortfall_by_instrument": main["shortfall_by_instrument"],
         "cascade": cascade,
         "stack_spread": spread,
+        "stacking_order": mode,
+        "stacking_sensitivity": stacking_sensitivity,
+        "capital_structure": (
+            None if cs_summary is None
+            else {k: v for k, v in cs_summary.items() if k != "rows"}),
         "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3),
     }

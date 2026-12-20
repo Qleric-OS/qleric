@@ -2,8 +2,16 @@
 from __future__ import annotations
 
 from .amend import solve_minimal_amendment
+from .bind import (
+    SAFE_AUTO_BIND_FIELDS,
+    bind_solver_facts,
+    capital_structure_facts,
+    capital_structure_summary,
+    is_bespoke_field,
+    is_safe_auto_bind_field,
+)
 from .common import SOLVE_MAX_POINTS, SOLVE_UNDERSPECIFIED, SOLVE_VERSION, SolveError
-from .consent import solve_consent_requirements
+from .consent import solve_consent_requirements, solve_lme_path
 from .paths import solve_optimal_path, solve_pro_forma_capacity
 from .simulate import find_temporal_cliffs, sensitivity_sweep, simulate_program
 from .spread import solve_interpretation_spread
@@ -50,7 +58,14 @@ __all__ = [
     "solve_interpretation_spread",
     "solve_multi_instrument_stack",
     "solve_consent_requirements",
+    "solve_lme_path",
     "solve_minimal_amendment",
+    "SAFE_AUTO_BIND_FIELDS",
+    "bind_solver_facts",
+    "capital_structure_facts",
+    "capital_structure_summary",
+    "is_bespoke_field",
+    "is_safe_auto_bind_field",
     "GUARD_VERSION",
     "UNRESOLVED_CLAUSE_DIFF",
     "guard_program_diff",

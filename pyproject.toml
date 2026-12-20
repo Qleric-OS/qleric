@@ -1,7 +1,7 @@
 [project]
 name = "qleric"
-version = "1.4.0"
-description = "Compile SEC filings and credit agreements into persistent, diffable, stress-testable financial state."
+version = "2.0.0"
+description = "One MCP/CLI solve tool for reconciled SEC debt schedules, deterministic covenant math, and filing diffs."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

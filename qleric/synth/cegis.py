@@ -970,6 +970,207 @@ def _check_numeric_caps(compiled: Any, facts: Mapping[str, Any],
     return diags
 
 
+def _expr_field_leaves(node: Any, out: set[str]) -> None:
+    if isinstance(node, Mapping):
+        f = node.get("field")
+        if isinstance(f, str) and f:
+            out.add(f)
+        for v in node.values():
+            _expr_field_leaves(v, out)
+    elif isinstance(node, (list, tuple)):
+        for v in node:
+            _expr_field_leaves(v, out)
+
+
+def _bound_names(facts: Mapping[str, Any], named: Mapping[str, Any]) -> set[str]:
+    names: set[str] = set()
+    for src in (facts or {}, named or {}):
+        if isinstance(src, Mapping):
+            names.update(str(k) for k in src.keys())
+    return names
+
+
+def _check_derived_grounding(compiled: Any, facts: Mapping[str, Any],
+                             named: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Every leaf a derived_field composes over must be a bound fact
+    (explicit binding / catalog value), never an invented name."""
+    diags: list[dict[str, Any]] = []
+    derived_names = {str(d.name) for d in (getattr(compiled, "derived_fields", ()) or ())}
+    bound = _bound_names(facts, named)
+    for spec in getattr(compiled, "derived_fields", ()) or ():
+        leaves: set[str] = set()
+        _expr_field_leaves(spec.expr, leaves)
+        for leaf in sorted(leaves - derived_names):
+            if leaf not in bound:
+                diags.append(_diag(
+                    "UNGROUNDED_DERIVED_LEAF", f"derived_fields.{spec.name}", "cegis",
+                    f"derived field {spec.name!r} composes over unbound leaf {leaf!r}; "
+                    f"bind it from the passages or a statement primitive first",
+                    hint={"derived_field": spec.name, "leaf": leaf}))
+    return diags
+
+
+def _check_governance_cegis(compiled: Any, entries: Sequence[Any],
+                            locate_fn: Callable[..., tuple[str, Any, int | None]]
+                            ) -> list[dict[str, Any]]:
+    """Governance verbatims must locate clean; [Reserved] clauses are
+    reported for repair (downstream consent refuses them fail-closed)."""
+    diags: list[dict[str, Any]] = []
+    for rule in getattr(compiled, "governance_rules", ()) or ():
+        verb = str(getattr(rule, "verbatim", "") or "").strip()
+        rid = str(getattr(rule, "rule_id", "") or "")
+        if "[reserved]" in verb.lower():
+            diags.append(_diag(
+                "RESERVED_CLAUSE", f"governance_rules.{rid}", "cegis",
+                f"governance rule {rid!r} cites a [Reserved] clause; no threshold "
+                f"may be derived from it",
+                hint={"rule_id": rid}))
+            continue
+        if len(verb) < 6:
+            diags.append(_diag(
+                "UNGROUNDED_GOVERNANCE_VERBATIM", f"governance_rules.{rid}", "cegis",
+                f"governance rule {rid!r} must cite a grounded verbatim span",
+                hint={"rule_id": rid}))
+            continue
+        try:
+            status, _doc_id, _page = locate_fn(verb, None, entries)
+        except Exception:
+            status = "missing"
+        if status != "clean":
+            diags.append(_diag(
+                "UNGROUNDED_GOVERNANCE_VERBATIM", f"governance_rules.{rid}", "cegis",
+                f"governance rule {rid!r} verbatim failed grounding ({status})",
+                hint={"rule_id": rid, "status": status}))
+    return diags
+
+
+def _check_cross_triggers_cegis(compiled: Any, facts: Mapping[str, Any],
+                                named: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Trigger threshold leaves must be bound/derived or capital_structure_*;
+    a fully-bound threshold_expr must evaluate without error."""
+    diags: list[dict[str, Any]] = []
+    triggers = getattr(compiled, "cross_triggers", ()) or ()
+    if not triggers:
+        return diags
+    derived_names = {str(d.name) for d in (getattr(compiled, "derived_fields", ()) or ())}
+    bound = _bound_names(facts, named)
+    eff_facts = facts
+    if derived_names:
+        try:
+            from ..program import materialize_derived_fields
+
+            eff_facts = materialize_derived_fields(compiled, dict(facts or {}))
+        except Exception:
+            eff_facts = facts
+    env = _norm_env(eff_facts)
+    for trig in triggers:
+        expr = getattr(trig, "threshold_expr", None)
+        if expr is None:
+            continue
+        leaves: set[str] = set()
+        _expr_field_leaves(expr, leaves)
+        for leaf in sorted(leaves):
+            if leaf in bound or leaf in derived_names or leaf.startswith("capital_structure_"):
+                continue
+            diags.append(_diag(
+                "UNGROUNDED_TRIGGER_LEAF", f"cross_triggers.{trig.trigger_id}", "cegis",
+                f"cross trigger {trig.trigger_id!r} threshold references unbound "
+                f"leaf {leaf!r}",
+                hint={"trigger_id": trig.trigger_id, "leaf": leaf}))
+        if leaves and leaves <= (bound | derived_names):
+            try:
+                evaluate_compiled(expr, env)
+            except Exception as exc:
+                diags.append(_diag(
+                    "TRIGGER_EVAL_FAILED", f"cross_triggers.{trig.trigger_id}", "cegis",
+                    f"cross trigger {trig.trigger_id!r} threshold_expr failed to "
+                    f"evaluate over bound facts: {exc}",
+                    hint={"trigger_id": trig.trigger_id}))
+    return diags
+
+
+_STACKING_CUES = {
+    "simultaneous": re.compile(
+        r"(?i)(without\s+giving\s+effect\s+to|disregard\w*|independent\s+of|regardless\s+of)"
+        r"[^.;\n]{0,80}\b(fixed|basket|cap)\b|\b(fixed|hard[- ]capped)[^.;\n]{0,80}"
+        r"(without\s+giving\s+effect|disregard\w*|independent\s+of)"),
+    "ratio_first": re.compile(
+        r"(?i)(ratio|incurrence)[^.;\n]{0,80}\b(first|before|prior\s+to)\b"),
+    "fixed_first": re.compile(
+        r"(?i)\b(fixed|hard[- ]capped)[^.;\n]{0,80}\b(first|before|prior\s+to)\b"),
+}
+_STACKING_CUE_RE = _STACKING_CUES["simultaneous"]
+
+
+def _syn_stacking_grounded(hint: Any, texts: Sequence[str]) -> str | None:
+    """Normalize a proposer stacking hint iff its wording is grounded verbatim."""
+    if not hint:
+        return None
+    mode = str(hint).strip().lower().replace("-", "_").replace(" ", "_")
+    cue = _STACKING_CUES.get(mode)
+    if cue is None:
+        return None
+    joined = "\n".join(str(t or "") for t in texts)
+    return mode if cue.search(joined) else None
+
+
+def _syn_stamp_stacking_hint(candidate: Mapping[str, Any], raw_program: Any,
+                             named: Mapping[str, Any], entries: Any,
+                             spans_fn: Callable[[Any], Sequence[Any]]) -> Any:
+    """Stamp a grounded top-level stacking hint into instrument_meta."""
+    hint_raw = candidate.get("stacking_order") if isinstance(candidate, Mapping) else None
+    if not hint_raw or not isinstance(raw_program, dict):
+        return raw_program
+    texts: list[str] = []
+    for binding in (named or {}).values():
+        if isinstance(binding, Mapping):
+            texts.extend(str(s) for s in spans_fn(binding.get("verbatim")))
+    total = 0
+    for _did, doc, _role in entries or ():
+        for pg in getattr(doc, "pages", ()) or ():
+            text = str(getattr(pg, "text", "") or "")
+            texts.append(text)
+            total += len(text)
+            if total >= 200_000:
+                break
+        if total >= 200_000:
+            break
+    hint = _syn_stacking_grounded(hint_raw, texts)
+    if not hint:
+        return raw_program
+    import copy as _copy
+
+    stamped = _copy.deepcopy(raw_program)
+    meta = dict(stamped.get("instrument_meta") or {})
+    meta.setdefault("stacking_order", hint)
+    stamped["instrument_meta"] = meta
+    return stamped
+
+
+def _check_stacking_hint(compiled: Any, entries: Sequence[Any]) -> list[dict[str, Any]]:
+    meta = getattr(compiled, "instrument_meta", None) or {}
+    hint = meta.get("stacking_order") if isinstance(meta, Mapping) else None
+    if hint != "simultaneous":
+        return []
+    total = 0
+    for entry in entries or ():
+        doc = entry[1] if isinstance(entry, (list, tuple)) and len(entry) > 1 else None
+        for pg in getattr(doc, "pages", ()) or ():
+            text = str(getattr(pg, "text", "") or "")
+            total += len(text)
+            if _STACKING_CUE_RE.search(text):
+                return []
+            if total >= 200_000:
+                break
+        if total >= 200_000:
+            break
+    return [_diag(
+        "UNGROUNDED_STACKING_HINT", "instrument_meta.stacking_order", "cegis",
+        "stacking_order 'simultaneous' requires explicit disregard-fixed-basket "
+        "wording in the passages",
+        hint={"stacking_order": hint})]
+
+
 def run_cegis_checks(compiled: Any, facts: Mapping[str, Any], named: Mapping[str, Any],
                      clause_spans: Mapping[tuple[str, str], Sequence[str]],
                      entries: Sequence[Any],
@@ -980,6 +1181,10 @@ def run_cegis_checks(compiled: Any, facts: Mapping[str, Any], named: Mapping[str
     out: list[dict[str, Any]] = []
     out.extend(_check_assumptions(compiled, entries, locate_fn))
     out.extend(_check_numeric_caps(compiled, facts, named))
+    out.extend(_check_derived_grounding(compiled, facts, named))
+    out.extend(_check_governance_cegis(compiled, entries, locate_fn))
+    out.extend(_check_cross_triggers_cegis(compiled, facts, named))
+    out.extend(_check_stacking_hint(compiled, entries))
     out.extend(_check_sublimits(compiled, facts, named))
     out.extend(_check_unbounded_leakage(compiled, facts, clause_spans))
     out.extend(_check_pro_forma_and_paths(compiled, facts))

@@ -600,30 +600,42 @@ def _execute_mcp_workflow(
     t_sym: list[float] = []  # symbolic execution ms on Turns 2-5
     items_t12 = [{"item_id": "drawn", "amount": f"${s.drawn_usd:,.0f}", "basket_id": "B_MAIN"}]
 
-    # Turn 1: compile t_0 filing + program into persistent IssuerState
-    comp = mcp_call("compile", {
-        "paths": [str(s.t0_path)],
-        "doc_ids": [f"{s.ticker}_t0"],
-        "issuer_id": s.ticker,
-        "program": s.program,
-        "no_llm": True,
-        "as_of": s.pre_cliff_date,
-    })
+    # Turn 1: ingest t_0 filing + program into persistent IssuerState.
+    # MCP wire responses omit raw state, so chaining state comes from the
+    # Python solve_docs API (same engine, same $0 path).
+    from qleric.mcp import _load as _mcp_load
+    from qleric.surface import solve_docs as _direct_solve
+
+    _raw0, _doc0 = _mcp_load(str(s.t0_path))
+    comp = _direct_solve(
+        {f"{s.ticker}_t0": (_raw0, _doc0, str(s.t0_path))}, "",
+        issuer_id=s.ticker, program=s.program, no_llm=True,
+        as_of=s.pre_cliff_date,
+    )
     st0 = IssuerState.from_dict(comp["state"])
     st0.facts.update(s.extra_facts)
     st0.programs[s.path_program["program_id"]] = s.path_program
+    # Pin Turn-1 filing metric explicitly (solver auto-bind is restricted to
+    # balance-sheet primitives; bespoke metrics like consolidated_ebitda require
+    # explicit pinned state.facts entries).
+    if s.metric_field not in st0.facts:
+        _b0 = bind_state_facts(compile_rule_program(s.program), st0,
+                               only_fields={s.metric_field})
+        if s.metric_field in _b0:
+            st0.facts[s.metric_field] = _b0[s.metric_field]
     if s.is_amendment_diff:
         st0.facts.setdefault(s.metric_field, f"${s.t0_fallback_val:,.0f}")
     st0_dict = st0.to_dict()
 
-    # Helper to run MCP stress with wall timing
+    # Helper to run 1-verb MCP solve with wall timing
     def _timed_stress(args: dict[str, Any], record_sym: bool = True) -> dict[str, Any]:
         t0 = time.perf_counter()
-        res = mcp_call("stress", args)
+        res = mcp_call("solve", args)
         ms = (time.perf_counter() - t0) * 1000.0
         if record_sym:
             t_sym.append(ms)
-        return res
+        sol = res.get("solution") if isinstance(res, dict) else None
+        return sol if isinstance(sol, dict) else res
 
     if plan is None:
         # Canonical MCP calls for Turns 1-5
@@ -638,23 +650,30 @@ def _execute_mcp_workflow(
             "valid_as_of": s.pre_cliff_date,
         }, record_sym=False)
 
-        # Turn 2: diff(propagate=True)
+        # Turn 2: solve(compare_paths=...) causal propagation
         diff_args: dict[str, Any] = {
             "state": st0_dict,
-            "paths": [str(s.t1_path)],
-            "doc_ids": [f"{s.ticker}_t1"],
-            "propagate": True,
+            "compare_paths": [str(s.t1_path)],
+            "compare_doc_ids": [f"{s.ticker}_t1"],
             "items": ([{"item_id": "drawn", "amount": f"${s.drawn_usd:,.0f}", "basket_id": "B1"}]
                       if s.is_amendment_diff else items_t12),
             "no_llm": True,
             "as_of": s.pre_cliff_date,
         }
         if s.is_amendment_diff:
-            diff_args["prior_paths"] = [str(s.t0_path)]
-            diff_args["fact_updates"] = {s.metric_field: f"${s.t1_fallback_val:,.0f}"}
-        d2 = mcp_call("diff", diff_args)
+            diff_args["paths"] = [str(s.t0_path)]
+            diff_args["facts"] = {s.metric_field: f"${s.t1_fallback_val:,.0f}"}
+        d2_res = mcp_call("solve", diff_args)
+        d2 = d2_res.get("diff") or {}
         t_sym.append(float(d2.get("propagation_ms") or 0.0))
-        st1_dict = d2["state"]
+        st1_dict = d2_res.get("state") or _direct_solve(
+            ({f"{s.ticker}_t0": (*_mcp_load(str(s.t0_path)), str(s.t0_path))}
+             if diff_args.get("paths") else None), "",
+            state=st0_dict,
+            compare_docs={f"{s.ticker}_t1": (*_mcp_load(str(s.t1_path)), str(s.t1_path))},
+            items=diff_args.get("items"), facts=diff_args.get("facts"),
+            no_llm=True, as_of=diff_args.get("as_of"),
+        )["state"]
 
         # Turn 3: stress(op="tipping") on st1
         s3 = _timed_stress({
@@ -705,23 +724,30 @@ def _execute_mcp_workflow(
         }, record_sym=False)
         # T2
         t2_call = plan_by_turn.get(2) or {}
-        if str(t2_call.get("tool") or "").lower() == "diff":
+        if str(t2_call.get("tool") or "").lower() in ("diff", "solve"):
             diff_args = {
                 "state": st0_dict,
-                "paths": [str(s.t1_path)],
-                "doc_ids": [f"{s.ticker}_t1"],
-                "propagate": bool(t2_call.get("propagate", True)),
+                "compare_paths": [str(s.t1_path)],
+                "compare_doc_ids": [f"{s.ticker}_t1"],
                 "items": ([{"item_id": "drawn", "amount": f"${s.drawn_usd:,.0f}", "basket_id": "B1"}]
                           if s.is_amendment_diff else items_t12),
                 "no_llm": True,
                 "as_of": t2_call.get("as_of") or s.pre_cliff_date,
             }
             if s.is_amendment_diff and t2_call.get("use_prior_paths", True):
-                diff_args["prior_paths"] = [str(s.t0_path)]
-                diff_args["fact_updates"] = {s.metric_field: f"${s.t1_fallback_val:,.0f}"}
-            d2 = mcp_call("diff", diff_args)
+                diff_args["paths"] = [str(s.t0_path)]
+                diff_args["facts"] = {s.metric_field: f"${s.t1_fallback_val:,.0f}"}
+            d2_res = mcp_call("solve", diff_args)
+            d2 = d2_res.get("diff") or {}
             t_sym.append(float(d2.get("propagation_ms") or 0.0))
-            st1_dict = d2.get("state") or st0_dict
+            st1_dict = d2_res.get("state") or _direct_solve(
+                ({f"{s.ticker}_t0": (*_mcp_load(str(s.t0_path)), str(s.t0_path))}
+                 if diff_args.get("paths") else None), "",
+                state=st0_dict,
+                compare_docs={f"{s.ticker}_t1": (*_mcp_load(str(s.t1_path)), str(s.t1_path))},
+                items=diff_args.get("items"), facts=diff_args.get("facts"),
+                no_llm=True, as_of=diff_args.get("as_of"),
+            )["state"]
         else:
             d2, st1_dict = {"program_transitions": []}, st0_dict
         # T3

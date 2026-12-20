@@ -80,15 +80,13 @@ class TestTrimmedSurface(unittest.TestCase):
     def test_cli_subcommands_clean(self):
         from qleric.cli import SUBCMDS
 
-        self.assertEqual(SUBCMDS, frozenset(
-            {"compile", "diff", "stress", "ir", "tables", "mcp"}))
+        self.assertEqual(SUBCMDS, frozenset({"solve", "mcp"}))
 
     def test_mcp_tools_canonical_only(self):
         from qleric.mcp import TOOLS
 
-        names = {t["name"] for t in TOOLS}
-        self.assertTrue({"compile", "diff", "stress"} <= names)
-        self.assertFalse({"discover", "synth", "solve"} & names)
+        names = [t["name"] for t in TOOLS]
+        self.assertEqual(names, ["solve"])
 
     def test_no_discover_anywhere_public(self):
         import qleric

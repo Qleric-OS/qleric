@@ -28,6 +28,7 @@ __all__ = [
     "dumps_state", "loads_state", "save_state", "load_state",
     "verify_state_pins", "record_history", "upsert_filing",
     "statements_from_claims", "flatten_claims",
+    "CAPITAL_STRUCTURE_MAX_BYTES", "compact_capital_schedule",
 ]
 
 _deepcopy = copy.deepcopy
@@ -148,6 +149,132 @@ def _expand_claim(claim: Mapping[str, Any], tbl: Any) -> dict[str, Any]:
     return out
 
 
+CAPITAL_STRUCTURE_MAX_BYTES = 8192
+
+# Keys stripped at any depth from a stored capital-structure schedule:
+# layout/provenance payloads that must never bloat the compact state.
+_CS_FORBIDDEN_KEYS = frozenset({
+    "bbox", "bboxes", "html", "verbatim", "raw", "page", "page_number",
+})
+_CS_ROW_KEYS = ("label", "kind", "amount", "currency", "carrying_usd",
+                "secured_hint", "entity_group", "period", "due_year")
+_CS_PRINTED_KEYS = ("label", "amount", "currency", "carrying_usd", "period",
+                    "entity_group", "is_carrying")
+
+
+def _cs_int_if_integral(v: Any) -> Any:
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
+    return v
+
+
+def _cs_strip(value: Any) -> Any:
+    """Recursively drop forbidden keys, None values, and integral-float
+    noise (7.1-style compaction for the reconciliation block)."""
+    if isinstance(value, dict):
+        return {k: _cs_strip(v) for k, v in value.items()
+                if k not in _CS_FORBIDDEN_KEYS and v is not None}
+    if isinstance(value, list):
+        return [_cs_strip(v) for v in value]
+    return _cs_int_if_integral(value)
+
+
+def _cs_compact_rows(rows: Any, keys: Sequence[str]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    if not isinstance(rows, list):
+        return out
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        kept: dict[str, Any] = {}
+        for k in keys:
+            v = row.get(k)
+            if v is None:
+                continue
+            if k == "label":
+                v = str(v)[:80]
+            kept[k] = _cs_int_if_integral(v)
+        out.append(kept)
+    return out
+
+
+def _cs_size(schedule: Mapping[str, Any]) -> int:
+    return len(json.dumps(schedule, sort_keys=True,
+                           ensure_ascii=False).encode("utf-8"))
+
+
+def compact_capital_schedule(schedule: Mapping[str, Any], *,
+                             max_bytes: int = CAPITAL_STRUCTURE_MAX_BYTES) -> dict[str, Any]:
+    """Compact one doc's extracted capital structure for ``IssuerState``.
+
+    Allowlisted row/printed-total keys only (labels <= 80 chars),
+    None-valued keys dropped, integral floats rendered as ints, and
+    bbox/html/verbatim/raw/page keys stripped at any depth.  The result
+    serializes (sorted-key JSON, UTF-8) to at most ``max_bytes``:
+    meta rows are dropped first, then labels shortened, then rows
+    dropped from the end — ``reconciliations``/``printed_totals`` are
+    kept intact, so dropped rows never corrupt the stored totals.
+    """
+    if not isinstance(schedule, Mapping):
+        raise StateError(f"capital schedule must be a dict, got {type(schedule).__name__}")
+    src = _json_clone(dict(schedule))
+    out: dict[str, Any] = {}
+    for k, v in src.items():
+        if k in _CS_FORBIDDEN_KEYS:
+            continue
+        if k == "rows":
+            out[k] = _cs_compact_rows(v, _CS_ROW_KEYS)
+        elif k == "printed_totals":
+            out[k] = _cs_compact_rows(v, _CS_PRINTED_KEYS)
+        elif k == "reconciliations":
+            out[k] = _cs_strip(v) if isinstance(v, list) else []
+        elif k == "periods":
+            out[k] = [str(p) for p in v] if isinstance(v, list) else []
+        elif isinstance(v, (str, int, float, bool)):
+            out[k] = _cs_int_if_integral(v)
+    out.setdefault("rows", [])
+    out.setdefault("printed_totals", [])
+    out.setdefault("periods", [])
+    out.setdefault("reconciliations", [])
+    if _cs_size(out) <= max_bytes:
+        return out
+    # 1. Meta rows carry no money; drop them first.
+    out["rows"] = [r for r in out["rows"] if r.get("kind") != "meta"]
+    if _cs_size(out) <= max_bytes:
+        return out
+    # 2. Shorten labels to 40 chars first (preserves coupons & maturity years).
+    for r in out["rows"]:
+        if "label" in r:
+            r["label"] = str(r["label"])[:40]
+    for r in out["printed_totals"]:
+        if "label" in r:
+            r["label"] = str(r["label"])[:40]
+    if _cs_size(out) <= max_bytes:
+        return out
+    # 2b. Drop older prior-period rows before shredding current-period labels
+    # below 40 chars (printed_totals and reconciliations stay intact).
+    row_periods = [str(r.get("period") or "") for r in out["rows"] if str(r.get("period") or "")]
+    if len(set(row_periods)) > 1:
+        latest_p = max(row_periods)
+        out["rows"] = [r for r in out["rows"] if str(r.get("period") or "") == latest_p]
+        if _cs_size(out) <= max_bytes:
+            return out
+    # 2c. Only if a single period still exceeds the cap, shorten further.
+    for width in (20, 8):
+        for r in out["rows"]:
+            if "label" in r:
+                r["label"] = str(r["label"])[:width]
+        for r in out["printed_totals"]:
+            if "label" in r:
+                r["label"] = str(r["label"])[:width]
+        if _cs_size(out) <= max_bytes:
+            return out
+    # 3. Drop rows from the end until the cap holds.
+    while out["rows"] and _cs_size(out) > max_bytes:
+        out["rows"].pop()
+    return out
+
+
 class StateError(ValueError):
     """Raised when a serialized state fails schema validation (fail-closed)."""
 
@@ -187,6 +314,7 @@ class IssuerState:
     facts: dict[str, Any] = field(default_factory=dict)
     history: list[dict[str, Any]] = field(default_factory=list)
     doc_index: dict[str, Any] = field(default_factory=dict)
+    capital_structure: dict[str, Any] = field(default_factory=dict)
     _base_dir: str | None = field(default=None, repr=False, compare=False)
 
     def to_dict(self, *, copy: bool = True) -> dict[str, Any]:
@@ -213,6 +341,8 @@ class IssuerState:
         }
         if self.doc_index:
             out["doc_index"] = _c(self.doc_index)
+        if self.capital_structure:
+            out["capital_structure"] = _c(self.capital_structure)
         return out
 
     @classmethod
@@ -230,11 +360,14 @@ class IssuerState:
         assumptions = data.get("assumptions") or {}
         facts = data.get("facts") or {}
         doc_index = data.get("doc_index") or {}
+        _raw_cs = data.get("capital_structure")
+        capital_structure = _raw_cs if _raw_cs is not None else {}
         for name, val, want in (
                 ("filings", filings, list), ("reconciliation_bridges", bridges, list),
                 ("history", history, list), ("statements", statements, dict),
                 ("programs", programs, dict), ("assumptions", assumptions, dict),
-                ("facts", facts, dict), ("doc_index", doc_index, dict)):
+                ("facts", facts, dict), ("doc_index", doc_index, dict),
+                ("capital_structure", capital_structure, dict)):
             if not isinstance(val, want):
                 raise StateError(f"state field {name!r} must be a {want.__name__}")
         # 7.0 and 7.1 both load seamlessly: statements canonicalize to
@@ -251,6 +384,7 @@ class IssuerState:
             facts=_json_clone(dict(facts)),
             history=_json_clone(list(history)),
             doc_index=_json_clone(dict(doc_index)),
+            capital_structure=_json_clone(dict(capital_structure)),
         )
 
     def clone(self) -> "IssuerState":
@@ -270,6 +404,7 @@ class IssuerState:
             facts=_json_clone(self.facts),
             history=_json_clone(self.history),
             doc_index=_json_clone(self.doc_index),
+            capital_structure=_json_clone(self.capital_structure),
         )
 
 

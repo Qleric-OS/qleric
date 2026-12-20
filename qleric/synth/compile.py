@@ -47,7 +47,13 @@ _DIAG_KINDS = {
     "NON_EXECUTABLE_SOLVER_PROGRAM": "NON_EXECUTABLE_SOLVER_PROGRAM",
     "UNSCALED_TABLE_PROSE_BIND": "REJECTED_SCALE_OR_UNIT_DRIFT",
     "PROPOSER_ERROR": "PROPOSER_ERROR", "COST_CAP_EXCEEDED": "COST_CAP_EXCEEDED",
-    "TRACE_ERROR": "TRACE_ERROR"}
+    "TRACE_ERROR": "TRACE_ERROR",
+    "UNGROUNDED_DERIVED_LEAF": "REJECTED_UNGROUNDED",
+    "UNGROUNDED_GOVERNANCE_VERBATIM": "REJECTED_UNGROUNDED",
+    "RESERVED_CLAUSE": "RESERVED_CLAUSE",
+    "UNGROUNDED_TRIGGER_LEAF": "REJECTED_UNGROUNDED",
+    "TRIGGER_EVAL_FAILED": "TRACE_ERROR",
+    "UNGROUNDED_STACKING_HINT": "REJECTED_UNGROUNDED"}
 
 _SYN_SYSTEM = (
     "You synthesize one executable rule program from source passages. Return JSON only, no prose. "
@@ -122,7 +128,33 @@ _SYN_SYSTEM = (
     "\"governance_rules\":[{\"rule_id\":\"G_DEF\",\"threshold_pct\":50.1,\"is_default\":true,\"section_id\":\"9.02\","
     "\"verbatim\":\"<exact majority-consent sentence>\"},{\"rule_id\":\"G_PAY\",\"threshold_pct\":100.0,"
     "\"scope_tags\":[\"payment_terms\"],\"section_id\":\"9.02\",\"verbatim\":\"<exact sacred-rights item text>\"}]. "
-    "Never invent a threshold, formula, or verbatim that is not stated in the passages."
+    "Never invent a threshold, formula, or verbatim that is not stated in the passages.\n"
+    "6) Rich stack IR (only when the passages state each piece): derived_fields for defined metrics composed over bound "
+    "leaves or safe primitives (total_assets, total_current_liabilities, cash_and_cash_equivalents, goodwill, "
+    "intangible_assets, long_term_debt, total_debt) or explicit facts: CNTA-style net tangible assets as "
+    "total_assets minus total_current_liabilities minus goodwill minus intangible_assets; capped add-backs as "
+    "{\"op\":\"min\",\"args\":[{\"const\":<bound cap>},{\"field\":<addback_leaf>}]} inside an add chain; Fixed Charges "
+    "as interest_expense plus scheduled principal leaves actually bound in the passages. "
+    "Supermajority/bypass governance: a stated two-thirds (66-2/3%) gate is threshold_pct 66.6667 with scope_tags; "
+    "when the passage gives a bypass (reclassification, open-market, refinancing carve-out), add bypass_assumption naming "
+    "a declared assumptions entry whose verbatim is that bypass span. When a covenant heading or amendment provision reads "
+    "[Reserved] in the passages, emit a governance rule for it with scope_tags naming it and verbatim exactly \"[Reserved]\" "
+    "so downstream refuses; never invent a percentage for a reserved clause. "
+    "Cross-program triggers: emit rule_program.cross_triggers [{trigger_id, source_program_id, on_event breach|accelerate, "
+    "effect breach|accelerate, threshold_expr, cure_days?}] only when passages state cross-default/cross-acceleration or "
+    "equal-and-ratable mechanics; threshold_expr field leaves must already be bound leaves, derived names, or "
+    "capital_structure_* fields (capital_structure_secured_debt, capital_structure_unsecured_debt, "
+    "capital_structure_maturity_wall_amount) or dollar/grower caps from bound leaves. "
+    "Instrument identity: when passages name the instrument, emit instrument_meta {doc_id, label} with label the exact tranche "
+    "name including coupon and due year when stated (e.g. \"5.625% Senior Notes due 2027\"). "
+    "Stacking hint: return a TOP-LEVEL \"stacking_order\":\"simultaneous\" field (sibling of rule_program, never inside it) ONLY "
+    "when a passage explicitly says a fixed basket is disregarded / incurred independently / without giving effect to the fixed "
+    "basket for the ratio test; omit stacking_order entirely when the passages are silent (ratio_first/fixed_first top-level "
+    "hints likewise only with explicit first-incurred wording). Fragment: "
+    "\"cross_triggers\":[{\"trigger_id\":\"T1\",\"source_program_id\":\"<other program>\",\"on_event\":\"breach\","
+    "\"effect\":\"accelerate\",\"threshold_expr\":{\"op\":\"gt\",\"args\":[{\"field\":\"capital_structure_secured_debt\"},"
+    "{\"const\":\"$1M\"}]},\"cure_days\":10}], \"stacking_order\":\"simultaneous\". "
+    "Never invent a trigger, hint, formula, or verbatim that is not stated in the passages."
 )
 
 _SYN_HINT = (
@@ -452,8 +484,10 @@ def _syn_parse_candidate(raw: Any, tracker_delta: float) -> tuple[dict[str, Any]
         return None, cost_add, "proposer candidate lacks rule_program/bindings"
     bare = {"rule_program": cand.get("rule_program", cand.get("program")),
             "bindings": cand.get("bindings", cand.get("facts", {})),
-            "items": cand.get("items", []), "derived_specs": cand.get("derived_specs")}
+            "items": cand.get("items", []), "derived_specs": cand.get("derived_specs"),
+            "stacking_order": cand.get("stacking_order")}
     return bare, cost_add, None
+
 
 def _syn_dispatch(fn: Any, system: str, user: str, hint: str, prompt: dict[str, Any],
                   model: str | None) -> Any:
@@ -1197,6 +1231,10 @@ def _syn_leaf_section(ctx: dict[str, Any]):
             lname = leaf["name"]
             if lname in _derived_names and lname not in named:
                 continue
+            if str(lname).startswith("capital_structure_"):
+                # Solver-time derived facts (Note 10 aggregates), never
+                # bound from passages; exempt from binding requirement.
+                continue
             if lname not in named:
                 _cat0 = [dict(it) for it in (ctx.get("catalog") or []) if isinstance(it, dict)]
                 diags.append(_syn_diag("UNGROUNDED_LEAF", str(leaf["path"]), "L1",
@@ -1669,6 +1707,11 @@ def _syn_verify_round(candidate: dict[str, Any], ctx: dict[str, Any],
         diags.append(_syn_diag("SCHEMA_ERROR", "rule_program", "compile",
                                "candidate rule_program must be a JSON object"))
         return diags, None, _skeleton_facts(), items, None, None, _derived_norm
+    # Stacking hint: stamp only when disregard/first-incurred wording is
+    # grounded in the dossier/entry text; silent passages get no hint
+    # (downstream stacking_sensitivity then surfaces the spread).
+    from .cegis import _syn_stamp_stacking_hint
+    raw_program = _syn_stamp_stacking_hint(candidate, raw_program, named, entries, _syn_spans_of)
     compiled: Any = None
     try:
         from ..program import compile_rule_program as _compile_rp

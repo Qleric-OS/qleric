@@ -24,7 +24,7 @@ from .stitch import (
     _split_header_and_body,
     stitch_tables,
 )
-from .tables import _FOOTER_RE, _SUMMARY_RE, _is_data_row, _is_value_cell, _norm_key
+from .tables import _FOOTER_RE, _PERIOD_RE, _SUMMARY_RE, _is_data_row, _is_value_cell, _norm_key
 
 _CURRENCY_MAP = {
     "$": "$",
@@ -99,6 +99,10 @@ _DATA_LIKE_CELL_RE = re.compile(r"^\s*(?:[<>≤≥≈±$€£¥+]?\s*\d|-\s*\d|\
 _YEAR_CELL_RE = re.compile(r"^\(?(?:19|20)\d{2}\)?$")
 _YEAR_LABEL_RE = re.compile(r"^\(?(?:19|20)\d{2}\)?(?:\s+[A-Za-z].*)?$")
 _CONTINUATION_END_RE = re.compile(r"(?:[-,&/]|\b(?:and|or|of|for|to|in|from|with|the))$", re.I)
+# Dash/placeholder cells are missing values, never header text.
+_DASH_CELL_RE = re.compile(r"(?i)^\s*(?:—|–|--|-|n/?a|none|…|\.\.\.)\s*$")
+# Footnote-def marker at a word boundary (start of a glued footnote block).
+_FN_MARKER_AT_RE = re.compile(r"(?<![\w(])(\((?:[1-9]|1\d|[a-h])\)|\[(?:[1-9]|1\d|[a-h*])\])\s+")
 
 # Footnote patterns
 _ACCT_NEG_RE = re.compile(r"^\s*[-+$€£¥]?\s*\(\s*[\d,]+(?:\.\d+)?\s*%?\s*\)\s*$")
@@ -736,6 +740,136 @@ def _cell_footnote_markers(
                             found.append(c)
     return found
 
+def _is_dash_cell(s: str) -> bool:
+    return bool(_DASH_CELL_RE.match(s or ""))
+
+
+def _harvest_fn_chunks(text: str, page_number: int, defs: dict[str, Any]) -> None:
+    """Parse every ``(marker) body`` chunk in glued footnote text into defs."""
+    markers = list(_FN_MARKER_AT_RE.finditer(text or ""))
+    for idx, m in enumerate(markers):
+        end = markers[idx + 1].start(1) if idx + 1 < len(markers) else len(text)
+        chunk = " ".join(text[m.start(1):end].split())
+        mm = _FN_DEF_START_RE.match(chunk)
+        if not mm:
+            continue
+        raw_m = next(g for g in mm.groups()[:-1] if g is not None)
+        canon = _SUPERSCRIPT_CHARS.get(raw_m, raw_m.lower())
+        body = mm.group(len(mm.groups())).strip()
+        if len(body) >= 6 and _TWO_ALPHA_RE.search(body) and canon not in defs:
+            defs[canon] = {"marker": canon, "text": body,
+                           "page_number": page_number, "bbox": []}
+
+
+def _extract_glued_footnotes(
+    merged_rows: list[list[str]], merged_pages: Sequence[int], fn_defs: dict[str, Any],
+) -> set[int]:
+    """Split footnote blocks glued onto row labels; return rows to drop.
+
+    A label-only row that is itself a footnote block (marker-led prose,
+    >= 2 markers or one long prose marker) is harvested into ``fn_defs``
+    and dropped. A data label carrying a glued multi-marker footnote
+    tail is truncated to ``label (marker)`` so emit-time marker linking
+    still resolves the first footnote.
+    """
+    drop: set[int] = set()
+    for ri, row in enumerate(merged_rows):
+        if not row:
+            continue
+        label = row[0] or ""
+        markers = list(_FN_MARKER_AT_RE.finditer(label))
+        if not markers:
+            continue
+        first = markers[0]
+        pg_no = merged_pages[ri] if ri < len(merged_pages) else 0
+        no_data = all(not str(c or "").strip() or _is_dash_cell(str(c))
+                      for c in row[1:])
+        if no_data and not label[:first.start(1)].strip():
+            body = label[first.end(1):].strip()
+            if len(markers) >= 2 or (
+                len(body) >= 60 and len(body.split()) >= 8
+                and (". " in body or body.endswith("."))
+            ):
+                _harvest_fn_chunks(label[first.start(1):], pg_no, fn_defs)
+                drop.add(ri)
+            continue
+        if len(markers) >= 2 and first.start(1) > 2:
+            prefix = label[:first.start(1)].rstrip(" ,;:-")
+            if len(prefix) >= 3:
+                _harvest_fn_chunks(label[first.start(1):], pg_no, fn_defs)
+                row[0] = f"{prefix} {first.group(1)}"
+    return drop
+
+
+def _promote_td_header_band(
+    raw_headers: list[list[str]], body_rows: list[list[str]],
+    body_cells: list[list[list[float]]], body_meta: list[Any],
+    row_pages: list[int] | None = None,
+) -> tuple[list[list[str]], list[list[str]], list[list[list[float]]], list[Any], list[int] | None]:
+    """Promote leading non-``<th>`` header-band rows into the header block.
+
+    SEC HTML tables often mark up header lines (``Maturity Dates``,
+    ``December 31, 2025``, ``(in millions)``) as ``<td>`` rows, so the
+    ``<th>`` row alone leaves placeholder columns while the real column
+    captions sit in body rows. Rule: rows before the first numeric-value
+    row that hold date/unit text (or, under placeholder headers, column
+    captions) are headers. A band with no strong date/unit row — e.g. a
+    lone section divider — promotes nothing.
+    """
+    if len(body_rows) < 2:
+        return raw_headers, body_rows, body_cells, body_meta, row_pages
+    headers_weak = not any(str(c or "").strip()
+                            for hr in raw_headers for c in list(hr)[1:])
+
+    def _has_value(row: Sequence[str]) -> bool:
+        return any(_is_value_cell(c) for c in list(row)[1:])
+
+    def _is_strong(row: Sequence[str]) -> bool:
+        cells1 = [str(c or "").strip() for c in list(row)[1:] if str(c or "").strip()]
+        if not cells1 or any(_is_dash_cell(c) for c in cells1):
+            return False
+        if any(_parse_unit_match(str(c or "")) for c in row if str(c or "").strip()):
+            return True
+        date_cells = [c for c in cells1
+                      if _PERIOD_RE.search(c) or _YEAR_CELL_RE.match(c)
+                      or _YEAR_LABEL_RE.match(c)]
+        if len(date_cells) >= 2:
+            return True
+        if date_cells and _PERIOD_RE.search(date_cells[0]):
+            return True
+        if headers_weak:
+            return any(not _YEAR_CELL_RE.match(c) and not _YEAR_LABEL_RE.match(c)
+                       for c in cells1)
+        return False
+
+    fv = next((ri for ri, r in enumerate(body_rows[:6]) if _has_value(r)), None)
+    if not fv:
+        return raw_headers, body_rows, body_cells, body_meta, row_pages
+    band = body_rows[:fv]
+    if not any(_is_strong(r) for r in band):
+        return raw_headers, body_rows, body_cells, body_meta, row_pages
+    n = 0
+    for r in band:
+        if n >= 4:
+            break
+        cells = [str(c or "").strip() for c in r if str(c or "").strip()]
+        if not cells or all(_is_dash_cell(c) for c in cells):
+            break
+        n += 1
+    if not n:
+        return raw_headers, body_rows, body_cells, body_meta, row_pages
+    cells_aligned = len(body_cells) == len(body_rows)
+    meta_aligned = len(body_meta) == len(body_rows)
+    pages_aligned = row_pages is not None and len(row_pages) == len(body_rows)
+    return (
+        raw_headers + body_rows[:n],
+        body_rows[n:],
+        body_cells[n:] if cells_aligned else body_cells,
+        body_meta[n:] if meta_aligned else body_meta,
+        row_pages[n:] if pages_aligned else row_pages,
+    )
+
+
 def _row_has_data(row: Sequence[str], clean_lbl: str) -> bool:
     clean_norm = _norm_key(clean_lbl) if clean_lbl else ""
     for c in row[1:]:
@@ -777,6 +911,7 @@ def _table_merge_wrapped_rows(body_rows: Any, body_cells: Any, row_pages: Any, g
             and not _SUMMARY_RE.match(clean_lbl)
             and not _TOTAL_PREFIX_RE.match(clean_lbl)
             and not _PANEL_RE.match(clean_lbl)
+            and not _FN_DEF_START_RE.match(lbl)
         ):
             prev_row = merged_rows[-1]
             prev_clean = _strip_trail_markers(prev_row[0] if prev_row else "")
@@ -876,13 +1011,28 @@ def _table_emit_rows(merged_rows: Any, merged_cells: Any, merged_pages: Any, mer
             and not _TOTAL_PREFIX_RE.match(clean_lbl)
             and _is_data_row(merged_rows[i + 1])
         ):
-            non_empty_cols = [cs for c in row if c and (cs := c.strip())]
-            if len(non_empty_cols) >= 2 and not any(
-                _DATA_LIKE_CELL_RE.match(cs)
-                and not _YEAR_CELL_RE.match(cs)
-                and not _YEAR_LABEL_RE.match(cs)
-                for c in row[1:]
-                if c and (cs := c.strip())
+            # Dash placeholders are missing values, not header text: an
+            # undrawn facility row (label + maturity year + dashes) is a
+            # data row. Bare years count as header evidence only as a
+            # >= 2-cell year/date band, never as a lone maturity year.
+            _tail = [c.strip() for c in row[1:] if c and c.strip() and not _is_dash_cell(c)]
+            _has_dash = any(_is_dash_cell(c) for c in row[1:] if c and c.strip())
+            _text_cells = [cs for cs in _tail
+                           if not _YEAR_CELL_RE.match(cs) and not _YEAR_LABEL_RE.match(cs)]
+            _year_cells = [cs for cs in _tail
+                           if _YEAR_CELL_RE.match(cs) or _YEAR_LABEL_RE.match(cs)]
+            _header_evidence = ((1 if clean_lbl else 0) + len(_text_cells)
+                                + (len(_year_cells) if len(_year_cells) >= 2 else 0))
+            if (
+                not _has_dash
+                and _header_evidence >= 2
+                and (bool(_text_cells) or len(_year_cells) >= 2)
+                and not any(
+                    _DATA_LIKE_CELL_RE.match(cs)
+                    and not _YEAR_CELL_RE.match(cs)
+                    and not _YEAR_LABEL_RE.match(cs)
+                    for cs in _tail
+                )
             ):
                 _flush_subtable()
                 cur_sub_id += 1
@@ -1050,6 +1200,13 @@ def table_to_json(
     while len(body_meta) < len(body_rows):
         body_meta.append([])
 
+    # Non-<th> header bands (date/unit/caption <td> rows) belong to the
+    # header block, not body rows — promote before scale/column mapping.
+    raw_headers, body_rows, body_cells, body_meta, _rp_after = _promote_td_header_band(
+        raw_headers, body_rows, body_cells, body_meta, row_pages)
+    if _rp_after is not None:
+        row_pages = _rp_after
+
     # Per-doc indexes are hoistable by tables_to_json (computed once per doc,
     # never cached module-globally); defaults preserve legacy per-call builds.
     if pages_by_num is None:
@@ -1141,6 +1298,17 @@ def table_to_json(
                 if any(c in fn_defs for c in _cs):
                     fn_geom_pages.add(_pg_k)
                     break
+
+    # Footnote blocks glued onto (or row-merged into) a data-row label are
+    # harvested into fn_defs and removed/truncated before emission.
+    _fn_drop = _extract_glued_footnotes(merged_rows, merged_pages, fn_defs)
+    if _fn_drop:
+        merged_rows = [r for i, r in enumerate(merged_rows) if i not in _fn_drop]
+        merged_cells = [r for i, r in enumerate(merged_cells) if i not in _fn_drop]
+        merged_pages = [r for i, r in enumerate(merged_pages) if i not in _fn_drop]
+        merged_indents = [r for i, r in enumerate(merged_indents) if i not in _fn_drop]
+        merged_bold = [r for i, r in enumerate(merged_bold) if i not in _fn_drop]
+        merged_meta = [m for i, m in enumerate(merged_meta) if i not in _fn_drop]
 
     rows_out, subtables_out, used_fn_keys = _table_emit_rows(
         merged_rows, merged_cells, merged_pages, merged_indents, col_paths, col_keys,

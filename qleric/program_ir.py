@@ -886,7 +886,8 @@ def _compile_instrument_meta(raw: Any) -> dict[str, Any]:
     if raw is None:
         return {}
     node = _node_dict(raw, "instrument_meta")
-    _unknown_keys(node, frozenset({"priority", "doc_id", "label", "section_id"}),
+    _unknown_keys(node, frozenset({"priority", "doc_id", "label", "section_id",
+                                   "stacking_order"}),
                   "instrument_meta")
     out: dict[str, Any] = {}
     prio = node.get("priority")
@@ -898,6 +899,13 @@ def _compile_instrument_meta(raw: Any) -> dict[str, Any]:
         val = _check_label(node.get(key), f"instrument_meta {key}")
         if val:
             out[key] = val
+    hint = node.get("stacking_order")
+    if hint is not None:
+        hint_s = str(hint).strip().lower().replace("-", "_").replace(" ", "_")
+        if hint_s not in ("simultaneous", "ratio_first", "fixed_first"):
+            raise _fail(f"instrument_meta stacking_order must be simultaneous|"
+                        f"ratio_first|fixed_first, got {hint!r}")
+        out["stacking_order"] = hint_s
     return out
 
 
@@ -1404,7 +1412,7 @@ _CANON_HOME: dict[str, str] = {
 }
 _CANON_SKIP_TYPES = frozenset({
     "sbc_footnote", "nongaap_reconciliation", "segment_breakdown",
-    "debt_maturity",
+    "debt_maturity", "debt_schedule",
 })
 
 

@@ -21,6 +21,9 @@ from .dossier import _doss_normalize_docs
 __all__ = [
     "DEFAULT_CONTEXT_MAX_CHARS",
     "DEFAULT_SKELETON_MAX_CHARS",
+    "CAPITAL_STRUCTURE_SLOT_MAX_CHARS",
+    "VALID_LENSES",
+    "normalize_lens",
     "build_doc_index",
     "merge_doc_index",
     "render_skeleton",
@@ -29,6 +32,33 @@ __all__ = [
 
 DEFAULT_CONTEXT_MAX_CHARS = 6000
 DEFAULT_SKELETON_MAX_CHARS = 2500
+VALID_LENSES: tuple[str, ...] = ("finance", "legal")
+_LENS_ALIASES: dict[str, str] = {
+    "finance": "finance",
+    "financial": "finance",
+    "credit": "finance",
+    "legal": "legal",
+    "counsel": "legal",
+}
+_LEGAL_LENS_TITLE_RE = re.compile(
+    r"(?i)amendment|consent|waiver|voting|supplemental|event of default|remedies|"
+    r"subordination|intercreditor|guarante|release|lien|covenant|restriction")
+_FINANCE_LENS_TITLE_RE = re.compile(
+    r"(?i)financial|ratio|leverage|ebitda|indebtedness|debt|basket|borrowing|"
+    r"interest|maturity|prepayment|payment|liquidity|cash")
+
+
+def normalize_lens(lens: str | None) -> str | None:
+    """Validate and normalize an optional view lens ('finance' | 'legal' | None)."""
+    if lens is None:
+        return None
+    raw = str(lens).strip().lower()
+    if not raw:
+        return None
+    norm = _LENS_ALIASES.get(raw)
+    if norm is None:
+        raise ValueError(f"unknown lens {lens!r}; expected one of {VALID_LENSES}")
+    return norm
 
 _STOP = frozenset(
     "the and for with that this from what when which does shall will under over per are was were "
@@ -56,9 +86,9 @@ _CONCEPT_TITLE_BOOSTS: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
 _ART_QUERY_RE = re.compile(r"(?i)\barticle\s+(\d+|[ivxlc]+)\b")
 _HEAD_RE = re.compile(
     r"(?:^|\n|\s{2,})(?:SECTION|Section|Sec\.)\s+(\d+(?:\.\d+)+[a-z]?)\s*[.\-:\s]\s*"
-    r"([A-Z][^\n.;:]{2,95}?)(?:[.;:]\s|\n)")
+    r"([A-Z\[][^.;:\n]{1,94}?)(?:[.;:](?=\s)|\n)")
 _BARE_HEAD_RE = re.compile(
-    r"(?:^|\n)\s*(\d+\.\d{1,2})\.?\s+([A-Z][A-Za-z0-9 ,;&'/()\-]{2,80}?)(?:\.\s|\n)")
+    r"(?:^|\n)\s*(\d+\.\d{1,2})\.?\s+([A-Z\[][\[\]A-Za-z0-9 ,;&'/()\-]{1,79}?)(?:\.(?=\s)|\n)")
 _ART_HEAD_RE = re.compile(
     r"(?:^|\n)\s*ARTICLE\s+(\d+|[IVXLC]+)\s*[.\-:\s]*([A-Z][A-Za-z0-9 ,;&'/()\-]{2,80}?)(?:\n|\s{2,})")
 _TOC_DOT_RE = re.compile(r"\.{4,}|\s{4,}\d{1,3}\s*(?:$|\n)")
@@ -171,7 +201,15 @@ def _extract_sections_for_doc(doc_id: str, doc: Any) -> list[dict[str, Any]]:
     for i, (start, sid, title) in enumerate(hits):
         end = hits[i + 1][0] if i + 1 < len(hits) else len(full)
         span_len = end - start
-        if _is_toc_hit(full, start, span_len) or span_len < 80:
+        if _is_toc_hit(full, start, span_len):
+            continue
+        # 1-line sections ([Reserved] / Intentionally Omitted stubs) are
+        # real operative sections: keep short spans that say so instead
+        # of dropping them from the index.
+        _span_low = full[start:min(end, start + 200)].lower()
+        if span_len < 80 and "reserv" not in _span_low \
+                and "intentionally omitted" not in _span_low \
+                and "intentionally left blank" not in _span_low:
             continue
         prev = by_sid.get(sid)
         if prev is not None and int(prev["char_len"]) >= span_len:
@@ -378,36 +416,182 @@ def merge_doc_index(base: Mapping[str, Any] | None, extra: Mapping[str, Any] | N
 
 
 def render_skeleton(doc_index: Mapping[str, Any] | None, *,
-                    max_chars: int = DEFAULT_SKELETON_MAX_CHARS) -> str:
-    """Render a <= 2,500-char structural map of an IssuerState for zero-wandering routing."""
+                    max_chars: int = DEFAULT_SKELETON_MAX_CHARS,
+                    lens: str | None = None,
+                    capital_structure: Mapping[str, Any] | None = None) -> str:
+    """Render a <= 2,500-char structural map of an IssuerState for zero-wandering routing.
+
+    Optional ``lens`` ('finance' | 'legal') reorders and focuses the map:
+    'finance' leads with capital structure + statement/debt tables + numeric
+    covenant sections; 'legal' leads with overrides + operative sections +
+    formula definitions and omits financial table listings.
+    """
+    norm_lens = normalize_lens(lens)
     if not isinstance(doc_index, Mapping) or not doc_index:
         return "(empty doc_index)"
-    lines: list[str] = ["## Document Skeleton"]
+    cap = max(200, int(max_chars))
     docs = doc_index.get("docs") or {}
+    ovs = doc_index.get("overrides") or []
+    all_secs = list(doc_index.get("sections") or [])
+    secs = [s for s in all_secs if s.get("cues") or str(s.get("section_id", "")).startswith("Article")]
+    if not secs:
+        secs = all_secs
+    defs = doc_index.get("definitions") or []
+    dtbls = doc_index.get("debt_tables") or []
+
+    if norm_lens == "finance":
+        lines: list[str] = ["## Document Skeleton (finance)"]
+        if docs:
+            lines.append("Docs: " + ", ".join(f"{k}({v.get('pages', '?')}p)" for k, v in docs.items()))
+        if isinstance(capital_structure, Mapping) and capital_structure:
+            cs_txt, _ = _render_capital_structure(capital_structure, min(750, max(200, cap // 2)))
+            if cs_txt:
+                lines.append(cs_txt)
+        if dtbls:
+            lines.append("Tables: " + ", ".join(
+                f"{t.get('doc_id')}:{t.get('statement_type')}:{t.get('title', '')[:30]}" for t in dtbls[:16]))
+        fin_secs = [s for s in secs if s.get("cues") or _FINANCE_LENS_TITLE_RE.search(str(s.get("title") or ""))]
+        if fin_secs:
+            lines.append("Numeric Sections:")
+            for s in fin_secs[:30]:
+                cues = ", ".join(s.get("cues") or [])[:70]
+                cue_s = f" [{cues}]" if cues else ""
+                lines.append(f"  - {s.get('doc_id')} §{s.get('section_id')} {s.get('title', '')[:50]} (p.{s.get('page_start')}){cue_s}")
+        if defs:
+            lines.append("Formula Definitions: " + ", ".join(
+                f"{d.get('term')}({d.get('doc_id')} p.{d.get('page')})" for d in defs[:20]))
+        return "\n".join(lines)[:cap]
+
+    if norm_lens == "legal":
+        lines = ["## Document Skeleton (legal)"]
+        if docs:
+            lines.append("Docs: " + ", ".join(f"{k}({v.get('pages', '?')}p)" for k, v in docs.items()))
+        if ovs:
+            lines.append("Overrides:")
+            for o in ovs[:10]:
+                lines.append(f"  - {o.get('source_doc')} p.{o.get('page')} -> {o.get('target_doc')} §{o.get('target_section')}")
+        leg_secs = sorted(
+            secs,
+            key=lambda s: (0 if _LEGAL_LENS_TITLE_RE.search(str(s.get("title") or "")) else 1),
+        )
+        if leg_secs:
+            lines.append("Sections:")
+            for s in leg_secs[:50]:
+                cues = ", ".join(s.get("cues") or [])[:70]
+                cue_s = f" [{cues}]" if cues else ""
+                lines.append(f"  - {s.get('doc_id')} §{s.get('section_id')} {s.get('title', '')[:50]} (p.{s.get('page_start')}){cue_s}")
+        if defs:
+            lines.append("Formula Definitions: " + ", ".join(
+                f"{d.get('term')}({d.get('doc_id')} p.{d.get('page')})" for d in defs[:35]))
+        return "\n".join(lines)[:cap]
+
+    lines = ["## Document Skeleton"]
     if docs:
         lines.append("Docs: " + ", ".join(f"{k}({v.get('pages', '?')}p)" for k, v in docs.items()))
-    ovs = doc_index.get("overrides") or []
     if ovs:
         lines.append("Overrides:")
         for o in ovs[:6]:
             lines.append(f"  - {o.get('source_doc')} p.{o.get('page')} -> {o.get('target_doc')} §{o.get('target_section')}")
-    secs = [s for s in (doc_index.get("sections") or []) if s.get("cues") or str(s.get("section_id", "")).startswith("Article")]
-    if not secs:
-        secs = list(doc_index.get("sections") or [])
     if secs:
         lines.append("Sections:")
         for s in secs[:45]:
             cues = ", ".join(s.get("cues") or [])[:70]
             cue_s = f" [{cues}]" if cues else ""
             lines.append(f"  - {s.get('doc_id')} §{s.get('section_id')} {s.get('title', '')[:50]} (p.{s.get('page_start')}){cue_s}")
-    defs = doc_index.get("definitions") or []
     if defs:
         lines.append("Formula Definitions: " + ", ".join(f"{d.get('term')}({d.get('doc_id')} p.{d.get('page')})" for d in defs[:25]))
-    dtbls = doc_index.get("debt_tables") or []
     if dtbls:
         lines.append("Tables: " + ", ".join(f"{t.get('doc_id')}:{t.get('statement_type')}:{t.get('title', '')[:30]}" for t in dtbls[:12]))
     text = "\n".join(lines)
-    return text[: max(200, int(max_chars))]
+    return text[:cap]
+
+
+def _norm_sid(value: Any) -> str:
+    """Normalize a section pin: 'Section X.YY' / '§X.YY' / 'X.YY' -> 'x.yy'."""
+    t = str(value or "").strip().lower().lstrip("§").strip()
+    t = re.sub(r"^(?:section|sec\.?)\s+", "", t)
+    return re.sub(r"\s+", " ", t).strip().rstrip(".")
+
+
+def _sid_base(sid: str) -> str:
+    return str(sid or "").split("(")[0].strip().rstrip(".")
+
+
+def _explicit_section_refs(query: str, section_ids: Sequence[str] | None) -> list[str]:
+    """Ordered section pins: explicit ``section_ids`` first, then every
+    ``Section X`` / ``§X`` / ``Article X`` citation in the query, in order."""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw: Any) -> None:
+        n = _norm_sid(raw)
+        if n and n not in seen:
+            seen.add(n)
+            out.append(n)
+
+    for s in section_ids or ():
+        if str(s).strip():
+            _add(s)
+    q = query or ""
+    hits: list[tuple[int, str]] = []
+    for rx in (_SECT_NUM_RE, _BARE_SEC_QUERY_RE):
+        hits.extend((m.start(), m.group(1)) for m in rx.finditer(q))
+    hits.extend((m.start(), f"article {m.group(1)}") for m in _ART_QUERY_RE.finditer(q))
+    for _pos, ref in sorted(hits):
+        _add(ref)
+    return out
+
+
+def _pinned_span_text(doc: Any, pin: str) -> tuple[int, str] | None:
+    """Raw fallback span for a pinned section the heading index missed ($0).
+
+    Prefers an explicit ``Section X`` heading; falls back to a bare
+    ``X <Title>`` line. Cuts at the next heading so 1-line [Reserved]
+    stubs stay 1 line instead of bleeding into the following section.
+    """
+    base = _sid_base(pin)
+    if not base:
+        return None
+    full, offsets, _by = _pages_concat(doc)
+    if base.startswith("article "):
+        pats = (rf"(?i)\barticle\s+{re.escape(base[8:].strip())}\b",)
+    else:
+        esc = re.escape(base)
+        pats = (
+            rf"(?i)(?:\b(?:section|sec\.?)\s*{esc}\b|§\s*{esc}\b)",
+            rf"(?im)^\s*{esc}(?:\.)?\s+(?=[A-Z\[])",
+        )
+    m = None
+    fallback_m = None
+    for pat in pats:
+        for cand in re.finditer(pat, full):
+            fallback_m = cand
+            nxt_c = re.search(
+                r"(?i)(?:\n|\s{2,})(?:section|sec\.?|article)\s+\d+\.\d+\b"
+                r"|(?:\n|\s{2,})\d+\.\d{1,2}\.?\s+[A-Z\[]",
+                full[cand.start() + 20:cand.start() + 400],
+            )
+            span_est = (20 + nxt_c.start()) if nxt_c else 400
+            line_end = full.find("\n", cand.start())
+            line = full[cand.start(): (line_end if line_end >= 0 else cand.start() + 180)]
+            if not _is_toc_hit(full, cand.start(), span_est) and not _TOC_DOT_RE.search(line):
+                m = cand
+                break
+        if m:
+            break
+    if m is None:
+        m = fallback_m
+    if not m:
+        return None
+    start = m.start()
+    nxt = re.search(
+        r"(?i)(?:\n|\s{2,})(?:section|sec\.?|article)\s+\d+\.\d+\b"
+        r"|(?:\n|\s{2,})\d+\.\d{1,2}\.?\s+[A-Z\[]",
+        full[start + 20:start + 1200],
+    )
+    end = start + 20 + nxt.start() if nxt else min(len(full), start + 600)
+    text = _norm_ws(full[start:end])[:800]
+    return _page_at(offsets, start), text
 
 
 def _query_terms(query: str) -> tuple[set[str], set[str], set[str], set[str]]:
@@ -498,7 +682,14 @@ def _page_span_text(doc: Any, p_start: int, p_end: int, section_id: str, title: 
     if pos < 0 and title:
         pos = norm.lower().find(title[:32].lower())
     if pos >= 0:
-        return norm[pos: pos + span_cap]
+        end = pos + span_cap
+        if 0 < char_len < 400:
+            # Short sections (incl. [Reserved] stubs): stop at the next
+            # heading instead of bleeding into the following section.
+            nxt = re.search(r"(?i)\b(?:section|sec\.?|article)\s+\d+\.\d+\b", norm[pos + 20:end])
+            if nxt:
+                end = pos + 20 + nxt.start()
+        return norm[pos:end]
     return norm[:span_cap]
 
 
@@ -595,7 +786,11 @@ def _select_sections_for_query(
     cap_phrases: set[str],
     want_sids: set[str],
     active_boosts: Sequence[re.Pattern[str]],
+    pinned_sids: Sequence[str] = (),
 ) -> tuple[list[tuple[float, dict[str, Any]]], dict[str, list[tuple[float, dict[str, Any]]]], list[tuple[float, dict[str, Any]]]]:
+    pinned_set = {_norm_sid(w) for w in want_sids if _norm_sid(w)} | {_norm_sid(q) for q in q_secs if _norm_sid(q)}
+    pinned_set |= {_norm_sid(p) for p in pinned_sids if _norm_sid(p)}
+    pinned_bases = {_sid_base(p) for p in pinned_set}
     sec_by_doc: dict[str, list[tuple[float, dict[str, Any]]]] = {did: [] for did in doc_map}
     all_sec_hits: list[tuple[float, dict[str, Any]]] = []
     for s in idx.get("sections") or []:
@@ -607,13 +802,13 @@ def _select_sections_for_query(
         cues_l = " ".join(str(c) for c in (s.get("cues") or [])).lower()
         stoks = set(_TOK_RE.findall(t_l + " " + cues_l))
         tok_overlap = len(stoks & q_toks)
-        boost_hits = sum(1 for t_rx in active_boosts if t_rx.search(t_l))
         sc = 0.0
-        if want_sids and (sid_l in want_sids or sid_l.split("(")[0] in want_sids):
+        if pinned_set and (_norm_sid(sid_l) in pinned_set or _sid_base(_norm_sid(sid_l)) in pinned_bases):
+            # Explicit pin (section_ids arg or a Section X citation in the
+            # query): always strong, even with zero token overlap (e.g. a
+            # [Reserved] stub) and even when the same sid exists in
+            # another doc (matches are score-ordered below).
             sc += 60.0
-        if sid_l in q_secs or sid_l.split("(")[0] in q_secs:
-            # Avoid false cross-doc collisions (e.g. §7.11 Security Documents vs §7.11 Financial Covenant)
-            sc += 40.0 if (tok_overlap >= 1 or boost_hits >= 1 or len(doc_map) == 1) else 12.0
         sc += tok_overlap * 4.5
         for ph in cap_phrases:
             if len(ph) >= 5 and ph in t_l:
@@ -632,9 +827,24 @@ def _select_sections_for_query(
         sec_by_doc[did].sort(key=lambda x: (-x[0], -int(x[1].get("char_len") or 0)))
     all_sec_hits.sort(key=lambda x: (-x[0], -int(x[1].get("char_len") or 0)))
 
-    # Pick top 1 strong section per legal doc, plus extra strong matches (relative floor avoids noise dilution)
+    # 1. Explicit pins first, in citation order, bypassing the per-doc
+    # top-1 and extra-match caps below: "Section X.01, Section X.02, and
+    # Section X.03" must pin all three, never crowd one out by score.
     selected: list[tuple[float, dict[str, Any]]] = []
     seen_skey: set[tuple[str, str]] = set()
+    pinned_ordered = [_norm_sid(p) for p in pinned_sids if _norm_sid(p)] or sorted(pinned_set)
+    for pin in pinned_ordered:
+        pin_base = _sid_base(pin)
+        for sc, s in all_sec_hits:
+            sid_n = _norm_sid(str(s.get("section_id") or ""))
+            if sid_n == pin or _sid_base(sid_n) == pin_base:
+                key = (str(s.get("doc_id")), str(s.get("section_id")))
+                if key not in seen_skey:
+                    selected.append((max(sc, 60.0), s))
+                    seen_skey.add(key)
+
+    # 2. Top 1 strong section per legal doc, plus extra strong matches
+    # (relative floor avoids noise dilution)
     for did in doc_map:
         for sc, s in sec_by_doc[did][:1]:
             key = (did, str(s.get("section_id")))
@@ -642,7 +852,7 @@ def _select_sections_for_query(
                 selected.append((sc, s))
                 seen_skey.add(key)
     extra_floor = 15.0
-    cap_n = 4 if len(active_boosts) >= 2 else 3
+    cap_n = max(4 if len(active_boosts) >= 2 else 3, len(selected))
     for sc, s in all_sec_hits:
         if len(selected) >= cap_n:
             break
@@ -651,6 +861,98 @@ def _select_sections_for_query(
             selected.append((sc, s))
             seen_skey.add(key)
     return selected, sec_by_doc, all_sec_hits
+
+
+CAPITAL_STRUCTURE_SLOT_MAX_CHARS = 1100
+
+# Query-only gate for the dynamic capital-structure slot. Word-boundary
+# aware: "footnotes"/"footnote" must not trip "notes", while "the notes",
+# "notes payable" and "maturity extension" do trip.
+_CAPITAL_GATE_RE = re.compile(
+    r"(?i)(?<![\w-])(?:debt|leverage|tranches?|notes?|balance[-\s]sheet"
+    r"|assets?|cnta|headroom|maturity)(?![\w-])")
+
+
+def _cs_from_state(state: Any) -> Mapping[str, Any]:
+    if state is None:
+        return {}
+    cs = (state.get("capital_structure") if isinstance(state, Mapping)
+          else getattr(state, "capital_structure", None))
+    return cs if isinstance(cs, Mapping) else {}
+
+
+def _cs_fmt_amount(v: Any) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return str(v)
+
+
+def _render_capital_structure(cs: Mapping[str, Any],
+                              max_chars: int) -> tuple[str, list[dict[str, Any]]]:
+    """Render the <= ``max_chars`` '## Capital Structure' slot.
+
+    Per doc/period group header carries the reconciliation status;
+    each row line shows label, amount+currency, secured hint and
+    entity group. Returns (text, included row dicts)."""
+    if not isinstance(cs, Mapping) or not cs or max_chars <= 0:
+        return "", []
+    lines = ["## Capital Structure"]
+    included: list[dict[str, Any]] = []
+    done = False
+    for doc_id in sorted(cs, key=str):
+        if done:
+            break
+        sched = cs[doc_id]
+        if not isinstance(sched, Mapping):
+            continue
+        rows = [r for r in (sched.get("rows") or sched.get("tranches") or [])
+                if isinstance(r, Mapping)]
+        if not rows:
+            continue
+        recon_status: dict[str, str] = {}
+        for rec in sched.get("reconciliations") or []:
+            if isinstance(rec, Mapping):
+                recon_status[str(rec.get("period") or "")] = str(rec.get("status") or "")
+        groups: dict[str, list[Any]] = {}
+        order: list[str] = []
+        for r in rows:
+            p = str(r.get("period") or "")
+            if p not in groups:
+                groups[p] = []
+                order.append(p)
+            groups[p].append(r)
+        for period in order:
+            if done:
+                break
+            status = recon_status.get(period, "")
+            hdr = f"[{doc_id} | {period} | {status}]" if status else f"[{doc_id} | {period}]"
+            if len("\n".join(lines + [hdr])) > max_chars:
+                done = True
+                break
+            lines.append(hdr)
+            for r in groups[period]:
+                fields = [str(r.get("label") or "")]
+                amt = " ".join(x for x in (_cs_fmt_amount(r.get("amount")),
+                                           str(r.get("currency") or "")) if x)
+                if amt:
+                    fields.append(amt)
+                hint = str(r.get("secured_hint") or "")
+                if hint and hint != "unspecified":
+                    fields.append(hint)
+                ent = str(r.get("entity_group") or "")
+                if ent:
+                    fields.append(ent)
+                line = "- " + " | ".join(f for f in fields if f)
+                if len("\n".join(lines + [line])) > max_chars:
+                    done = True
+                    break
+                lines.append(line)
+                included.append({**dict(r), "doc_id": str(doc_id)})
+    if not included:
+        return "", []
+    return "\n".join(lines)[:max_chars], included
 
 
 def _weighted_slots(weights: Sequence[float], total_budget: int, min_slot: int) -> list[int]:
@@ -668,13 +970,100 @@ def _weighted_slots(weights: Sequence[float], total_budget: int, min_slot: int) 
     return raw
 
 
+def _legal_doc_headers(doc_map: Mapping[str, Any], idx: Mapping[str, Any],
+                       max_chars: int = 480) -> str:
+    """Compact page-1 cover snippet per structured-section doc ($0).
+
+    Instrument title, aggregate principal, coupon, and maturity frequently live
+    only on page 1 before Section 1.01; keeping one bounded header line per
+    legal doc ensures cover terms stay grounded inside the <=6k packet."""
+    legal_dids = {str(s.get("doc_id") or "") for s in (idx.get("sections") or ())
+                  if str(s.get("doc_id") or "") in doc_map}
+    if not legal_dids:
+        return ""
+    lines = ["## Document Headers"]
+    per_doc = max(140, (max_chars - 24) // max(1, len(legal_dids)))
+    for did in sorted(legal_dids):
+        doc = doc_map.get(did)
+        pages = getattr(doc, "pages", None) or []
+        if not pages:
+            continue
+        p1 = _norm_ws(str(getattr(pages[0], "text", "") or ""))
+        if not p1:
+            continue
+        toc_i = re.search(r"(?i)\btable\s+of\s+contents\b", p1)
+        if toc_i and toc_i.start() >= 60:
+            p1 = p1[:toc_i.start()].strip()
+        lines.append(f"[{did} p.1] {p1[:per_doc]}")
+    return "\n".join(lines)[:max_chars] if len(lines) > 1 else ""
+
+
+def _assemble_packet_parts(
+    *, ov_text: str, cs_text: str, stmt_text: str,
+    sec_blocks: Sequence[str], def_blocks: Sequence[str],
+    sec_budget: int, def_budget: int, budget: int, norm_lens: str | None,
+    hdr_text: str = "",
+) -> str:
+    sec_str = ("## Operative Sections\n" + "\n\n".join(sec_blocks))[:max(200, sec_budget)] if sec_blocks else ""
+    def_str = ("## Referenced Definitions\n" + "\n".join(def_blocks))[:max(200, def_budget)] if def_blocks else ""
+    if norm_lens == "finance":
+        ordered = [cs_text, stmt_text, hdr_text, ov_text, sec_str, def_str]
+    elif norm_lens == "legal":
+        ordered = [hdr_text, ov_text, sec_str, def_str]
+    else:
+        ordered = [hdr_text, ov_text, cs_text, stmt_text, sec_str, def_str]
+    return "\n\n".join(p for p in ordered if p)[:budget]
+
+
+def _add_pinned_fallbacks(
+    selected_scored: list[tuple[float, dict[str, Any]]],
+    pinned_sids: Sequence[str],
+    doc_map: Mapping[str, Any],
+) -> list[tuple[float, dict[str, Any]]]:
+    """Recover pinned sections the heading index missed, in citation order."""
+    covered = {_sid_base(_norm_sid(str(s.get("section_id") or "")))
+               for _sc, s in selected_scored}
+    fallback: list[tuple[float, dict[str, Any]]] = []
+    for pin in pinned_sids:
+        if _sid_base(pin) in covered:
+            continue
+        for did, doc in doc_map.items():
+            got = _pinned_span_text(doc, pin)
+            if got is None:
+                continue
+            pg, txt = got
+            sid_disp = f"Article {pin[8:].upper()}" if pin.startswith("article ") else pin
+            fallback.append((70.0, {
+                "doc_id": did, "section_id": sid_disp, "title": "",
+                "page_start": pg, "page_end": pg, "char_len": len(txt), "cues": [],
+            }))
+    if not fallback:
+        return selected_scored
+    merged = fallback + selected_scored
+    rank = {_sid_base(p): i for i, p in enumerate(pinned_sids)}
+
+    def _key(item: tuple[float, dict[str, Any]]) -> int:
+        return rank.get(_sid_base(_norm_sid(str(item[1].get("section_id") or ""))), 1 << 30)
+
+    front = sorted((it for it in merged if _key(it) < (1 << 30)), key=_key)
+    return front + [it for it in merged if _key(it) >= (1 << 30)]
+
+
 def pack_query_context(docs: Any, query: str, *,
                        doc_index: Mapping[str, Any] | None = None,
                        state: Any = None,
                        section_ids: Sequence[str] | None = None,
                        terms: Sequence[str] | None = None,
-                       max_chars: int = DEFAULT_CONTEXT_MAX_CHARS) -> dict[str, Any]:
-    """Build a surgical <= ``max_chars`` transitive-closure packet at $0."""
+                       max_chars: int = DEFAULT_CONTEXT_MAX_CHARS,
+                       lens: str | None = None) -> dict[str, Any]:
+    """Build a surgical <= ``max_chars`` transitive-closure packet at $0.
+
+    Optional ``lens`` ('finance' | 'legal') tunes slot budgets and ordering:
+    'finance' always surfaces capital structure + statement rows first;
+    'legal' drops tabular slots so 100% of budget goes to overrides,
+    operative sections, and referenced definitions.
+    """
+    norm_lens = normalize_lens(lens)
     budget = max(800, int(max_chars or DEFAULT_CONTEXT_MAX_CHARS))
     entries, _given = _doss_normalize_docs(docs, None)
     doc_map = {did: d for did, d, _r in entries}
@@ -689,21 +1078,45 @@ def pack_query_context(docs: Any, query: str, *,
     if idx is None or not (set((idx.get("docs") or {}).keys()) & set(doc_map.keys())):
         idx = build_doc_index(docs, statements=stmts)
 
+    cs_gate = (norm_lens == "finance") or (norm_lens is None and bool(_CAPITAL_GATE_RE.search(query or "")))
+    cs_text, cs_rows = "", []
+    if cs_gate:
+        raw_cs_cap = 1800 if norm_lens == "finance" else CAPITAL_STRUCTURE_SLOT_MAX_CHARS
+        cs_cap = min(raw_cs_cap, max(200, budget - 400))
+        cs_text, cs_rows = _render_capital_structure(_cs_from_state(state), cs_cap)
+
     q_toks, q_secs, cap_phrases, num_cues = _query_terms(query)
-    want_sids = {str(s).strip().lower().lstrip("§") for s in (section_ids or ()) if str(s).strip()}
+    # Pins = explicit section_ids arg + every Section X citation in the
+    # query text itself, normalized ('Section X.YY' -> 'x.yy'), in order.
+    pinned_sids = _explicit_section_refs(query, section_ids)
+    want_sids = set(pinned_sids)
     want_terms = {str(t).strip().lower() for t in (terms or ()) if str(t).strip()}
     active_boosts = [t_rx for q_rx, t_rx in _CONCEPT_TITLE_BOOSTS if q_rx.search(query or "")]
+    if norm_lens == "legal":
+        active_boosts.append(_LEGAL_LENS_TITLE_RE)
+    elif norm_lens == "finance":
+        active_boosts.append(_FINANCE_LENS_TITLE_RE)
 
     # 1. Score & select operative sections across all legal docs
     selected_scored, sec_by_doc, all_sec_hits = _select_sections_for_query(
-        idx, doc_map, q_toks, q_secs, cap_phrases, want_sids, active_boosts)
+        idx, doc_map, q_toks, q_secs, cap_phrases, want_sids, active_boosts,
+        pinned_sids=pinned_sids)
+    selected_secs = [s for _sc, s in selected_scored]
+
+    # 1b. Pinned sections the heading index missed entirely (unusual
+    # heading shapes): recover them verbatim from raw pages so an
+    # explicit citation is never silently dropped.
+    selected_scored = _add_pinned_fallbacks(selected_scored, pinned_sids, doc_map)
     selected_secs = [s for _sc, s in selected_scored]
 
     # 2. Gather matching overrides (cross-doc amendments or explicit operative section overrides — skip boilerplate schedules)
     sel_sids = {str(s.get("section_id") or "").split("(")[0].lower() for s in selected_secs} | q_secs
     ov_blocks: list[str] = []
     ov_meta: list[dict[str, Any]] = []
+    ov_max = 6 if norm_lens == "legal" else 4
     for ov in idx.get("overrides") or []:
+        if str(ov.get("source_doc") or "") not in doc_map:
+            continue
         ts = str(ov.get("target_section") or "").split("(")[0].lower()
         ex_l = str(ov.get("excerpt") or "").lower()
         is_cross = bool(ov.get("source_doc") and ov.get("target_doc") and ov.get("source_doc") != ov.get("target_doc"))
@@ -713,7 +1126,7 @@ def pack_query_context(docs: Any, query: str, *,
             ov_blocks.append(
                 f"- [{ov.get('source_doc')} p.{ov.get('page')} -> {ov.get('target_doc')} §{ov.get('target_section')}] "
                 f"{ov.get('excerpt', '')}")
-            if len(ov_blocks) >= 4:
+            if len(ov_blocks) >= ov_max:
                 break
 
     # 3. Materialize operative section spans + non-TOC page windows for periodic/uncovered docs
@@ -742,7 +1155,7 @@ def pack_query_context(docs: Any, query: str, *,
             for wsc, pnum, win in _best_page_windows(
                     doc, did, q_toks, cap_phrases, num_cues,
                     budget=win_budget, max_wins=(2 if (not has_legal_secs or is_small) else 1),
-                    prefer_tables=(not has_legal_secs)):
+                    prefer_tables=(not has_legal_secs and norm_lens != "legal")):
                 pre_sec_units.append((max(14.0, float(wsc)), f"[{did} p.{pnum}]", win, False))
                 combined_sec_text += "\n" + win
 
@@ -750,6 +1163,8 @@ def pack_query_context(docs: Any, query: str, *,
     ref_hay = (query + "\n" + combined_sec_text).lower()
     def_hits: list[tuple[float, dict[str, Any]]] = []
     for d in idx.get("definitions") or []:
+        if str(d.get("doc_id") or "") not in doc_map:
+            continue
         term = str(d.get("term") or "")
         tlow = term.lower()
         if len(tlow) < 3:
@@ -770,6 +1185,7 @@ def pack_query_context(docs: Any, query: str, *,
     def_floor = top_def_sc * 0.48 if top_def_sc >= 38.0 else 14.0
     picked_defs: list[tuple[float, dict[str, Any]]] = []
     seen_dkey: set[tuple[str, str]] = set()
+    def_max = 6 if norm_lens == "legal" else 4
     for sc, d in def_hits:
         if sc < def_floor and len(picked_defs) >= 1:
             break
@@ -777,29 +1193,45 @@ def pack_query_context(docs: Any, query: str, *,
         if dkey not in seen_dkey:
             picked_defs.append((sc, d))
             seen_dkey.add(dkey)
-        if len(picked_defs) >= 4:
+        if len(picked_defs) >= def_max:
             break
 
-    # 5. Matching statement & debt-schedule rows
+    # 5. Matching statement & debt-schedule rows (skipped under legal lens; deduplicated when cs_text covers the doc)
     stmt_lines: list[str] = []
     stmt_rows_meta: list[dict[str, Any]] = []
-    for tbl in idx.get("debt_tables") or []:
-        t_head = f"{tbl.get('statement_type', '')} {tbl.get('title', '')}".lower()
-        for r in tbl.get("rows") or []:
-            rk = str(r.get("row") or "")
-            rtoks = set(_TOK_RE.findall(rk.lower() + " " + t_head))
-            if len(rtoks & q_toks) >= 1 or tbl.get("statement_type") in ("balance_sheet", "debt_maturity"):
-                stmt_rows_meta.append({"doc_id": tbl.get("doc_id"), **r})
-                stmt_lines.append(f"- [{tbl.get('doc_id')} {tbl.get('statement_type')}] {rk} ({r.get('period')}): {r.get('value')}")
-                if len(stmt_lines) >= 12:
-                    break
-        if len(stmt_lines) >= 12:
-            break
+    if norm_lens != "legal":
+        cs_doc_ids = {str(r.get("doc_id") or "") for r in cs_rows}
+        stmt_row_max = 16 if norm_lens == "finance" else 12
+        for tbl in idx.get("debt_tables") or []:
+            if str(tbl.get("doc_id") or "") not in doc_map:
+                continue
+            stype = str(tbl.get("statement_type") or "")
+            if cs_doc_ids and str(tbl.get("doc_id") or "") in cs_doc_ids and stype in ("debt_schedule", "debt_maturity"):
+                continue
+            t_head = f"{stype} {tbl.get('title', '')}".lower()
+            for r in tbl.get("rows") or []:
+                rk = str(r.get("row") or "")
+                rtoks = set(_TOK_RE.findall(rk.lower() + " " + t_head))
+                if len(rtoks & q_toks) >= 1 or stype in ("balance_sheet", "debt_maturity"):
+                    stmt_rows_meta.append({"doc_id": tbl.get("doc_id"), **r})
+                    stmt_lines.append(f"- [{tbl.get('doc_id')} {stype}] {rk} ({r.get('period')}): {r.get('value')}")
+                    if len(stmt_lines) >= stmt_row_max:
+                        break
+            if len(stmt_lines) >= stmt_row_max:
+                break
 
     # 6. Dynamic weighted budget allocation
-    ov_text = ("## Overrides\n" + "\n".join(ov_blocks))[: int(budget * 0.20)] if ov_blocks else ""
-    stmt_text = ("## Bound Statement & Debt Rows\n" + "\n".join(stmt_lines))[: int(budget * 0.18)] if stmt_lines else ""
-    rem = max(600, budget - len(ov_text) - len(stmt_text) - 80)
+    ov_frac = 0.24 if norm_lens == "legal" else (0.12 if norm_lens == "finance" else 0.20)
+    ov_text = ("## Overrides\n" + "\n".join(ov_blocks))[: int(budget * ov_frac)] if ov_blocks else ""
+    if norm_lens == "legal":
+        stmt_text = ""
+    elif norm_lens == "finance":
+        stmt_text = ("## Bound Statement & Debt Rows\n" + "\n".join(stmt_lines))[: int(budget * 0.24)] if stmt_lines else ""
+    else:
+        stmt_frac = 0.08 if cs_text else 0.18
+        stmt_text = ("## Bound Statement & Debt Rows\n" + "\n".join(stmt_lines))[: int(budget * stmt_frac)] if stmt_lines else ""
+    hdr_text = _legal_doc_headers(doc_map, idx, max_chars=min(480, int(budget * 0.10)))
+    rem = max(600, budget - len(hdr_text) - len(ov_text) - len(stmt_text) - len(cs_text) - 80)
     top_sec_sc = all_sec_hits[0][0] if all_sec_hits else 0.0
     if picked_defs:
         if top_def_sc >= 38.0 and top_sec_sc < 20.0:
@@ -835,19 +1267,15 @@ def pack_query_context(docs: Any, query: str, *,
             def_blocks.append(f"- [{did} p.{pg}] {term}: {snippet}")
             resolved_defs.append(term)
 
-    parts: list[str] = []
-    if ov_text:
-        parts.append(ov_text)
-    if stmt_text:
-        parts.append(stmt_text)
-    if sec_blocks:
-        parts.append(("## Operative Sections\n" + "\n\n".join(sec_blocks))[: max(200, sec_budget)])
-    if def_blocks:
-        parts.append(("## Referenced Definitions\n" + "\n".join(def_blocks))[: max(200, def_budget)])
-
-    text = "\n\n".join(parts)[:budget]
+    text = _assemble_packet_parts(
+        ov_text=ov_text, cs_text=cs_text, stmt_text=stmt_text,
+        sec_blocks=sec_blocks, def_blocks=def_blocks,
+        sec_budget=sec_budget, def_budget=def_budget,
+        budget=budget, norm_lens=norm_lens,
+        hdr_text=hdr_text,
+    )
     low_conf = (top_sec_sc < 10.0 and top_def_sc < 18.0 and not sec_blocks)
-    return {
+    res: dict[str, Any] = {
         "text": text,
         "char_len": len(text),
         "selected_sections": [{"doc_id": s.get("doc_id"), "section_id": s.get("section_id"),
@@ -856,5 +1284,9 @@ def pack_query_context(docs: Any, query: str, *,
         "resolved_definitions": resolved_defs,
         "overrides": ov_meta,
         "statement_rows": stmt_rows_meta,
+        "capital_structure": cs_rows,
         "low_confidence": low_conf,
     }
+    if norm_lens is not None:
+        res["lens"] = norm_lens
+    return res
