@@ -13,6 +13,7 @@ Compresses 100-250p agreements and periodic filings into:
 from __future__ import annotations
 
 import re
+import weakref
 from typing import Any, Mapping, Sequence
 
 from ..layout.graph import _norm_ws, build_graph
@@ -713,28 +714,53 @@ def _def_span_text(doc: Any, pg: int, term: str, *, max_span: int = 12000) -> st
     return chunk[:max_span]
 
 
+_BIG_NUM_RE = re.compile(r"\b\d{1,3}(?:,\d{3})+\b|\$\s*\d+(?:\.\d+)?")
+_RATE_NUM_RE = re.compile(r"\d+\.\d+\s*(?:%|x|to\s*1|:\s*1)")
+_PAGE_CACHE: dict[int, list[tuple[int, str, str, frozenset[str], int, float]]] = {}
+
+
+def _cached_pages(doc: Any) -> list[tuple[int, str, str, frozenset[str], int, float]]:
+    """Per-Document cached (page_num, norm_text, low_text, token_set, big_nums, has_nums)."""
+    key = id(doc)
+    hit = _PAGE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    raw_pages = getattr(doc, "pages", ()) or ()
+    n_pages = len(raw_pages)
+    toc_cap = max(3, int(n_pages * 0.08))
+    out: list[tuple[int, str, str, frozenset[str], int, float]] = []
+    for i, p in enumerate(raw_pages):
+        num = int(getattr(p, "number", i + 1) or (i + 1))
+        txt = _norm_ws(str(getattr(p, "text", "") or ""))
+        if len(txt) < 60:
+            continue
+        if n_pages > 25 and num <= toc_cap and _TOC_DOT_RE.search(txt[:1800]):
+            continue
+        low = txt.lower()
+        ptoks = frozenset(_TOK_RE.findall(low))
+        big_nums = len(_BIG_NUM_RE.findall(txt))
+        has_nums = 2.5 if (big_nums >= 2 or _RATE_NUM_RE.search(txt)) else 0.0
+        out.append((num, txt, low, ptoks, big_nums, has_nums))
+    try:
+        weakref.finalize(doc, _PAGE_CACHE.pop, key, None)
+        _PAGE_CACHE[key] = out
+    except TypeError:
+        pass
+    return out
+
+
 def _best_page_windows(doc: Any, doc_id: str, q_toks: set[str], cap_phrases: set[str],
                        num_cues: set[str], budget: int, *, max_wins: int = 2,
                        prefer_tables: bool = False) -> list[tuple[int, int, str]]:
     """Non-TOC page-window scorer for periodic filings, amendments & missed headings ($0)."""
-    pages = [(int(getattr(p, "number", i + 1) or (i + 1)), _norm_ws(str(getattr(p, "text", "") or "")))
-             for i, p in enumerate(getattr(doc, "pages", ()) or ())]
+    pages = _cached_pages(doc)
     if not pages:
         return []
-    n_pages = len(pages)
     scored: list[tuple[float, float, int, str]] = []  # (gen_sc, tab_sc, pnum, txt)
-    for num, txt in pages:
-        if len(txt) < 60:
-            continue
-        if n_pages > 25 and num <= max(3, int(n_pages * 0.08)) and _TOC_DOT_RE.search(txt[:1800]):
-            continue
-        low = txt.lower()
-        ptoks = set(_TOK_RE.findall(low))
+    for num, txt, low, ptoks, big_nums, has_nums in pages:
         overlap = len(ptoks & q_toks)
         phrase_hits = sum(5.0 for ph in cap_phrases if len(ph) >= 5 and ph in low)
         num_hits = sum(5.0 for nc in num_cues if nc in low)
-        big_nums = len(re.findall(r"\b\d{1,3}(?:,\d{3})+\b|\$\s*\d+(?:\.\d+)?", txt))
-        has_nums = 2.5 if big_nums >= 2 or re.search(r"\d+\.\d+\s*(?:%|x|to\s*1|:\s*1)", txt) else 0.0
         gen_sc = overlap * 2.0 + phrase_hits + num_hits + has_nums
         # Tabular financial score: dense formatted numbers + query overlap (balance sheets / debt schedules)
         tab_sc = (overlap * 2.5 + phrase_hits + num_hits + min(big_nums, 25) * 0.8) if big_nums >= 6 else 0.0

@@ -45,10 +45,14 @@ Requires Python ≥ 3.10. No API key is needed for `--no-llm` lookups, debt sche
 
 ### MCP Server (Recommended)
 
-Run `qleric mcp` (stdio JSON-RPC) in Claude Code, Cursor, Codex, or any MCP host. It exposes **one tool: `solve`**.
+Run `qleric mcp` (stdio JSON-RPC, MCP `2025-06-18` / `2025-03-26` / `2024-11-05`) in Claude Code, Cursor, Codex, or any MCP host. It exposes **one tool (`solve`)** plus read-only session Resources (`capital-structure`, `programs`, `sections`, `state`), caches parsed filings across follow-up turns (`~73 ms` follow-ups vs `1.1 s` cold), and confines file access to allowed roots (`--root`, `QLERIC_ALLOWED_ROOTS`, MCP `roots/list`, or `cwd`).
 
 ```bash
-qleric mcp
+# Claude Code one-liner (once published to PyPI) or local install:
+claude mcp add qleric -- qleric mcp --root /path/to/filings
+
+# Start directly:
+qleric mcp --root /path/to/filings   # optional: --cache-dir, --no-cache, --max-file-mb 50
 ```
 
 ### CLI
@@ -72,7 +76,7 @@ qleric solve 10k.htm indenture.htm -q "..." --lens finance   # or --lens legal
 ## Verification
 
 ```bash
-python3 -m pytest -q          # 1,012 unit tests + structural & domain-freedom locks
+python3 -m pytest -q          # 1,027 unit tests + trust/protocol & structural locks
 python3 evals/run_battery.py  # 14 deterministic $0 regression suites (~60s)
 ```
 

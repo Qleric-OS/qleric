@@ -196,10 +196,30 @@ def _cmd_solve(argv: list[str]) -> int:
 
 def _cmd_mcp(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="qleric mcp", description="start MCP stdio JSON-RPC server")
-    ap.parse_args(argv)
-    from qleric.mcp import serve
+    ap.add_argument("--root", action="append", default=[],
+                    help="allowed root directory for filing access (repeatable; defaults to cwd or MCP roots/list)")
+    ap.add_argument("--cache-dir", default=None,
+                    help="Tier-2 disk cache directory (default: ~/.cache/qleric/v2)")
+    ap.add_argument("--no-cache", action="store_true",
+                    help="disable Tier-2 persistent disk cache (in-process LRU stays active)")
+    ap.add_argument("--max-file-mb", type=float, default=50.0,
+                    help="maximum allowed file size in MB (default: 50)")
+    ap.add_argument("--unsafe-allow-any-path", action="store_true",
+                    help="disable allowed-root confinement (local trusted use only)")
+    args = ap.parse_args(argv)
 
-    serve()
+    from qleric.mcp import serve
+    from qleric.session import DEFAULT_CACHE_DIR, SessionStore
+    from qleric.trust import PathPolicy
+
+    policy = PathPolicy.from_env(
+        roots=args.root,
+        allow_any_path=bool(args.unsafe_allow_any_path),
+        max_file_mb=float(args.max_file_mb),
+    )
+    cache_dir = None if args.no_cache else (args.cache_dir or DEFAULT_CACHE_DIR)
+    store = SessionStore(cache_dir=cache_dir)
+    serve(policy=policy, store=store)
     return 0
 
 
@@ -238,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser(
         prog="qleric",
-        description="qleric v2.0 — 1-verb financial & legal document solver (subcommands: solve, mcp)",
+        description="qleric v2.1 — 1-verb financial & legal document solver (subcommands: solve, mcp)",
     )
     ap.add_argument("--smoke", action="store_true", help="import spine modules + parse one PDF; exit 0/1")
     args = ap.parse_args(raw)

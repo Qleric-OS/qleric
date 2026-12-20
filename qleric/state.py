@@ -291,6 +291,16 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+def _clone_doc_index(idx: Any) -> dict[str, Any]:
+    """Copy top-level containers of doc_index (~0.05ms) while sharing immutable leaf entries."""
+    if not isinstance(idx, dict) or not idx:
+        return {}
+    return {
+        k: (list(v) if isinstance(v, list) else (dict(v) if isinstance(v, dict) else v))
+        for k, v in idx.items()
+    }
+
+
 @dataclass
 class IssuerState:
     """Versioned persistent state for one issuer (schema ``7.1``).
@@ -397,13 +407,13 @@ class IssuerState:
             issuer_id=self.issuer_id,
             schema_version=self.schema_version,
             filings=_json_clone(self.filings),
-            statements=_json_clone(self.statements),
+            statements=dict(self.statements),
             reconciliation_bridges=_json_clone(self.reconciliation_bridges),
             programs=_json_clone(self.programs),
             assumptions=_json_clone(self.assumptions),
             facts=_json_clone(self.facts),
             history=_json_clone(self.history),
-            doc_index=_json_clone(self.doc_index),
+            doc_index=_clone_doc_index(self.doc_index),
             capital_structure=_json_clone(self.capital_structure),
         )
 
