@@ -268,7 +268,7 @@ class TestTableItems(unittest.TestCase):
         # Regression: fitz column-major cells were chunked as row-major,
         # scattering every item's boxes across all rows.
         from qleric import parse
-        doc = parse(open("samples/golden/invoice_table.pdf", "rb").read(), "pdf")
+        doc = parse(open("tests/fixtures/golden/invoice_table.pdf", "rb").read(), "pdf")
         items = _table_items(doc, LINE_ITEMS_FIELD)
         self.assertEqual(len(items), 2)
         bands = []

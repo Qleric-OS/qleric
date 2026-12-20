@@ -1,6 +1,6 @@
 # qleric
 
-**One MCP/CLI tool (`solve`) for the hard finance and legal work AI agents get wrong on raw SEC filings.**
+**Deterministic finance & legal solver for AI agents (one MCP/CLI tool: `solve`).**
 
 General AI agents already read plain text well with bash and grep. They break down on three specific jobs: reconciling multi-table debt footnotes, computing covenant math without mental-math errors, and refusing to guess when a section is `[Reserved]` or depends on bespoke terms missing from the filing.
 
@@ -15,7 +15,7 @@ General AI agents already read plain text well with bash and grep. They break do
 
 ## Measured Results (Unseen SEC Filings)
 
-Controlled 4-arm evaluation across **24 tasks on 10 brand-new, unseen Fortune 500 issuers** (`WYNN`, `LVS`, `ORLY`, `CAR`, `EXPE`, `DVA`, `THC`, `UHS`, `BKR`, `HAL`) with `qleric` frozen beforehand, zero pre-authored rules, and identical `gpt-6-luna` agent loops (6-turn cap, 12k tool output clip):
+Controlled 4-arm evaluation across **24 tasks on 10 brand-new, unseen Fortune 500 issuers** (`WYNN`, `LVS`, `ORLY`, `CAR`, `EXPE`, `DVA`, `THC`, `UHS`, `BKR`, `HAL`) with `qleric` frozen beforehand, zero pre-authored rules, and identical `gpt-6-luna` agent loops (6-turn cap, 12k tool output clip). Full report & raw JSON: [`artifacts/v2_blind/REPORT.md`](artifacts/v2_blind/REPORT.md).
 
 | Arm | Pooled Accuracy (`n = 24`) | Latest Blind Set (`n = 12`) | Abstention Traps | Fabrications | Latest `p50` Wall | Latest `$/task` |
 |---|---:|---:|---:|---:|---:|---:|

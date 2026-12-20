@@ -1,0 +1,152 @@
+{
+  "commit": "b5ce2ec",
+  "issuers": [
+    {
+      "ticker": "DVA",
+      "filed": "2026-02-11",
+      "ms": 350.9,
+      "source": "debt_schedule",
+      "tranche_count": 8,
+      "bytes": 4533,
+      "under_8kb": true,
+      "currency": "USD",
+      "mixed_currency": false,
+      "unconverted_currencies": [],
+      "maturity_wall_year": 2030,
+      "maturity_wall_usd": 4750000000.0,
+      "total_gross_usd": 10344583000.0,
+      "printed_total_usd": 10344583000.0,
+      "secured_usd": 3868559000.0,
+      "unsecured_usd": 0.0,
+      "unspecified_count": 6,
+      "reconciliations": [
+        {
+          "period": "2024",
+          "status": "EXACT_GROSS",
+          "delta_usd": 0
+        },
+        {
+          "period": "2025",
+          "status": "EXACT_GROSS",
+          "delta_usd": 0
+        }
+      ]
+    },
+    {
+      "ticker": "THC",
+      "filed": "2026-02-17",
+      "ms": 409.7,
+      "source": null,
+      "tranche_count": 0,
+      "bytes": 0,
+      "under_8kb": true,
+      "currency": null,
+      "mixed_currency": null,
+      "unconverted_currencies": null,
+      "maturity_wall_year": null,
+      "maturity_wall_usd": null,
+      "total_gross_usd": null,
+      "printed_total_usd": null,
+      "secured_usd": null,
+      "unsecured_usd": null,
+      "unspecified_count": null,
+      "reconciliations": []
+    },
+    {
+      "ticker": "UHS",
+      "filed": "2026-02-25",
+      "ms": 463.1,
+      "source": "debt_schedule",
+      "tranche_count": 9,
+      "bytes": 4737,
+      "under_8kb": true,
+      "currency": "USD",
+      "mixed_currency": false,
+      "unconverted_currencies": [],
+      "maturity_wall_year": 2034,
+      "maturity_wall_usd": 25408.0,
+      "total_gross_usd": 1571076775.0,
+      "printed_total_usd": 4752551000.0,
+      "secured_usd": 0.0,
+      "unsecured_usd": 0.0,
+      "unspecified_count": 9,
+      "reconciliations": [
+        {
+          "period": "2025",
+          "status": "UNRECONCILED_DELTA",
+          "delta_usd": 1570900000
+        },
+        {
+          "period": "2024",
+          "status": "UNRECONCILED_DELTA",
+          "delta_usd": 1322500000
+        }
+      ]
+    },
+    {
+      "ticker": "BKR",
+      "filed": "2026-02-05",
+      "ms": 301.4,
+      "source": "debt_schedule",
+      "tranche_count": 9,
+      "bytes": 4975,
+      "under_8kb": true,
+      "currency": "USD",
+      "mixed_currency": false,
+      "unconverted_currencies": [],
+      "maturity_wall_year": 2047,
+      "maturity_wall_usd": 1338000000.0,
+      "total_gross_usd": 6087000000.0,
+      "printed_total_usd": 6087000000.0,
+      "secured_usd": 0.0,
+      "unsecured_usd": 0.0,
+      "unspecified_count": 9,
+      "reconciliations": [
+        {
+          "period": "2025",
+          "status": "EXACT_GROSS",
+          "delta_usd": 0
+        },
+        {
+          "period": "2024",
+          "status": "EXACT_GROSS",
+          "delta_usd": 0
+        }
+      ]
+    },
+    {
+      "ticker": "HAL",
+      "filed": "2026-02-06",
+      "ms": 1018.1,
+      "source": "debt_schedule",
+      "tranche_count": 10,
+      "bytes": 5256,
+      "under_8kb": true,
+      "currency": "USD",
+      "mixed_currency": false,
+      "unconverted_currencies": [],
+      "maturity_wall_year": 2045,
+      "maturity_wall_usd": 1887000000.0,
+      "total_gross_usd": 7222000000.0,
+      "printed_total_usd": 7158000000.0,
+      "secured_usd": 0.0,
+      "unsecured_usd": 0.0,
+      "unspecified_count": 10,
+      "reconciliations": [
+        {
+          "period": "2025",
+          "status": "EXACT_CARRYING",
+          "delta_usd": 0
+        },
+        {
+          "period": "2024",
+          "status": "EXACT_CARRYING",
+          "delta_usd": 0
+        }
+      ]
+    }
+  ],
+  "exact": 3,
+  "total": 5,
+  "under_8kb": 5
+}

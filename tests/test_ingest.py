@@ -184,7 +184,7 @@ class TestContract(unittest.TestCase):
         self.assertIs(Document, ingest.types.Document)
 
     def test_meta_shape(self):
-        d = root_parse(open("samples/golden/con_000.pdf", "rb").read(), "pdf")
+        d = root_parse(open("tests/fixtures/golden/con_000.pdf", "rb").read(), "pdf")
         self.assertEqual(list(d.meta["ingest"].keys()),
                          ["parser", "ocr_pages", "ocr_attempted", "ocr_rotated",
                           "ocr_engine", "ocr_ms", "sparse_pages", "reading_order",

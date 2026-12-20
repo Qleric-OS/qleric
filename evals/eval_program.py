@@ -264,7 +264,7 @@ def _real_program():
              exceptions=[{"exception_id": "E1", "effect": "ALLOW", "basket_id": "B1"}])
 
 
-_real_dir = _REPO / "samples" / "multipage_tables"
+_real_dir = _REPO / "tests" / "fixtures" / "multipage_tables"
 _real_hits = []
 for _path in sorted(_real_dir.glob("*.pdf")) if _real_dir.is_dir() else []:
     if len(_real_hits) >= 15:
@@ -327,7 +327,7 @@ def _temporal_case(name, corpus, field):
 _pair = [n for n in ("amd_000_base", "amd_000_amend") if (_real_dir / f"{n}.pdf").is_file()]
 if len(_pair) == 2:
     _temporal_case("temporal_amend_pair",
-                   {n: _real_pdf(f"samples/golden/{n}.pdf") for n in _pair}, _TEMP_FIELD)
+                   {n: _real_pdf(f"tests/fixtures/golden/{n}.pdf") for n in _pair}, _TEMP_FIELD)
 _cuad = Path(os.getenv("CUAD_DIR", os.path.expanduser("~/Desktop/CUAD_v1")))
 _manifest = _REPO / "evals" / "real_filing_audit_manifest.json"
 try:
@@ -356,7 +356,7 @@ else:
 def _struck_case():
     def fn():
         import fitz
-        rel = "samples/golden/amd_000_base.pdf"
+        rel = "tests/fixtures/golden/amd_000_base.pdf"
         doc0 = _real_pdf(rel)
         span = _money_span(doc0)
         if span is None:

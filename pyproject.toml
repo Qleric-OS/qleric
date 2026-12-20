@@ -1,7 +1,7 @@
 [project]
 name = "qleric"
 version = "2.0.0"
-description = "One MCP/CLI solve tool for reconciled SEC debt schedules, deterministic covenant math, and filing diffs."
+description = "Deterministic finance & legal solver for AI agents (one MCP/CLI tool: solve)."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

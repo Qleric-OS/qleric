@@ -127,7 +127,7 @@ class TestReadingOrder(unittest.TestCase):
 
 class TestDocumentIR(unittest.TestCase):
     def test_ir_and_markdown_golden_table_no_dup_and_grounded(self):
-        with open("samples/golden/invoice_table.pdf", "rb") as fh:
+        with open("tests/fixtures/golden/invoice_table.pdf", "rb") as fh:
             raw = fh.read()
         doc = parse(raw, "pdf")
         ir = to_ir(doc)

@@ -33,4 +33,3 @@ Standing `$0` suites are deterministic and keyless. Live model benchmarks (`--li
 | `eval_covenant_diff.py --det` / `--live` | Real cached EDGAR credit-package covenant diff verification |
 | `eval_paths_spread.py --live` | Real cached EDGAR credit-package live compilation |
 | `fetch_edgar_corpus.py --verify-only` | Offline SHA-256 verification of the pinned EDGAR corpus |
-| `bench_ingest.py` | Ingest latency benchmark |

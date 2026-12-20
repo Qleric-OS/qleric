@@ -1,7 +1,7 @@
 """Benchmark Leg 10 (cross-page table stitching & hierarchical Table-to-JSON).
 
 Evaluates:
-  1. Multi-page stitching (36 cases in samples/multipage_tables/ +
+  1. Multi-page stitching (36 cases in tests/fixtures/multipage_tables/ +
      tab_multipage_0..2.pdf = 39 PDFs): stitching boundary F1 >= 0.95,
      0 duplicated headers, 0 false stitches, 0 ungrounded cells, $0.
   2. Real born-digital PubTables-1M (n=100 cached in /tmp/pubtables1m/):
@@ -9,7 +9,7 @@ Evaluates:
      projected-row-header parent attribution (30 tables), < 10ms/table,
      0 ungrounded, $0.
   3. Hierarchical financial / compound / unit / footnote suite (50 PDFs in
-     samples/multipage_tables/): header/row hierarchy >= 0.90, compound
+     tests/fixtures/multipage_tables/): header/row hierarchy >= 0.90, compound
      subtables, unit-caption recall >= 0.95 (0 FP), footnote linking >= 0.90
      (<= 5% FP, 0 accounting-negative false links), < 10ms/table, $0.
 
@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from qleric import parse, stitch_tables, table_to_json, tables_to_json  # noqa: E402
 
-MANIFEST = Path("samples/multipage_tables/manifest.jsonl")
+MANIFEST = Path("tests/fixtures/multipage_tables/manifest.jsonl")
 PUB_CACHE = Path("/tmp/pubtables1m")
 
 
@@ -101,9 +101,9 @@ def eval_stitching(records: list[dict]) -> dict:
                 if _norm(el) in pred_labels:
                     label_hits += 1
 
-    # Also score samples/table_corpus/tab_multipage_0..2.pdf
+    # Also score tests/fixtures/table_corpus/tab_multipage_0..2.pdf
     for i in range(3):
-        p = Path(f"samples/table_corpus/tab_multipage_{i}.pdf")
+        p = Path(f"tests/fixtures/table_corpus/tab_multipage_{i}.pdf")
         if p.exists():
             doc = parse(p.read_bytes(), "pdf")
             t0 = time.perf_counter()
