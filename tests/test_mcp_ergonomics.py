@@ -36,8 +36,8 @@ class TestMcpErgonomics(unittest.TestCase):
         solve_tool = mcp.TOOLS[0]
         props = solve_tool["inputSchema"]["properties"]
         self.assertIn("proposed_changes", props)
-        self.assertIn("changes", props)
-        self.assertIn("filed_as_of", props)
+        self.assertIn("target_amount", props)
+        self.assertIn("terms", props)
         self.assertIn("compare_paths", props)
         self.assertIn("lens", props)
         for name, spec in props.items():

@@ -198,10 +198,6 @@ def _cmd_mcp(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="qleric mcp", description="start MCP stdio JSON-RPC server")
     ap.add_argument("--root", action="append", default=[],
                     help="allowed root directory for filing access (repeatable; defaults to cwd or MCP roots/list)")
-    ap.add_argument("--cache-dir", default=None,
-                    help="Tier-2 disk cache directory (default: ~/.cache/qleric/v2)")
-    ap.add_argument("--no-cache", action="store_true",
-                    help="disable Tier-2 persistent disk cache (in-process LRU stays active)")
     ap.add_argument("--max-file-mb", type=float, default=50.0,
                     help="maximum allowed file size in MB (default: 50)")
     ap.add_argument("--unsafe-allow-any-path", action="store_true",
@@ -209,7 +205,7 @@ def _cmd_mcp(argv: list[str]) -> int:
     args = ap.parse_args(argv)
 
     from qleric.mcp import serve
-    from qleric.session import DEFAULT_CACHE_DIR, SessionStore
+    from qleric.session import SessionStore
     from qleric.trust import PathPolicy
 
     policy = PathPolicy.from_env(
@@ -217,9 +213,7 @@ def _cmd_mcp(argv: list[str]) -> int:
         allow_any_path=bool(args.unsafe_allow_any_path),
         max_file_mb=float(args.max_file_mb),
     )
-    cache_dir = None if args.no_cache else (args.cache_dir or DEFAULT_CACHE_DIR)
-    store = SessionStore(cache_dir=cache_dir)
-    serve(policy=policy, store=store)
+    serve(policy=policy, store=SessionStore())
     return 0
 
 

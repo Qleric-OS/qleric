@@ -1,13 +1,11 @@
 """MCP server: 1-verb ``solve`` front door over local filings & credit agreements.
 
-v2.1 production MCP architecture (strictly 1 tool ``solve`` + read-only Resources):
+Minimal, production MCP surface (strictly 1 tool ``solve``):
   - Protocol negotiation across ``2025-06-18``, ``2025-03-26``, ``2024-11-05``
   - Strict JSON-RPC 2.0 errors, ``ping``, ``notifications/cancelled``, ``roots/list``
   - Tool ``annotations`` + ``outputSchema`` + ``structuredContent`` (>= ``2025-06-18``)
-  - 2-tier content-addressed ``SessionStore`` (RAM LRU + atomic disk cache + tombstones)
+  - Automatic Tier-1 in-process ``SessionStore`` (RAM LRU, superset reuse, tombstones)
   - Fail-closed ``PathPolicy`` checked before every ``open()``
-  - Read-only MCP Resources (``qleric://session/{id}/{capital-structure|programs|sections|state}``)
-  - ``notifications/progress`` stage streaming when ``progressToken`` is supplied
 """
 from __future__ import annotations
 
@@ -17,7 +15,7 @@ import sys
 from contextlib import redirect_stdout
 from typing import Any, Mapping, TextIO
 
-from .session import DEFAULT_CACHE_DIR, ProgressFn, SessionStore
+from .session import SessionStore
 from .trust import PathAccessError, PathPolicy
 
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -29,12 +27,6 @@ _VALID_OPS = frozenset({
     "path", "spread", "stack", "consent", "amend", "lme",
 })
 _VALID_LENSES = frozenset({"finance", "legal"})
-_RESOURCE_VIEWS = (
-    ("capital-structure", "Reconciled Note 10 debt schedule & maturity buckets (JSON)"),
-    ("programs", "Compiled CEGIS-verified covenant RulePrograms (JSON)"),
-    ("sections", "Indexed filing section headings & compiled scopes (JSON)"),
-    ("state", "Full schema-7.1 IssuerState snapshot (JSON)"),
-)
 
 OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -42,21 +34,11 @@ OUTPUT_SCHEMA: dict[str, Any] = {
         "ok": {"type": "boolean"},
         "op": {"type": "string"},
         "mode": {"type": "string", "enum": ["inspect", "compare", "solve"]},
-        "solver_op": {"type": ["string", "null"]},
-        "session_id": {"type": "string"},
-        "cache": {
-            "type": "object",
-            "properties": {
-                "state_hit": {"type": "boolean"},
-                "disk_hit": {"type": "boolean"},
-                "program_hit": {"type": "boolean"},
-                "tombstone_hit": {"type": "boolean"},
-            },
-        },
+        "solver_op": {"type": "string"},
         "capital_structure_summary": {"type": "object"},
         "evidence": {"type": "object"},
-        "diff": {"type": ["object", "null"]},
-        "solution": {"type": ["object", "null"]},
+        "diff": {"type": "object"},
+        "solution": {"type": "object"},
         "provenance": {"type": "object"},
         "cost_usd": {"type": "number"},
     },
@@ -101,86 +83,52 @@ def _tool(name: str, desc: str, props: dict[str, Any], req: list[str] | None = N
     }
 
 
+# Lean advertised schema (15 core fields). Internal aliases & state/program kwargs
+# remain accepted by call() for backwards compatibility with Python tests & callers.
 TOOLS = [
     _tool(
         "solve",
         "Solve financial and legal questions over local SEC filings, credit agreements, and indentures.\n"
-        "One unified entry point — automatically parses/caches documents, extracts reconciled Note 10 "
-        "capital structure, packs a <=6,000-char citation-pinned clause closure, diffs/propagates "
-        "`compare_paths` when supplied, lazily compiles covenants when needed, and executes exact "
-        "symbolic solving (capacity, simulate, tipping, cliffs, sweep, path, spread, stack, consent, amend).\n"
-        "Reuse the returned `session_id` (or repeat `paths`) on follow-up turns for <50ms $0 cached probes.\n"
-        "Set `no_llm=true` for the $0 fast path (grounded closure + Note 10 schedule + deltas only).\n"
-        "Responses are evidence-first and omit raw IssuerState by default (pass `include_state=true` or read "
-        "MCP resource `qleric://session/{session_id}/state`).",
+        "Reconciles Note 10 debt schedules ($0), packs <=6,000-char citation-pinned clauses, diffs "
+        "`compare_paths` when supplied, and runs exact symbolic covenant math (capacity, simulate, "
+        "tipping, cliffs, sweep, path, spread, stack, consent, amend). Parsed filings and verified "
+        "programs are auto-cached by file SHA across follow-up calls. Read-only lookups default to $0.",
         {
             "paths": {"type": "array", "items": {"type": "string"},
                       "description": "Local filing/agreement paths (HTML/PDF/DOCX/TXT)"},
-            "session_id": {"type": "string",
-                           "description": "Optional opaque session handle (qs_...) returned by an earlier solve call"},
-            "doc_ids": {"type": "array", "items": {"type": "string"},
-                        "description": "Optional doc IDs parallel to paths"},
             "question": {"type": "string",
-                         "description": "Deal question or scenario (e.g. debt capacity, headroom, consent gate, amendment delta)"},
+                         "description": "Deal question or scenario"},
             "compare_paths": {"type": "array", "items": {"type": "string"},
-                              "description": "Optional newer filings/amendments to diff and propagate against paths/state"},
-            "compare_doc_ids": {"type": "array", "items": {"type": "string"},
-                                "description": "Optional doc IDs parallel to compare_paths"},
-            "state": {"type": ["object", "string"],
-                      "description": "Optional existing IssuerState JSON object or path to state.json"},
-            "issuer_id": {"type": "string", "description": "Optional issuer ticker or identifier"},
-            "facts": {"type": "object", "description": "Optional scenario numbers or fact overrides {field: value}"},
+                              "description": "Optional newer filings/amendments to diff and propagate"},
             "lens": {"type": "string", "enum": ["finance", "legal"],
-                     "description": "Optional department view: 'finance' (capital structure, numbers, headroom) or 'legal' (clauses, definitions, overrides, consent gates)"},
-            "no_llm": {"type": "boolean", "description": "If true, run $0 deterministic fast path only (no LLM compilation)"},
-            "include_state": {"type": "boolean", "description": "If true, include the full IssuerState dict in the response (default false; wire responses omit raw state)"},
+                     "description": "Optional view: 'finance' (capital structure/headroom) or 'legal' (clauses/consent)"},
+            "no_llm": {"type": "boolean",
+                       "description": "Force $0 deterministic fast path (default true for read-only lookups)"},
             "op": {"type": "string",
-                   "enum": ["simulate", "tipping", "capacity", "cliffs", "sweep",
-                            "path", "spread", "stack", "consent", "amend", "lme"],
-                   "description": "Optional explicit solver operation (auto-inferred when omitted)"},
-            "stacking_order": {"type": "string",
-                               "enum": ["simultaneous", "ratio_first", "fixed_first"],
-                               "description": "Basket stacking order for op=path/stack/amend"},
-            "program": {"type": "object", "description": "Optional pre-authored RuleProgram JSON to compile at $0"},
-            "program_id": {"type": "string", "description": "Single program ID from state.programs"},
-            "program_ids": {"type": "array", "items": {"type": "string"},
-                            "description": "Subset of program IDs for multi-instrument ops (stack/consent/amend)"},
+                   "enum": sorted(_VALID_OPS),
+                   "description": "Optional explicit solver operation"},
+            "facts": {"type": "object",
+                      "description": "Optional scenario numbers or overrides {field: value}"},
             "items": {"type": "array", "items": {"type": "object"},
-                      "description": "Optional transaction/breach items [{item_id, basket_id, amount}] in FULL dollars"},
+                      "description": "Optional transaction items [{item_id, basket_id, amount}] in FULL dollars"},
             "proposed_changes": {"type": "array", "items": {"type": "object"},
-                                 "description": "Proposed edits for op=consent: [{program_id, kind, target_id?, tags:[...]}]"},
-            "changes": {"type": "array", "items": {"type": "object"},
-                        "description": "Alias for proposed_changes (op=consent)"},
+                                 "description": "Proposed edits for op=consent"},
             "target_amount": {"type": "number",
-                              "description": "Proposed transaction amount in FULL dollars (required for op=amend, optional for op=stack)"},
-            "min_headroom": {"type": "number",
-                             "description": "Extra cushion in FULL dollars on top of target_amount (op=amend)"},
-            "protected_invariants": {"type": "array",
-                                     "description": "Optional algebra predicates that amended programs must keep (op=amend)"},
-            "target": {"type": "string", "description": "Field name to solve tipping point or sweep over"},
-            "lo": {"type": "number", "description": "Lower bound for tipping/sweep search"},
-            "hi": {"type": "number", "description": "Upper bound for tipping/sweep search"},
-            "grid": {"type": "object", "description": "Sweep grid specification (op=sweep)"},
-            "overrides": {"type": "object", "description": "Absolute fact overrides {field: value}"},
-            "deltas": {"type": "object", "description": "Relative fact deltas {field: delta}"},
-            "assumptions": {"type": "object", "description": "Map of {assumption_id: bool} clause interpretation toggles"},
-            "include_spread": {"type": "boolean", "description": "Include joint assumption hypercube spread (op=stack)"},
-            "objective_scope": {"type": "string", "description": "Optional basket scope filter"},
-            "objective_tier": {"type": ["integer", "string"], "description": "Optional basket priority tier filter"},
+                              "description": "Proposed transaction amount in FULL dollars (op=amend/stack)"},
+            "target": {"type": "string",
+                       "description": "Field name for tipping/sweep"},
+            "lo": {"type": "number", "description": "Lower bound for tipping/sweep"},
+            "hi": {"type": "number", "description": "Upper bound for tipping/sweep"},
             "section_ids": {"type": "array", "items": {"type": "string"},
-                            "description": "Optional explicit section numbers to prioritize (e.g. ['X.YY'])"},
+                            "description": "Optional explicit section numbers to prioritize"},
             "terms": {"type": "array", "items": {"type": "string"},
                       "description": "Optional defined terms to expand"},
-            "valid_as_of": {"type": "string", "description": "ISO date YYYY-MM-DD for temporal window evaluation"},
-            "as_of": {"type": "string", "description": "ISO date YYYY-MM-DD for point-in-time evaluation"},
-            "filed_as_of": {"type": "string", "description": "ISO date YYYY-MM-DD for filing vintage filtering"},
-            "max_chars": {"type": "integer", "description": "Evidence character cap (hard-clamped <=6000)"},
         },
-        [],
+        ["paths"],
     ),
 ]
 
-_DEFAULT_STORE = SessionStore(cache_dir=None)
+_DEFAULT_STORE = SessionStore()
 
 
 def _load(path: str, extension: str | None = None, *, detect_strikethroughs: bool = False):
@@ -190,18 +138,17 @@ def _load(path: str, extension: str | None = None, *, detect_strikethroughs: boo
 
 
 def _validate_args(args: Any) -> dict[str, Any] | None:
-    """Return an actionable structured error dict on invalid tool args, else None."""
     if not isinstance(args, Mapping):
         return {
             "ok": False, "error_code": "INVALID_ARGUMENTS",
             "error": "arguments must be a JSON object",
-            "hint": "Pass a JSON object with paths=[...], session_id='qs_...', or state={...}.",
+            "hint": "Pass a JSON object with paths=['/abs/path/to/filing.htm'].",
         }
-    if not any(args.get(k) for k in ("paths", "session_id", "state", "compare_paths")):
+    if not any(args.get(k) for k in ("paths", "state", "compare_paths")):
         return {
             "ok": False, "error_code": "MISSING_INPUT",
-            "error": "solve requires at least one of paths, session_id, state, or compare_paths",
-            "hint": "Pass paths=['/abs/path/to/filing.htm'] (or reuse session_id from a prior call).",
+            "error": "solve requires paths (or compare_paths/state)",
+            "hint": "Pass paths=['/abs/path/to/filing.htm'].",
         }
     paths = args.get("paths")
     if paths is not None and (not isinstance(paths, list) or not all(isinstance(p, str) for p in paths)):
@@ -233,7 +180,6 @@ def call(
     *,
     policy: PathPolicy | None = None,
     store: SessionStore | None = None,
-    progress_cb: ProgressFn | None = None,
 ) -> dict[str, Any]:
     """Execute the single ``solve`` tool with caching and optional path trust."""
     if name != "solve":
@@ -241,19 +187,16 @@ def call(
             "ok": False,
             "error_code": "UNKNOWN_TOOL",
             "error": f"unknown tool: {name}; only 'solve' is exposed in v2.1",
-            "hint": "Call tool 'solve' with paths=[...] or session_id='qs_...'.",
+            "hint": "Call tool 'solve' with paths=[...].",
         }
     bad = _validate_args(args)
     if bad is not None:
         return bad
     eff_store = store if store is not None else _DEFAULT_STORE
-    emit_meta = (store is not None) or bool(args.get("session_id"))
     if policy is None:
         policy = PathPolicy.from_env() if os.environ.get("QLERIC_ALLOWED_ROOTS") else PathPolicy.permissive()
     try:
-        return eff_store.run_solve(
-            args, policy=policy, progress_cb=progress_cb, include_session_meta=emit_meta,
-        )
+        return eff_store.run_solve(args, policy=policy, include_cache_meta=(store is not None))
     except PathAccessError as e:
         return e.to_dict()
     except (ValueError, KeyError, OSError) as e:
@@ -283,7 +226,7 @@ def _tools_for_protocol(protocol: str) -> list[dict[str, Any]]:
 
 
 class MCPServer:
-    """Stateful stdio JSON-RPC 2.0 MCP server (protocol 2024-11-05 .. 2025-06-18)."""
+    """Minimal stdio JSON-RPC 2.0 MCP server (protocol 2024-11-05 .. 2025-06-18)."""
 
     def __init__(
         self,
@@ -293,7 +236,7 @@ class MCPServer:
         out: TextIO | None = None,
     ) -> None:
         self.policy = policy if policy is not None else PathPolicy.from_env()
-        self.store = store if store is not None else SessionStore(cache_dir=DEFAULT_CACHE_DIR)
+        self.store = store if store is not None else SessionStore()
         self.out = out if out is not None else sys.stdout
         self.protocol = SUPPORTED_PROTOCOLS[0]
         self._client_supports_roots = False
@@ -330,30 +273,9 @@ class MCPServer:
         res = msg.get("result")
         if not isinstance(res, Mapping):
             return
-        roots = res.get("roots") or []
-        uris = [str(r.get("uri")) for r in roots if isinstance(r, Mapping) and r.get("uri")]
+        uris = [str(r.get("uri")) for r in (res.get("roots") or []) if isinstance(r, Mapping) and r.get("uri")]
         if uris:
             self.policy = self.policy.with_mcp_roots(uris)
-
-    def _make_progress_cb(self, params: Mapping[str, Any]) -> ProgressFn | None:
-        meta = params.get("_meta")
-        tok = meta.get("progressToken") if isinstance(meta, Mapping) else None
-        if tok is None:
-            return None
-
-        def _cb(_stage: str, step: int, total: int, message: str) -> None:
-            self._emit({
-                "jsonrpc": "2.0",
-                "method": "notifications/progress",
-                "params": {
-                    "progressToken": tok,
-                    "progress": step,
-                    "total": total,
-                    "message": message,
-                },
-            })
-
-        return _cb
 
     def _handle_tools_call(self, mid: Any, params: Mapping[str, Any]) -> None:
         name = str(params.get("name") or "")
@@ -361,18 +283,15 @@ class MCPServer:
         if args is None:
             args = {}
         if not isinstance(args, dict):
-            err_res = {
+            self._reply_tool_result(mid, {
                 "ok": False, "error_code": "INVALID_ARGUMENTS",
                 "error": "tools/call arguments must be an object",
                 "hint": "Provide arguments as a JSON object.",
-            }
-            self._reply_tool_result(mid, err_res, is_error=True)
+            }, is_error=True)
             return
-        prog_cb = self._make_progress_cb(params)
         with redirect_stdout(sys.stderr):
-            res = call(name, args, policy=self.policy, store=self.store, progress_cb=prog_cb)
-        is_err = bool(res.get("ok") is False and res.get("error_code"))
-        self._reply_tool_result(mid, res, is_error=is_err)
+            res = call(name, args, policy=self.policy, store=self.store)
+        self._reply_tool_result(mid, res, is_error=bool(res.get("ok") is False and res.get("error_code")))
 
     def _reply_tool_result(self, mid: Any, res: dict[str, Any], *, is_error: bool) -> None:
         payload: dict[str, Any] = {
@@ -383,45 +302,6 @@ class MCPServer:
         if self.protocol >= "2025-06-18":
             payload["structuredContent"] = res
         self._reply_ok(mid, payload)
-
-    def _handle_resources_list(self, mid: Any) -> None:
-        items: list[dict[str, Any]] = []
-        for entry in self.store.list_sessions():
-            for view, desc in _RESOURCE_VIEWS:
-                items.append({
-                    "uri": f"qleric://session/{entry.session_id}/{view}",
-                    "name": f"{entry.session_id}/{view}",
-                    "description": desc,
-                    "mimeType": "application/json",
-                })
-        self._reply_ok(mid, {"resources": items})
-
-    def _handle_resource_templates_list(self, mid: Any) -> None:
-        templates = [
-            {
-                "uriTemplate": f"qleric://session/{{session_id}}/{view}",
-                "name": f"session-{view}",
-                "description": desc,
-                "mimeType": "application/json",
-            }
-            for view, desc in _RESOURCE_VIEWS
-        ]
-        self._reply_ok(mid, {"resourceTemplates": templates})
-
-    def _handle_resources_read(self, mid: Any, params: Mapping[str, Any]) -> None:
-        uri = params.get("uri")
-        if not isinstance(uri, str) or not uri.strip():
-            self._reply_err(mid, -32602, "resources/read requires a string 'uri'")
-            return
-        try:
-            mime, text = self.store.read_resource(uri)
-        except KeyError as e:
-            self._reply_err(mid, -32002, str(e))
-            return
-        except ValueError as e:
-            self._reply_err(mid, -32602, str(e))
-            return
-        self._reply_ok(mid, {"contents": [{"uri": uri, "mimeType": mime, "text": text}]})
 
     def handle_line(self, line: str) -> None:
         """Process a single newline-delimited JSON-RPC 2.0 message."""
@@ -436,7 +316,6 @@ class MCPServer:
         if not isinstance(msg, dict):
             self._reply_err(None, -32600, "Invalid Request: expected JSON object")
             return
-        # Client response to a server-initiated request (e.g. roots/list)
         if "method" not in msg:
             self._handle_client_response(msg)
             return
@@ -453,14 +332,9 @@ class MCPServer:
             self._reply_ok(mid, {
                 "protocolVersion": self.protocol,
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-                "capabilities": {
-                    "tools": {},
-                    "resources": {"subscribe": False, "listChanged": False},
-                },
+                "capabilities": {"tools": {}},
             })
-        elif method == "notifications/initialized":
-            self._request_roots()
-        elif method == "notifications/roots/list_changed":
+        elif method in ("notifications/initialized", "notifications/roots/list_changed"):
             self._request_roots()
         elif method == "notifications/cancelled":
             req_id = params.get("requestId")
@@ -478,15 +352,8 @@ class MCPServer:
                 self._handle_tools_call(mid, params)
             except Exception as e:
                 self._reply_err(mid, -32603, f"Internal error: {e}")
-        elif method == "resources/list":
-            self._handle_resources_list(mid)
-        elif method == "resources/templates/list":
-            self._handle_resource_templates_list(mid)
-        elif method == "resources/read":
-            self._handle_resources_read(mid, params)
-        else:
-            if not is_notif:
-                self._reply_err(mid, -32601, f"Method not found: {method}")
+        elif not is_notif:
+            self._reply_err(mid, -32601, f"Method not found: {method}")
 
 
 def serve(

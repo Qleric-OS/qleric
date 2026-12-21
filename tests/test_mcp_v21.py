@@ -1,12 +1,12 @@
-"""v2.1 MCP Production Architecture tests ($0, hermetic).
+"""v2.1 MCP tests ($0, hermetic).
 
-Covers all v2.1 ship gates:
+Covers the tightened v2.1 surface:
   1. Fail-closed PathPolicy (traversal, symlinks, dotfiles, extensions, size, count, roots/list)
-  2. 2-Tier SessionStore (RAM LRU, disk cache, SHA verification, 1-byte invalidation,
-     immutable .clone() probes, program merge-back, failed-compile tombstones)
+  2. Tier-1 RAM SessionStore (SHA invalidation, superset reuse, immutable probes,
+     verified-program merge-back, failed-compile tombstones, compact wire responses)
   3. Modern MCP Protocol (2025-06-18 / 2025-03-26 / 2024-11-05 negotiation, JSON-RPC errors,
      ping, cancelled, annotations, structuredContent + outputSchema, isError hints,
-     MCP Resources, notifications/progress, CLI `qleric mcp` flags)
+     lean 15-field `solve` schema, CLI `qleric mcp` flags)
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from unittest import mock
 
 import pytest
 
-from qleric.mcp import MCPServer, SUPPORTED_PROTOCOLS, call as mcp_call, negotiate_protocol
+from qleric.mcp import MCPServer, TOOLS, call as mcp_call, negotiate_protocol
 from qleric.session import SessionStore
 from qleric.trust import PathAccessError, PathPolicy, parse_root_uri
 
@@ -96,28 +96,23 @@ def test_trust_blocks_traversal_symlink_dotfiles_extensions_size_count():
 
         policy = PathPolicy.from_env(roots=[str(root)], max_file_mb=0.05, max_files=3)
 
-        # Allowed filing + state pass
         assert policy.check_file(str(good), kind="filing") == os.path.realpath(good)
         assert policy.check_file(str(state_json), kind="state") == os.path.realpath(state_json)
 
-        # Traversal blocked, zero content leaked
         with pytest.raises(PathAccessError) as e_trav:
             policy.check_file(str(root / ".." / "outside" / "secret.htm"))
         assert e_trav.value.reason == "OUTSIDE_ALLOWED_ROOTS"
         assert "TOP_SECRET_MARKER_999" not in json.dumps(e_trav.value.to_dict())
 
-        # Symlink escape blocked
         with pytest.raises(PathAccessError) as e_sym:
             policy.check_file(str(symlink_escape))
         assert e_sym.value.reason == "OUTSIDE_ALLOWED_ROOTS"
 
-        # Dotfiles and hidden segments blocked
         for p in (dot_env, dot_html, hidden_file):
             with pytest.raises(PathAccessError) as e_dot:
                 policy.check_file(str(p))
             assert e_dot.value.reason == "DOTFILE_BLOCKED"
 
-        # Blocked extensions & filing vs state separation
         with pytest.raises(PathAccessError) as e_ext:
             policy.check_file(str(bad_ext), kind="filing")
         assert e_ext.value.reason == "EXTENSION_BLOCKED"
@@ -125,17 +120,14 @@ def test_trust_blocks_traversal_symlink_dotfiles_extensions_size_count():
             policy.check_file(str(state_json), kind="filing")
         assert e_json.value.reason == "EXTENSION_BLOCKED"
 
-        # Oversized file blocked
         with pytest.raises(PathAccessError) as e_sz:
             policy.check_file(str(big))
         assert e_sz.value.reason == "FILE_TOO_LARGE"
 
-        # File count cap blocked
         with pytest.raises(PathAccessError) as e_cnt:
             policy.check_files([str(good)] * 4)
         assert e_cnt.value.reason == "TOO_MANY_FILES"
 
-        # Directory & NUL byte blocked
         with pytest.raises(PathAccessError) as e_dir:
             policy.check_file(str(root))
         assert e_dir.value.reason in ("EXTENSION_BLOCKED", "NOT_A_FILE")
@@ -148,81 +140,40 @@ def test_trust_parse_root_uri_with_spaces():
     with tempfile.TemporaryDirectory() as td:
         spaced = Path(td) / "my filings"
         spaced.mkdir()
-        uri = spaced.as_uri()
-        assert parse_root_uri(uri) == os.path.realpath(spaced)
+        assert parse_root_uri(spaced.as_uri()) == os.path.realpath(spaced)
         assert parse_root_uri("https://example.com/a") is None
 
 
-# ── 2. 2-Tier Session Cache, Invalidation, Isolation, Tombstones ────────────
+# ── 2. Tier-1 RAM Cache, Invalidation, Isolation, Tombstones ────────────────
 
-def test_session_cache_hits_speed_invalidation_and_disk_persistence():
+def test_session_cache_hits_invalidation_and_null_stripping():
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "acme_10k.htm"
         p.write_bytes(_debt_html("1,000", "500", "1,500"))
-        cache_dir = Path(td) / "cache"
         policy = PathPolicy.from_env(roots=[td])
+        store = SessionStore()
 
-        store1 = SessionStore(cache_dir=str(cache_dir))
-        # Turn 1: cold miss -> builds session & persists to Tier-2 disk
+        # Turn 1: cold miss -> caches state in RAM, strips null keys
         r1 = mcp_call("solve", {"paths": [str(p)], "question": "List debt tranches", "no_llm": True},
-                      policy=policy, store=store1)
+                      policy=policy, store=store)
         assert r1["ok"] is True
-        sid = r1["session_id"]
-        assert sid.startswith("qs_")
         assert r1["cache"]["state_hit"] is False
-        assert r1["cache"]["disk_hit"] is False
+        assert "diff" not in r1 and "solution" not in r1 and "solver_op" not in r1
 
-        # Turn 2 (same paths): Tier-1 RAM hit < 50ms
+        # Turn 2 (same paths): Tier-1 RAM hit
         t0 = time.perf_counter()
         r2 = mcp_call("solve", {"paths": [str(p)], "question": "What is total debt?", "no_llm": True},
-                      policy=policy, store=store1)
-        dt2_ms = (time.perf_counter() - t0) * 1000.0
+                      policy=policy, store=store)
         assert r2["ok"] is True
-        assert r2["session_id"] == sid
         assert r2["cache"]["state_hit"] is True
-        assert r2["cache"]["disk_hit"] is False
-        assert dt2_ms < 500.0  # typically ~5-20ms
+        assert (time.perf_counter() - t0) * 1000.0 < 500.0
 
-        # Turn 3 (session_id only, no paths): Tier-1 RAM hit
-        r3 = mcp_call("solve", {"session_id": sid, "question": "What is the Term Loan B?", "no_llm": True},
-                      policy=policy, store=store1)
-        assert r3["ok"] is True
-        assert r3["session_id"] == sid
-        assert r3["cache"]["state_hit"] is True
-
-        # Turn 4 (fresh store / cold process restart): Tier-2 Disk hit!
-        store2 = SessionStore(cache_dir=str(cache_dir))
-        r4 = mcp_call("solve", {"paths": [str(p)], "question": "List debt tranches", "no_llm": True},
-                      policy=policy, store=store2)
-        assert r4["ok"] is True
-        assert r4["session_id"] == sid
-        assert r4["cache"]["state_hit"] is True
-        assert r4["cache"]["disk_hit"] is True
-
-        # Corrupt disk cache file -> silently discarded & recomputed
-        disk_files = list(cache_dir.glob("*.json"))
-        assert len(disk_files) == 1
-        raw_env = json.loads(disk_files[0].read_text())
-        raw_env["state"]["issuer_id"] = "TAMPERED"
-        disk_files[0].write_text(json.dumps(raw_env))
-        store3 = SessionStore(cache_dir=str(cache_dir))
-        r5 = mcp_call("solve", {"paths": [str(p)], "question": "List debt tranches", "no_llm": True},
-                      policy=policy, store=store3)
-        assert r5["ok"] is True
-        assert r5["cache"]["disk_hit"] is False
-
-        # 1-byte file edit -> 100% invalidation (new session_id, old session_id rejected)
+        # 1-byte file edit -> automatic cache invalidation
         time.sleep(0.02)
         p.write_bytes(_debt_html("1,001", "500", "1,501"))
-        r_stale = mcp_call("solve", {"session_id": sid, "question": "Total debt?", "no_llm": True},
-                           policy=policy, store=store1)
-        assert r_stale["ok"] is False
-        assert r_stale["error_code"] == "SESSION_NOT_FOUND"
-
         r_new = mcp_call("solve", {"paths": [str(p)], "question": "Total debt?", "no_llm": True},
-                         policy=policy, store=store1)
+                         policy=policy, store=store)
         assert r_new["ok"] is True
-        assert r_new["session_id"] != sid
         assert r_new["cache"]["state_hit"] is False
 
 
@@ -231,20 +182,17 @@ def test_session_immutable_probe_and_program_merge_back():
         p = Path(td) / "acme.htm"
         p.write_bytes(_debt_html())
         policy = PathPolicy.from_env(roots=[td])
-        store = SessionStore(cache_dir=None)
+        store = SessionStore()
 
-        # Turn 1: attach verified program
         r1 = mcp_call("solve", {
             "paths": [str(p)], "program": _program(),
             "op": "capacity", "no_llm": True,
         }, policy=policy, store=store)
         assert r1["ok"] is True
         assert r1["solution"]["max_capacity"] == 500_000_000.0
-        sid = r1["session_id"]
 
-        # Turn 2: counterfactual facts/overrides probe on session_id (program_hit=True, $0)
         r2 = mcp_call("solve", {
-            "session_id": sid, "op": "simulate",
+            "paths": [str(p)], "op": "simulate",
             "facts": {"ebitda": 999_000_000.0},
             "items": [{"item_id": "t1", "basket_id": "B1", "amount": 200_000_000.0}],
             "no_llm": True,
@@ -252,19 +200,16 @@ def test_session_immutable_probe_and_program_merge_back():
         assert r2["ok"] is True
         assert r2["cache"]["program_hit"] is True
         assert r2["cost_usd"] == 0.0
-        # Cached state MUST NOT have mutated with counterfactual fact 'ebitda'
-        entry = store.get_session(sid)
-        assert entry is not None
+        entry = next(iter(store._sessions.values()))
         assert "ebitda" not in (entry.state.facts or {})
 
 
-def test_failed_compile_tombstone_and_nonfatal_speculative_compile():
+def test_failed_compile_tombstone_and_default_zero_cost():
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "acme.htm"
         p.write_bytes(_debt_html())
         policy = PathPolicy.from_env(roots=[td])
-        store = SessionStore(cache_dir=None)
-
+        store = SessionStore()
         calls = {"n": 0}
 
         def _fake_cold_compile(st, *args, **kwargs):
@@ -272,7 +217,6 @@ def test_failed_compile_tombstone_and_nonfatal_speculative_compile():
             return st, 0.002, False, ["COMPILE_FAILED: Section 4.10 is [Reserved]"]
 
         with mock.patch("qleric.surface._cold_compile_step", side_effect=_fake_cold_compile):
-            # Turn 1: explicit no_llm=False speculative compile fails -> tombstoned, ok stays True
             r1 = mcp_call("solve", {
                 "paths": [str(p)],
                 "question": "Calculate maximum debt capacity under Section 4.10.",
@@ -283,20 +227,19 @@ def test_failed_compile_tombstone_and_nonfatal_speculative_compile():
             assert r1.get("compile_note") == "no_program_compiled_using_grounded_evidence"
             assert r1["cache"]["tombstone_hit"] is False
 
-            # Turn 2: rephrased question citing same Section 4.10 -> hits tombstone, 0 LLM calls!
             r2 = mcp_call("solve", {
-                "session_id": r1["session_id"],
+                "paths": [str(p)],
                 "question": "What is the exact debt headroom allowed under Section 4.10?",
                 "no_llm": False,
             }, policy=policy, store=store)
-            assert calls["n"] == 1  # NOT called again!
+            assert calls["n"] == 1
             assert r2["ok"] is True
             assert r2["cache"]["tombstone_hit"] is True
             assert r2["cost_usd"] == 0.0
 
-            # Default omitted no_llm on read-only question skips speculative LLM compile completely
+            # Omitted no_llm on read-only question stays $0 by default
             r3 = mcp_call("solve", {
-                "session_id": r1["session_id"],
+                "paths": [str(p)],
                 "question": "Calculate maximum debt capacity under Section 7.01.",
             }, policy=policy, store=store)
             assert calls["n"] == 1
@@ -311,9 +254,8 @@ def test_session_superset_hit_and_compact_cached_payload():
         p1.write_bytes(_debt_html("1,000", "500", "1,500"))
         p2.write_text("<html><body><h3>Section 6.05 Ratio</h3><p>Max ratio 0.65 to 1.00.</p></body></html>")
         policy = PathPolicy.from_env(roots=[td])
-        store = SessionStore(cache_dir=None)
+        store = SessionStore()
 
-        # Turn 1 on 2 docs -> full capital_structure_summary sent
         r1 = mcp_call("solve", {
             "paths": [str(p1), str(p2)],
             "question": "List total debt tranches",
@@ -322,18 +264,18 @@ def test_session_superset_hit_and_compact_cached_payload():
         assert r1["cache"]["state_hit"] is False
         assert "10k.htm" in r1["capital_structure_summary"]
 
-        # Turn 2 on 1-doc subset -> superset session hit + deduplicated capital_structure_summary
+        # Subset hits cache and omits already-sent capital_structure_summary
         r2 = mcp_call("solve", {
             "paths": [str(p2)],
             "question": "What is Section 6.05 ratio limit?",
         }, policy=policy, store=store)
         assert r2["ok"] is True
         assert r2["cache"]["state_hit"] is True
-        assert "cached_resource" in r2["capital_structure_summary"]
+        assert "capital_structure_summary" not in r2
 
-        # Turn 3 with lens='finance' restores full capital_structure_summary
+        # lens='finance' restores full capital_structure_summary
         r3 = mcp_call("solve", {
-            "session_id": r1["session_id"],
+            "paths": [str(p1), str(p2)],
             "question": "Summary",
             "lens": "finance",
         }, policy=policy, store=store)
@@ -341,7 +283,16 @@ def test_session_superset_hit_and_compact_cached_payload():
         assert "10k.htm" in r3["capital_structure_summary"]
 
 
-# ── 3. Modern MCP Protocol, Resources, Progress, Roots, CLI ─────────────────
+# ── 3. Modern MCP Protocol, Lean Schema, Roots, CLI ─────────────────────────
+
+def test_advertised_schema_is_lean():
+    assert [t["name"] for t in TOOLS] == ["solve"]
+    props = TOOLS[0]["inputSchema"]["properties"]
+    assert len(props) <= 15
+    assert "session_id" not in props
+    assert "state" not in props
+    assert "include_state" not in props
+
 
 @pytest.mark.parametrize("client_v,expected", [
     ("2025-06-18", "2025-06-18"),
@@ -355,7 +306,7 @@ def test_protocol_negotiation(client_v, expected):
     assert negotiate_protocol(client_v) == expected
 
 
-def test_mcp_server_full_protocol_resources_progress_and_roots():
+def test_mcp_server_protocol_and_roots():
     with tempfile.TemporaryDirectory() as td:
         root_dir = Path(td) / "allowed"
         root_dir.mkdir()
@@ -367,60 +318,34 @@ def test_mcp_server_full_protocol_resources_progress_and_roots():
         blocked.write_bytes(_debt_html())
 
         buf = io.StringIO()
-        # Start confined to an empty dir; MCP roots/list will grant root_dir!
-        empty_dir = Path(td) / "empty"
-        empty_dir.mkdir()
-        server = MCPServer(
-            policy=PathPolicy.from_env(roots=[]),  # default fallback (non-explicit)
-            store=SessionStore(cache_dir=None),
-            out=buf,
-        )
+        server = MCPServer(policy=PathPolicy.from_env(roots=[]), store=SessionStore(), out=buf)
 
-        # 1. Initialize 2025-06-18 with roots capability
         r_init = _send(server, buf, {
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2025-06-18", "capabilities": {"roots": {"listChanged": True}}},
         })
         assert r_init[0]["result"]["protocolVersion"] == "2025-06-18"
-        assert "resources" in r_init[0]["result"]["capabilities"]
+        assert r_init[0]["result"]["capabilities"] == {"tools": {}}
 
-        # 2. notifications/initialized -> server emits roots/list request
         r_roots_req = _send(server, buf, {"jsonrpc": "2.0", "method": "notifications/initialized"})
-        assert len(r_roots_req) == 1
-        assert r_roots_req[0]["method"] == "roots/list"
-        roots_req_id = r_roots_req[0]["id"]
-
-        # Client replies with root_dir URI
+        assert len(r_roots_req) == 1 and r_roots_req[0]["method"] == "roots/list"
         _send(server, buf, {
-            "jsonrpc": "2.0", "id": roots_req_id,
+            "jsonrpc": "2.0", "id": r_roots_req[0]["id"],
             "result": {"roots": [{"uri": root_dir.as_uri(), "name": "filings"}]},
         })
 
-        # 3. ping + tools/list (2025-06-18 has annotations + outputSchema)
         assert _send(server, buf, {"jsonrpc": "2.0", "id": 2, "method": "ping"})[0]["result"] == {}
         t_list = _send(server, buf, {"jsonrpc": "2.0", "id": 3, "method": "tools/list"})[0]["result"]["tools"]
         assert [t["name"] for t in t_list] == ["solve"]
         assert t_list[0]["annotations"]["readOnlyHint"] is True
         assert "outputSchema" in t_list[0]
 
-        # 4. tools/call on allowed root with progressToken -> progress + structuredContent
-        msgs = _send(server, buf, {
+        reply = _send(server, buf, {
             "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-            "params": {
-                "name": "solve",
-                "arguments": {"paths": [str(filing)], "question": "List debt", "no_llm": True},
-                "_meta": {"progressToken": "tok-42"},
-            },
-        })
-        progs = [m for m in msgs if m.get("method") == "notifications/progress"]
-        assert len(progs) == 5
-        assert all(p["params"]["progressToken"] == "tok-42" for p in progs)
-        reply = [m for m in msgs if m.get("id") == 4][0]["result"]
-        assert "structuredContent" in reply
+            "params": {"name": "solve", "arguments": {"paths": [str(filing)], "question": "List debt", "no_llm": True}},
+        })[0]["result"]
         assert reply["structuredContent"]["ok"] is True
-        sid = reply["structuredContent"]["session_id"]
 
-        # 5. tools/call on denied dir -> isError=True + PATH_DENIED
         denied_reply = _send(server, buf, {
             "jsonrpc": "2.0", "id": 5, "method": "tools/call",
             "params": {"name": "solve", "arguments": {"paths": [str(blocked)], "no_llm": True}},
@@ -428,41 +353,22 @@ def test_mcp_server_full_protocol_resources_progress_and_roots():
         assert denied_reply["isError"] is True
         assert denied_reply["structuredContent"]["error_code"] == "PATH_DENIED"
 
-        # 6. Recoverable invalid op -> isError=True + actionable hint
         bad_op = _send(server, buf, {
             "jsonrpc": "2.0", "id": 6, "method": "tools/call",
-            "params": {"name": "solve", "arguments": {"session_id": sid, "op": "bogus_op"}},
+            "params": {"name": "solve", "arguments": {"paths": [str(filing)], "op": "bogus_op"}},
         })[0]["result"]
         assert bad_op["isError"] is True
         assert bad_op["structuredContent"]["error_code"] == "INVALID_OP"
         assert "capacity" in bad_op["structuredContent"]["hint"]
 
-        # 7. MCP Resources: templates, list, and all 4 views
-        tmpls = _send(server, buf, {"jsonrpc": "2.0", "id": 7, "method": "resources/templates/list"})[0]["result"]
-        assert len(tmpls["resourceTemplates"]) == 4
-        rlist = _send(server, buf, {"jsonrpc": "2.0", "id": 8, "method": "resources/list"})[0]["result"]["resources"]
-        assert len(rlist) == 4
-        for view in ("capital-structure", "programs", "sections", "state"):
-            uri = f"qleric://session/{sid}/{view}"
-            rd = _send(server, buf, {
-                "jsonrpc": "2.0", "id": f"rd-{view}", "method": "resources/read", "params": {"uri": uri},
-            })[0]["result"]
-            assert rd["contents"][0]["mimeType"] == "application/json"
-            assert json.loads(rd["contents"][0]["text"]) is not None
-
-        # 8. Strict JSON-RPC error codes
+        # Removed methods return standard JSON-RPC -32601
         assert _send(server, buf, "{not valid json")[0]["error"]["code"] == -32700
-        assert _send(server, buf, {"jsonrpc": "2.0", "id": 9, "method": "no/such/method"})[0]["error"]["code"] == -32601
-        assert _send(server, buf, {
-            "jsonrpc": "2.0", "id": 10, "method": "resources/read",
-            "params": {"uri": "qleric://session/qs_missing/state"},
-        })[0]["error"]["code"] == -32002
+        assert _send(server, buf, {"jsonrpc": "2.0", "id": 9, "method": "resources/list"})[0]["error"]["code"] == -32601
 
-        # 9. notifications/cancelled suppresses matching tools/call
         _send(server, buf, {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 99}})
         assert _send(server, buf, {
             "jsonrpc": "2.0", "id": 99, "method": "tools/call",
-            "params": {"name": "solve", "arguments": {"session_id": sid, "no_llm": True}},
+            "params": {"name": "solve", "arguments": {"paths": [str(filing)], "no_llm": True}},
         }) == []
 
 
@@ -471,7 +377,7 @@ def test_mcp_2024_legacy_omits_structured_content():
         f = Path(td) / "co.htm"
         f.write_bytes(_debt_html())
         buf = io.StringIO()
-        server = MCPServer(policy=PathPolicy.from_env(roots=[td]), store=SessionStore(cache_dir=None), out=buf)
+        server = MCPServer(policy=PathPolicy.from_env(roots=[td]), store=SessionStore(), out=buf)
         r_init = _send(server, buf, {
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2024-11-05", "capabilities": {}},
@@ -498,7 +404,7 @@ def test_cli_mcp_flags_stdio_roundtrip():
                         "params": {"name": "solve", "arguments": {"paths": [str(f)], "no_llm": True}}}),
         ]) + "\n"
         proc = subprocess.run(
-            [sys.executable, "-m", "qleric", "mcp", "--root", td, "--no-cache", "--max-file-mb", "10"],
+            [sys.executable, "-m", "qleric", "mcp", "--root", td, "--max-file-mb", "10"],
             input=stdin_payload, text=True, capture_output=True, timeout=30,
         )
         assert proc.returncode == 0, proc.stderr

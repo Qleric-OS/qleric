@@ -22,8 +22,8 @@ class TestLeg51MCPMultiTurn(unittest.TestCase):
         self.assertEqual(set(by_name), {"solve"})
         props = by_name["solve"]
         self.assertIn("compare_paths", props)
-        self.assertIn("objective_scope", props)
-        self.assertIn("objective_tier", props)
+        self.assertIn("op", props)
+        self.assertIn("lens", props)
         self.assertIn("lens", props)
 
     def test_mcp_compile_diff_propagate_stress_end_to_end(self):
